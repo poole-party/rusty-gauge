@@ -1,17 +1,23 @@
 //! Rasterizes the Science Gothic variable font into 4-bit alpha glyph atlases.
 //!
 //! Each `FontSpec` picks variation-axis values (weight/width), a target cap height
-//! in pixels and the characters needed. The output is `$OUT_DIR/fonts.rs`, which
-//! `src/font.rs` includes, plus one `.a4` bitmap blob per font.
+//! and the characters needed. Cap heights are given at the 480 px design size and
+//! scaled to the panel (`src/display_size.rs`). The output is `$OUT_DIR/fonts.rs`,
+//! which `src/font.rs` includes, plus one `.a4` bitmap blob per font.
 
 use std::{env, fmt::Write as _, fs, path::PathBuf};
 
 use ab_glyph::{Font as _, FontRef, PxScale, ScaleFont as _, VariableFont as _, point};
 
+#[path = "src/display_size.rs"]
+#[allow(dead_code)]
+mod display_size;
+
 struct FontSpec {
     /// Name of the generated `static`.
     name: &'static str,
-    /// Height in pixels of `cap_ref` (digit or capital height).
+    /// Height in pixels of `cap_ref` (digit or capital height) at the 480 px
+    /// design size.
     cap_px: f32,
     cap_ref: char,
     wght: f32,
@@ -100,6 +106,7 @@ fn main() {
     let font_path = manifest.join("../assets/fonts/ScienceGothic-Variable.ttf");
     println!("cargo:rerun-if-changed={}", font_path.display());
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/display_size.rs");
 
     let data = fs::read(&font_path)
         .unwrap_or_else(|e| panic!("reading {}: {e}", font_path.display()));
@@ -112,13 +119,14 @@ fn main() {
         assert!(font.set_variation(b"wght", spec.wght), "no wght axis");
         assert!(font.set_variation(b"wdth", spec.wdth), "no wdth axis");
 
-        // Scale so that the reference glyph is exactly `cap_px` tall.
+        // Scale so that the reference glyph is exactly the cap height tall.
+        let cap_px = spec.cap_px * display_size::SCALE;
         let probe = font
             .outline_glyph(font.glyph_id(spec.cap_ref).with_scale(PxScale::from(100.0)))
             .expect("reference glyph");
         let probe_bounds = probe.px_bounds();
         let h100 = probe_bounds.height();
-        let scale = PxScale::from(100.0 * spec.cap_px / h100);
+        let scale = PxScale::from(100.0 * cap_px / h100);
         let scaled = font.as_scaled(scale);
 
         let tab_advance = if spec.tabular_digits {
@@ -180,7 +188,7 @@ fn main() {
             rs,
             "pub static {name}: Font = Font {{\n    cap_height: {cap},\n    ascent: {asc},\n    descent: {desc},\n    data: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{blob}\")),\n    glyphs: &[\n{glyphs}    ],\n}};\n",
             name = spec.name,
-            cap = spec.cap_px.round() as i32,
+            cap = cap_px.round() as i32,
             asc = scaled.ascent().round() as i32,
             desc = scaled.descent().round() as i32,
         )

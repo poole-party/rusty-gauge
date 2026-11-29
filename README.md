@@ -115,6 +115,14 @@ each turn of the sweep, about 15 000 ms apart.
     buffers stay identical and drawing stays incremental.
   - Panel init sequence and timings come from Waveshare's ESP-IDF demo. The pixel clock is
     16 MHz (about 58 fps) to leave PSRAM bandwidth for the CPU.
+- **Resolution**: the layout was designed at 480×480, and every length is scaled from that
+  design, font sizes included. For a panel with a different resolution, change `WIDTH` and
+  `HEIGHT` in `gauge-core/src/display_size.rs` and check the result with the simulator. The
+  scale follows the shorter side, so on a rectangular panel the dial fills the height.
+  - The firmware's panel driver is specific to this board: the ST7701S init sequence,
+    timings, pins and touch controller.
+  - Framebuffer rows must be a multiple of 64 bytes (a width divisible by 32). A
+    compile-time check catches widths that aren't.
 - **Rendering**: each gauge's static face (track, ticks, numbers, labels) is drawn once into
   a third PSRAM buffer.
   - Each frame recomposes only the regions whose segments, readout or badge changed. A demo

@@ -169,29 +169,33 @@ mod tests {
         assert_eq!(frame(&mut app, 0), SCREEN);
         assert!(!app.menu_open());
 
+        let boost = menu::button_center(MenuItem::Gauge(GaugeKind::Boost));
+        let demo = menu::button_center(MenuItem::Demo);
+        let (cx, cy) = (WIDTH as i32 / 2, HEIGHT as i32 / 2);
+
         // Tap anywhere opens the menu; the next frame draws it once.
-        assert_eq!(app.tap(240, 400, 100), None);
+        assert_eq!(app.tap(cx, HEIGHT as i32 * 5 / 6, 100), None);
         assert!(app.menu_open());
         assert_eq!(frame(&mut app, 110), SCREEN);
         assert_eq!(frame(&mut app, 140), Rect::EMPTY);
 
         // Choosing BOOST switches gauges, reports the change and closes the menu.
-        assert_eq!(app.tap(240, 240 - 96, 200), Some(GaugeKind::Boost));
+        assert_eq!(app.tap(boost.0, boost.1, 200), Some(GaugeKind::Boost));
         assert_eq!(app.gauge(), GaugeKind::Boost);
         assert!(!app.menu_open());
         assert_eq!(frame(&mut app, 210), SCREEN);
 
         // Demo toggles on and off without changing the gauge.
         app.tap(10, 10, 300);
-        assert_eq!(app.tap(240, 240 + 96, 310), None);
+        assert_eq!(app.tap(demo.0, demo.1, 310), None);
         assert!(app.demo());
         app.tap(10, 10, 400);
-        app.tap(240, 240 + 96, 410);
+        app.tap(demo.0, demo.1, 410);
         assert!(!app.demo());
 
         // Tapping outside the buttons just closes the menu.
         app.tap(10, 10, 500);
-        assert_eq!(app.tap(30, 240, 510), None);
+        assert_eq!(app.tap(cx / 8, cy, 510), None);
         assert!(!app.menu_open());
         assert_eq!(app.gauge(), GaugeKind::Boost);
     }
@@ -214,7 +218,8 @@ mod tests {
     fn demo_sweeps_from_turn_on_time() {
         let (mut app, _, _) = setup();
         app.tap(1, 1, 5_000);
-        app.tap(240, 240 + 96, 5_000);
+        let (x, y) = menu::button_center(MenuItem::Demo);
+        app.tap(x, y, 5_000);
         let rd = Readings::default();
         assert_eq!(app.value(5_000, &rd), Some(120.0));
         assert_eq!(app.value(20_000, &rd), Some(320.0));

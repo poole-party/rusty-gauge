@@ -9,6 +9,8 @@
 
 extern crate alloc;
 
+mod display_size;
+
 pub mod app;
 pub mod canvas;
 pub mod color;
@@ -23,7 +25,15 @@ pub mod render;
 pub mod sensor;
 pub mod touch;
 
-/// Panel width in pixels.
-pub const WIDTH: usize = 480;
-/// Panel height in pixels.
-pub const HEIGHT: usize = 480;
+pub use display_size::{DESIGN_SIZE, HEIGHT, SCALE, WIDTH};
+
+/// A length from the 480 px design, in this panel's pixels.
+pub const fn px(design: f32) -> f32 {
+    design * SCALE
+}
+
+/// [`px`], rounded to whole pixels.
+pub const fn px_i(design: f32) -> i32 {
+    let v = design * SCALE;
+    (if v < 0.0 { v - 0.5 } else { v + 0.5 }) as i32
+}

@@ -16,10 +16,11 @@ use crate::font::{self, Align, Font};
 use crate::gauges::{GaugeKind, GaugeSpec, Readout};
 use crate::geom::{Rect, SCREEN};
 use crate::raster::{self, Mask, coverage, polar};
-use crate::{HEIGHT, WIDTH};
+use crate::{HEIGHT, WIDTH, px, px_i};
 
 // Layout of the center area, relative to the dial center. From the top: the
 // readout, the DEMO badge (in demo mode), the units, then the gauge's name.
+// Lengths are given at the 480 px design size and scaled with `px`/`px_i`.
 // `cargo run -p sim` prints the text widths these depend on, and the tests
 // check that nothing collides with the tick numbers.
 const C_X: i32 = CX as i32;
@@ -31,15 +32,16 @@ const TOP_TICKS_BOTTOM: i32 = C_Y - dial::LABEL_R_MAX as i32 + font::TICK.cap_he
 /// so the digits leave as much space above them (to the top tick numbers) as
 /// below (to the top of the units).
 const READOUT_BASELINE: i32 = (TOP_TICKS_BOTTOM + UNITS_TOP + font::READOUT.cap_height) / 2;
-const NAME_BASELINE: i32 = C_Y + 194;
+const NAME_BASELINE: i32 = C_Y + px_i(194.0);
 /// Units sit centered above the name, separated by this gap.
-const UNITS_GAP: i32 = 12;
+const UNITS_GAP: i32 = px_i(12.0);
 const UNITS_BASELINE: i32 = NAME_BASELINE - font::GAUGE_NAME.cap_height - UNITS_GAP;
 const UNITS_TOP: i32 = UNITS_BASELINE - font::LABEL.cap_height;
 /// Midway between the readout's baseline and the top of the units.
 const BADGE_CY: f32 = (READOUT_BASELINE + UNITS_TOP) as f32 / 2.0;
-const BADGE_HALF_W: f32 = 52.0;
-const BADGE_HALF_H: f32 = 17.0;
+const BADGE_HALF_W: f32 = px(52.0);
+const BADGE_HALF_H: f32 = px(17.0);
+const BADGE_OUTLINE: f32 = px(2.0);
 
 /// Everything dynamic on a gauge screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -265,11 +267,10 @@ fn badge_rect() -> Rect {
 }
 
 fn draw_badge(cv: &mut Canvas, clip: Rect) {
-    let outline = 2.0;
     cv.shade(badge_rect(), clip, |x, y| {
         let outer = raster::sdf_round_rect(x, y, CX, BADGE_CY, BADGE_HALF_W, BADGE_HALF_H, BADGE_HALF_H);
         // Ring = inside the outer shape and outside the inner one.
-        let ring = outer.max(-(outer + outline));
+        let ring = outer.max(-(outer + BADGE_OUTLINE));
         Some((color::GOLD, coverage(ring)))
     });
     let baseline = BADGE_CY as i32 + font::LABEL.cap_height / 2;
@@ -329,7 +330,7 @@ pub fn draw_face(cv: &mut Canvas, spec: &GaugeSpec) {
             CX + (r0 * s).max(r1 * s),
             CY - (r0 * c).min(r1 * c),
         )
-        .expand(3);
+        .expand(libm::ceilf(half_w) as i32 + 2);
         cv.shade(bounds, SCREEN, |x, y| {
             Some((color::TICK_WHITE, coverage(raster::sdf_radial_bar(x, y, CX, CY, angle, r0, r1, half_w))))
         });
@@ -425,7 +426,7 @@ mod tests {
     /// the tick numbers and of each other.
     #[test]
     fn center_layout_clears_tick_numbers() {
-        const MIN_GAP: f32 = 8.0;
+        const MIN_GAP: f32 = px(8.0);
         for spec in [&OIL_TEMP, &BOOST] {
             let steps = ((spec.max() - spec.min() + 2.0) * 10.0) as usize;
             let values = (0..=steps).map(|i| Some(spec.min() - 1.0 + i as f32 / 10.0)).chain([None]);

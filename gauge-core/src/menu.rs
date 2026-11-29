@@ -6,6 +6,7 @@ use crate::dial::{CX, CY};
 use crate::font::{self, Align};
 use crate::gauges::GaugeKind;
 use crate::geom::{Rect, SCREEN};
+use crate::px;
 use crate::raster::{self, coverage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,17 +17,25 @@ pub enum MenuItem {
 
 pub const ITEMS: [MenuItem; 3] = [MenuItem::Gauge(GaugeKind::Boost), MenuItem::Gauge(GaugeKind::OilTemp), MenuItem::Demo];
 
-const BUTTON_HALF_W: f32 = 150.0;
-const BUTTON_HALF_H: f32 = 36.0;
-const BUTTON_PITCH: f32 = 96.0;
-const OUTLINE: f32 = 2.5;
+// Sizes at the 480 px design size, scaled to the panel.
+const BUTTON_HALF_W: f32 = px(150.0);
+const BUTTON_HALF_H: f32 = px(36.0);
+const BUTTON_PITCH: f32 = px(96.0);
+const OUTLINE: f32 = px(2.5);
 /// Extra margin around each button that still counts as a hit.
-const HIT_SLOP: f32 = 10.0;
+const HIT_SLOP: f32 = px(10.0);
 /// How much of the gauge shows through behind the menu (0–255).
 const BACKDROP_KEEP: u8 = 56;
 
 fn center(i: usize) -> (f32, f32) {
     (CX, CY + (i as f32 - 1.0) * BUTTON_PITCH)
+}
+
+/// The pixel at the center of `item`'s button.
+pub fn button_center(item: MenuItem) -> (i32, i32) {
+    let i = ITEMS.iter().position(|&it| it == item).expect("menu item");
+    let (x, y) = center(i);
+    (x as i32, y as i32)
 }
 
 /// The button under `(x, y)`, if any.
@@ -76,10 +85,16 @@ mod tests {
 
     #[test]
     fn hit_testing() {
-        assert_eq!(hit_test(240, 240 - 96), Some(MenuItem::Gauge(GaugeKind::Boost)));
-        assert_eq!(hit_test(240, 240), Some(MenuItem::Gauge(GaugeKind::OilTemp)));
-        assert_eq!(hit_test(380, 240 + 96), Some(MenuItem::Demo));
-        assert_eq!(hit_test(240, 30), None);
-        assert_eq!(hit_test(20, 240), None);
+        for item in ITEMS {
+            let (x, y) = button_center(item);
+            assert_eq!(hit_test(x, y), Some(item));
+        }
+        // Near the right end of the DEMO button.
+        let (x, y) = button_center(MenuItem::Demo);
+        assert_eq!(hit_test(x + crate::px_i(140.0), y), Some(MenuItem::Demo));
+        // Above the buttons, and to their left.
+        let (cx, cy) = (CX as i32, CY as i32);
+        assert_eq!(hit_test(cx, crate::px_i(30.0)), None);
+        assert_eq!(hit_test(crate::px_i(20.0), cy), None);
     }
 }

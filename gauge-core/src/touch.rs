@@ -3,7 +3,7 @@
 /// A press counts as a tap if released within this time...
 pub const TAP_MAX_MS: u64 = 600;
 /// ...without moving further than this (pixels) from where it started.
-pub const TAP_MAX_MOVE: i32 = 30;
+pub const TAP_MAX_MOVE: i32 = crate::px_i(30.0);
 
 #[derive(Clone, Copy, Debug)]
 struct Press {
@@ -68,7 +68,7 @@ mod tests {
         assert_eq!(t.update(900, None), None);
 
         t.update(1000, Some((100, 100)));
-        t.update(1050, Some((200, 100)));
+        t.update(1050, Some((100 + 2 * TAP_MAX_MOVE, 100)));
         t.update(1100, Some((100, 100)));
         assert_eq!(t.update(1150, None), None);
     }

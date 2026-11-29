@@ -1,9 +1,12 @@
 //! Dial geometry shared by every gauge: a 270° sweep of 30 segments.
 //!
 //! Angles are in degrees measured clockwise from 12 o'clock, so the sweep runs
-//! from -135° (7:30) over the top to +135° (4:30).
+//! from -135° (7:30) over the top to +135° (4:30). Lengths are given at the
+//! 480 px design size and scaled to the panel with [`px`].
 
 use core::f32::consts::PI;
+
+use crate::px;
 
 pub const CX: f32 = crate::WIDTH as f32 / 2.0;
 pub const CY: f32 = crate::HEIGHT as f32 / 2.0;
@@ -15,22 +18,22 @@ pub const SEG_DEG: f32 = (SWEEP_END_DEG - SWEEP_START_DEG) / SEGMENTS as f32;
 
 /// Lit blocks: angular width (the rest of each 9° pitch is the gap) and radii.
 pub const BLOCK_DEG: f32 = 6.3;
-pub const BLOCK_R_IN: f32 = 203.0;
-pub const BLOCK_R_OUT: f32 = 229.0;
-pub const BLOCK_CORNER: f32 = 2.5;
+pub const BLOCK_R_IN: f32 = px(203.0);
+pub const BLOCK_R_OUT: f32 = px(229.0);
+pub const BLOCK_CORNER: f32 = px(2.5);
 
 /// The continuous grey track shown where segments are unlit. Thinner than the
 /// blocks and aligned to their outer edge, like the reference dial.
-pub const TRACK_R_IN: f32 = 213.0;
-pub const TRACK_R_OUT: f32 = 229.0;
+pub const TRACK_R_IN: f32 = px(213.0);
+pub const TRACK_R_OUT: f32 = px(229.0);
 
-pub const TICK_R_OUT: f32 = 197.0;
-pub const MAJOR_TICK_LEN: f32 = 16.0;
-pub const MINOR_TICK_LEN: f32 = 9.0;
-pub const MAJOR_TICK_HALF_W: f32 = 1.6;
-pub const MINOR_TICK_HALF_W: f32 = 1.1;
+pub const TICK_R_OUT: f32 = px(197.0);
+pub const MAJOR_TICK_LEN: f32 = px(16.0);
+pub const MINOR_TICK_LEN: f32 = px(9.0);
+pub const MAJOR_TICK_HALF_W: f32 = px(1.6);
+pub const MINOR_TICK_HALF_W: f32 = px(1.1);
 /// Tick numbers are placed so their box stays inside this radius.
-pub const LABEL_R_MAX: f32 = 175.0;
+pub const LABEL_R_MAX: f32 = px(175.0);
 
 pub fn rad(deg: f32) -> f32 {
     deg * PI / 180.0

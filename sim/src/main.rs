@@ -13,6 +13,7 @@ use gauge_core::{
     canvas::Canvas,
     color,
     gauges::{BOOST, GaugeKind, GaugeSpec, OIL_TEMP},
+    menu::{self, MenuItem},
     render::{Renderer, View},
 };
 
@@ -50,7 +51,7 @@ fn main() {
     let rd = Readings { oil_temp_f: Some(212.0), boost_psi: Some(-9.8) };
     renderer.invalidate();
     app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-    app.tap(240, 240, 10);
+    app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, 10);
     app.frame(20, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
     shots.push(("menu".to_string(), fb.clone()));
 
@@ -88,7 +89,8 @@ fn sweep(renderer: &mut Renderer, fb: &mut [u16]) {
     std::fs::create_dir_all(&dir).unwrap();
     let mut app = App::new(GaugeKind::Boost);
     app.tap(0, 0, 0);
-    app.tap(240, 240 + 96, 0); // DEMO on
+    let (x, y) = menu::button_center(MenuItem::Demo);
+    app.tap(x, y, 0); // DEMO on
     renderer.invalidate();
     let rd = Readings::default();
     let mut dirty_px = 0u64;
@@ -105,7 +107,7 @@ fn sweep(renderer: &mut Renderer, fb: &mut [u16]) {
 
 fn to_rgb(px: &[u16], width: usize, height: usize, round_mask: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(width * height * 3);
-    let (cx, cy, r) = (width as f32 / 2.0, height as f32 / 2.0, width as f32 / 2.0);
+    let (cx, cy, r) = (width as f32 / 2.0, height as f32 / 2.0, width.min(height) as f32 / 2.0);
     for y in 0..height {
         for x in 0..width {
             let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);

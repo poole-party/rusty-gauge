@@ -267,11 +267,16 @@ pub const TACH_MAX_RPM: f32 = 8000.0;
 pub const TACH_SHIFT_RPM: f32 = 6200.0;
 pub const TACH_REDLINE_RPM: f32 = 6800.0;
 
-fn tach_zone(_: &GaugeSpec, start: f32) -> Color {
-    let v = start + 0.01;
-    if v >= TACH_REDLINE_RPM {
+/// Unlike the other gauges, a tach segment takes the color of where it *ends*,
+/// so the first segment reaching past the redline is already red: at 6850 RPM
+/// the bar shows red, not a gold segment that happens to start at 6667.
+fn tach_zone(spec: &GaugeSpec, start: f32) -> Color {
+    let end = spec.scale.value(spec.scale.angle(start) + dial::SEG_DEG);
+    // Small tolerance so a segment ending exactly on a threshold stays below it.
+    let v = end - 0.01;
+    if v > TACH_REDLINE_RPM {
         color::RED
-    } else if v >= TACH_SHIFT_RPM {
+    } else if v > TACH_SHIFT_RPM {
         color::GOLD
     } else {
         color::AZURE
@@ -361,10 +366,14 @@ mod tests {
     fn tach_zones_and_lit_ranges() {
         // 8000 RPM over 30 segments: segment i starts at 266.7·i.
         assert_eq!(TACH.segment_color(0), color::AZURE);
-        assert_eq!(TACH.segment_color(23), color::AZURE); // 6133
-        assert_eq!(TACH.segment_color(24), color::GOLD); // 6400, the first to start past TACH_SHIFT_RPM
-        assert_eq!(TACH.segment_color(25), color::GOLD); // 6667
-        assert_eq!(TACH.segment_color(26), color::RED); // 6933, the first to start past TACH_REDLINE_RPM
+        // Each segment is colored by where it ends.
+        assert_eq!(TACH.segment_color(22), color::AZURE); // 5867–6133
+        assert_eq!(TACH.segment_color(23), color::GOLD); // 6133–6400, reaches past 6200
+        assert_eq!(TACH.segment_color(24), color::GOLD); // 6400–6667
+        assert_eq!(TACH.segment_color(25), color::RED); // 6667–6933, reaches past 6800
+        // At 6850 RPM, just past the redline, the last lit segment is red.
+        let (_, end) = TACH.lit(Some(6850.0));
+        assert_eq!(TACH.segment_color(end - 1), color::RED);
         assert_eq!(TACH.segment_color(29), color::RED);
         assert_eq!(TACH.lit(Some(0.0)), (0, 0));
         assert_eq!(TACH.lit(Some(4000.0)), (0, 15));

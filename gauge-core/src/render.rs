@@ -349,7 +349,7 @@ pub fn draw_face(cv: &mut Canvas, spec: &GaugeSpec) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gauges::{GaugeKind, OIL_TEMP};
+    use crate::gauges::GaugeKind;
     use alloc::boxed::Box;
     use alloc::vec;
 
@@ -456,22 +456,36 @@ mod tests {
 
     #[test]
     fn lit_track_is_fully_hidden() {
-        // With every segment lit, no grey track pixel may survive anywhere on the arc.
+        // With every segment lit, no grey track pixel may survive anywhere in
+        // the track's ring, including the gap at the bottom. Only the gauge's
+        // name, which is white and reaches into the ring, is skipped.
         let mut r = Renderer::new(leak_buf());
         let mut fb = vec![0u16; WIDTH * HEIGHT];
-        let view = View::new(&OIL_TEMP, Some(400.0), Some(400.0), false);
-        r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &OIL_TEMP, view);
-        for (i, &p) in fb.iter().enumerate() {
-            let (x, y) = ((i % WIDTH) as f32 + 0.5, (i / WIDTH) as f32 + 0.5);
-            let (rho, theta) = polar(x, y, CX, CY);
-            // Only along the sweep: the gap at the bottom holds the gauge's name.
-            let on_sweep = libm::fabsf(theta.to_degrees()) <= dial::SWEEP_END_DEG + 2.0;
-            if on_sweep && rho > dial::TRACK_R_IN - 1.0 && rho < dial::TRACK_R_OUT + 1.0 {
-                let (r8, g8, b8) = color::to_rgb888(p);
-                // Leftover track would show as r≈g≈b with all three lit. Every
-                // segment color has at least one channel near zero.
-                let greyish = r8.abs_diff(g8) < 24 && g8.abs_diff(b8) < 24 && r8.min(g8).min(b8) > 12;
-                assert!(!greyish, "grey left at ({x},{y}): {p:04x}");
+        for spec in GaugeKind::ALL.map(GaugeKind::spec) {
+            let full = spec.max() + 1.0;
+            // Boost grows from 0 psi, so its vacuum side is never lit at full boost.
+            if spec.lit(Some(full)) != (0, dial::SEGMENTS) {
+                continue;
+            }
+            r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), spec, View::new(spec, Some(full), Some(full), false));
+            let name: Vec<Rect> = font::GAUGE_NAME
+                .glyph_rects(spec.bottom_label, C_X, NAME_BASELINE, Align::Center)
+                .map(|g| g.expand(1))
+                .collect();
+            for (i, &p) in fb.iter().enumerate() {
+                let (px_x, px_y) = ((i % WIDTH) as i32, (i / WIDTH) as i32);
+                if name.iter().any(|g| g.contains(px_x, px_y)) {
+                    continue;
+                }
+                let (x, y) = (px_x as f32 + 0.5, px_y as f32 + 0.5);
+                let (rho, _) = polar(x, y, CX, CY);
+                if rho > dial::TRACK_R_IN - 1.0 && rho < dial::TRACK_R_OUT + 1.0 {
+                    let (r8, g8, b8) = color::to_rgb888(p);
+                    // Leftover track would show as r≈g≈b with all three lit. Every
+                    // segment color has at least one channel near zero.
+                    let greyish = r8.abs_diff(g8) < 24 && g8.abs_diff(b8) < 24 && r8.min(g8).min(b8) > 12;
+                    assert!(!greyish, "{:?}: grey left at ({x},{y}): {p:04x}", spec.kind);
+                }
             }
         }
     }

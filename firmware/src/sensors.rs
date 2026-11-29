@@ -24,15 +24,23 @@ use gauge_core::{
 
 use crate::board::SharedI2c;
 
-/// The latest filtered readings, for the UI loop.
-pub static READINGS: Mutex<Cell<Readings>> = Mutex::new(Cell::new(Readings { oil_temp_f: None, boost_psi: None }));
+/// The latest filtered readings, for the UI loop. The analog sensors and the
+/// CAN bus each fill in their own fields.
+pub static READINGS: Mutex<Cell<Readings>> =
+    Mutex::new(Cell::new(Readings { oil_temp_f: None, boost_psi: None, rpm: None }));
 
 pub fn latest() -> Readings {
     critical_section::with(|cs| READINGS.borrow(cs).get())
 }
 
-fn publish(r: Readings) {
-    critical_section::with(|cs| READINGS.borrow(cs).set(r));
+/// Changes some of the latest readings.
+pub fn update(f: impl FnOnce(&mut Readings)) {
+    critical_section::with(|cs| {
+        let cell = READINGS.borrow(cs);
+        let mut r = cell.get();
+        f(&mut r);
+        cell.set(r);
+    });
 }
 
 /// The analog signals the gauge needs.
@@ -154,7 +162,10 @@ pub async fn sensor_task(mut adc: Ads1115) {
                 }
             }
         }
-        publish(Readings { oil_temp_f: oil.ema.value(), boost_psi: boost.ema.value() });
+        update(|r| {
+            r.oil_temp_f = oil.ema.value();
+            r.boost_psi = boost.ema.value();
+        });
 
         if failures >= ORDER.len() as u32 {
             // No ADC on the bus. Back off rather than hammering the I2C bus

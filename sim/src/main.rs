@@ -12,7 +12,7 @@ use gauge_core::{
     app::{App, Readings},
     canvas::Canvas,
     color,
-    gauges::{BOOST, GaugeKind, GaugeSpec, OIL_TEMP},
+    gauges::{BOOST, GaugeKind, GaugeSpec, OIL_TEMP, TACH},
     menu::{self, MenuItem},
     render::{Renderer, View},
 };
@@ -26,7 +26,7 @@ fn main() {
     let mut fb = vec![0u16; WIDTH * HEIGHT];
     let mut shots: Vec<(String, Vec<u16>)> = Vec::new();
 
-    let gauge_shots: [(&GaugeSpec, &str, Option<f32>, bool); 11] = [
+    let gauge_shots: [(&GaugeSpec, &str, Option<f32>, bool); 15] = [
         (&OIL_TEMP, "oil_120", Some(120.0), false),
         (&OIL_TEMP, "oil_167", Some(167.0), false),
         (&OIL_TEMP, "oil_265", Some(265.0), false),
@@ -38,6 +38,10 @@ fn main() {
         (&BOOST, "boost_4.5", Some(4.5), false),
         (&BOOST, "boost_10", Some(10.0), false),
         (&BOOST, "boost_demo", Some(-12.4), true),
+        (&TACH, "tach_850", Some(850.0), false),
+        (&TACH, "tach_4200", Some(4200.0), false),
+        (&TACH, "tach_7300", Some(7300.0), false),
+        (&TACH, "tach_fault", None, false),
     ];
     for (spec, name, value, demo) in gauge_shots {
         renderer.invalidate();
@@ -48,7 +52,7 @@ fn main() {
 
     // The menu, drawn by the real app state machine.
     let mut app = App::new(GaugeKind::OilTemp);
-    let rd = Readings { oil_temp_f: Some(212.0), boost_psi: Some(-9.8) };
+    let rd = Readings { oil_temp_f: Some(212.0), boost_psi: Some(-9.8), rpm: Some(3000.0) };
     renderer.invalidate();
     app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
     app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, 10);

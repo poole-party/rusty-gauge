@@ -32,9 +32,9 @@ const TOP_TICKS_BOTTOM: i32 = C_Y - dial::LABEL_R_MAX as i32 + font::TICK.cap_he
 /// so the digits leave as much space above them (to the top tick numbers) as
 /// below (to the top of the units).
 const READOUT_BASELINE: i32 = (TOP_TICKS_BOTTOM + UNITS_TOP + font::READOUT.cap_height) / 2;
-const NAME_BASELINE: i32 = C_Y + px_i(194.0);
+const NAME_BASELINE: i32 = C_Y + px_i(190.0);
 /// Units sit centered above the name, separated by this gap.
-const UNITS_GAP: i32 = px_i(12.0);
+const UNITS_GAP: i32 = px_i(25.0);
 const UNITS_BASELINE: i32 = NAME_BASELINE - font::GAUGE_NAME.cap_height - UNITS_GAP;
 const UNITS_TOP: i32 = UNITS_BASELINE - font::LABEL.cap_height;
 /// Midway between the readout's baseline and the top of the units.
@@ -349,7 +349,7 @@ pub fn draw_face(cv: &mut Canvas, spec: &GaugeSpec) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gauges::{BOOST, OIL_TEMP};
+    use crate::gauges::{GaugeKind, OIL_TEMP};
     use alloc::boxed::Box;
     use alloc::vec;
 
@@ -365,7 +365,7 @@ mod tests {
         let mut fb_inc = vec![0u16; WIDTH * HEIGHT];
         let mut fb_full = vec![0u16; WIDTH * HEIGHT];
 
-        for spec in [&OIL_TEMP, &BOOST] {
+        for spec in GaugeKind::ALL.map(GaugeKind::spec) {
             let (lo, hi) = (spec.min() - 5.0, spec.max() + 5.0);
             let steps = 60;
             for k in 0..=steps * 2 {
@@ -427,9 +427,11 @@ mod tests {
     #[test]
     fn center_layout_clears_tick_numbers() {
         const MIN_GAP: f32 = px(8.0);
-        for spec in [&OIL_TEMP, &BOOST] {
-            let steps = ((spec.max() - spec.min() + 2.0) * 10.0) as usize;
-            let values = (0..=steps).map(|i| Some(spec.min() - 1.0 + i as f32 / 10.0)).chain([None]);
+        for spec in GaugeKind::ALL.map(GaugeKind::spec) {
+            // Every 0.1 unit (every 10 for the tachometer), a little past both ends.
+            let step = if spec.max() - spec.min() > 1000.0 { 10.0 } else { 0.1 };
+            let steps = ((spec.max() - spec.min()) / step) as usize + 20;
+            let values = (0..=steps).map(|i| Some(spec.min() - 10.0 * step + i as f32 * step)).chain([None]);
             let items = center_items(spec, values);
             let mut closest = f32::MAX;
             for (i, (a, ga)) in items.iter().enumerate() {
@@ -454,15 +456,17 @@ mod tests {
 
     #[test]
     fn lit_track_is_fully_hidden() {
-        // With every segment lit, no grey track pixel may survive anywhere.
+        // With every segment lit, no grey track pixel may survive anywhere on the arc.
         let mut r = Renderer::new(leak_buf());
         let mut fb = vec![0u16; WIDTH * HEIGHT];
         let view = View::new(&OIL_TEMP, Some(400.0), Some(400.0), false);
         r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &OIL_TEMP, view);
         for (i, &p) in fb.iter().enumerate() {
             let (x, y) = ((i % WIDTH) as f32 + 0.5, (i / WIDTH) as f32 + 0.5);
-            let (rho, _) = polar(x, y, CX, CY);
-            if rho > dial::TRACK_R_IN - 1.0 && rho < dial::TRACK_R_OUT + 1.0 {
+            let (rho, theta) = polar(x, y, CX, CY);
+            // Only along the sweep: the gap at the bottom holds the gauge's name.
+            let on_sweep = libm::fabsf(theta.to_degrees()) <= dial::SWEEP_END_DEG + 2.0;
+            if on_sweep && rho > dial::TRACK_R_IN - 1.0 && rho < dial::TRACK_R_OUT + 1.0 {
                 let (r8, g8, b8) = color::to_rgb888(p);
                 // Leftover track would show as r≈g≈b with all three lit. Every
                 // segment color has at least one channel near zero.

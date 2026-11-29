@@ -1,4 +1,4 @@
-//! The touch menu: three large buttons over a dimmed gauge.
+//! The touch menu: a column of large buttons over a dimmed gauge.
 
 use crate::canvas::Canvas;
 use crate::color::{self, Color};
@@ -15,12 +15,18 @@ pub enum MenuItem {
     Demo,
 }
 
-pub const ITEMS: [MenuItem; 3] = [MenuItem::Gauge(GaugeKind::Boost), MenuItem::Gauge(GaugeKind::OilTemp), MenuItem::Demo];
+pub const ITEMS: [MenuItem; 4] = [
+    MenuItem::Gauge(GaugeKind::Boost),
+    MenuItem::Gauge(GaugeKind::OilTemp),
+    MenuItem::Gauge(GaugeKind::Tach),
+    MenuItem::Demo,
+];
 
 // Sizes at the 480 px design size, scaled to the panel.
 const BUTTON_HALF_W: f32 = px(150.0);
 const BUTTON_HALF_H: f32 = px(36.0);
-const BUTTON_PITCH: f32 = px(96.0);
+/// Four buttons at this pitch keep the outer ones' corners inside the round panel.
+const BUTTON_PITCH: f32 = px(88.0);
 const OUTLINE: f32 = px(2.5);
 /// Extra margin around each button that still counts as a hit.
 const HIT_SLOP: f32 = px(10.0);
@@ -28,7 +34,7 @@ const HIT_SLOP: f32 = px(10.0);
 const BACKDROP_KEEP: u8 = 56;
 
 fn center(i: usize) -> (f32, f32) {
-    (CX, CY + (i as f32 - 1.0) * BUTTON_PITCH)
+    (CX, CY + (i as f32 - (ITEMS.len() - 1) as f32 / 2.0) * BUTTON_PITCH)
 }
 
 /// The pixel at the center of `item`'s button.
@@ -55,6 +61,7 @@ pub fn draw(cv: &mut Canvas, active: GaugeKind, demo: bool) {
         let (label, highlighted, accent) = match *item {
             MenuItem::Gauge(GaugeKind::Boost) => ("BOOST", active == GaugeKind::Boost, color::AZURE),
             MenuItem::Gauge(GaugeKind::OilTemp) => ("OIL TEMP", active == GaugeKind::OilTemp, color::AZURE),
+            MenuItem::Gauge(GaugeKind::Tach) => ("TACHOMETER", active == GaugeKind::Tach, color::AZURE),
             MenuItem::Demo => (if demo { "DEMO: ON" } else { "DEMO: OFF" }, demo, color::GOLD),
         };
         draw_button(cv, center(i), label, highlighted, accent);
@@ -96,5 +103,18 @@ mod tests {
         let (cx, cy) = (CX as i32, CY as i32);
         assert_eq!(hit_test(cx, crate::px_i(30.0)), None);
         assert_eq!(hit_test(crate::px_i(20.0), cy), None);
+    }
+
+    #[test]
+    fn buttons_fit_on_the_round_panel() {
+        // Each button is a stadium: half circles centered BUTTON_HALF_W − BUTTON_HALF_H
+        // either side of its center. Their outer edge must stay inside the panel.
+        let r = crate::WIDTH.min(crate::HEIGHT) as f32 / 2.0;
+        for i in 0..ITEMS.len() {
+            let (_, cy) = center(i);
+            let (dx, dy) = (BUTTON_HALF_W - BUTTON_HALF_H, (cy - CY).abs());
+            let reach = libm::sqrtf(dx * dx + dy * dy) + BUTTON_HALF_H;
+            assert!(reach < r - px(4.0), "button {i} reaches {reach:.1} px of {r}");
+        }
     }
 }

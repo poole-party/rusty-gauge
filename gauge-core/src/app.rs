@@ -21,6 +21,7 @@ pub const MENU_TIMEOUT_MS: u64 = 8_000;
 pub struct Readings {
     pub oil_temp_f: Option<f32>,
     pub boost_psi: Option<f32>,
+    pub rpm: Option<f32>,
 }
 
 impl Readings {
@@ -28,6 +29,7 @@ impl Readings {
         match kind {
             GaugeKind::OilTemp => self.oil_temp_f,
             GaugeKind::Boost => self.boost_psi,
+            GaugeKind::Tach => self.rpm,
         }
     }
 }
@@ -163,7 +165,7 @@ mod tests {
     #[test]
     fn tap_opens_menu_and_buttons_act() {
         let (mut app, mut r, mut fb) = setup();
-        let rd = Readings { oil_temp_f: Some(180.0), boost_psi: Some(3.0) };
+        let rd = Readings { oil_temp_f: Some(180.0), boost_psi: Some(3.0), rpm: Some(2500.0) };
         let mut frame = |app: &mut App, t| app.frame(t, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
 
         assert_eq!(frame(&mut app, 0), SCREEN);
@@ -184,6 +186,14 @@ mod tests {
         assert_eq!(app.gauge(), GaugeKind::Boost);
         assert!(!app.menu_open());
         assert_eq!(frame(&mut app, 210), SCREEN);
+
+        // And TACH.
+        let tach = menu::button_center(MenuItem::Gauge(GaugeKind::Tach));
+        app.tap(10, 10, 250);
+        assert_eq!(app.tap(tach.0, tach.1, 260), Some(GaugeKind::Tach));
+        assert_eq!(app.value(270, &rd), Some(2500.0));
+        app.tap(10, 10, 280);
+        app.tap(boost.0, boost.1, 290);
 
         // Demo toggles on and off without changing the gauge.
         app.tap(10, 10, 300);
@@ -230,7 +240,7 @@ mod tests {
     fn readout_is_throttled() {
         let (mut app, mut r, mut fb) = setup();
         let mut cv_frame = |app: &mut App, t, v| {
-            let rd = Readings { oil_temp_f: Some(v), boost_psi: None };
+            let rd = Readings { oil_temp_f: Some(v), ..Default::default() };
             app.frame(t, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
             app.readout_value
         };

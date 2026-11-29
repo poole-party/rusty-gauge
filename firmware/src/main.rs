@@ -1,4 +1,4 @@
-//! Rusty Gauge: oil temperature and boost gauges for the Waveshare
+//! Rusty Gauge: oil temperature, boost and tachometer gauges for the Waveshare
 //! ESP32-S3-Touch-LCD-2.1.
 //!
 //! Bring-up order matters on this board: the TCA9554 expander must be set up
@@ -22,6 +22,7 @@
 extern crate alloc;
 
 mod board;
+mod can;
 mod display;
 mod sensors;
 mod settings;
@@ -174,6 +175,9 @@ async fn main(spawner: Spawner) -> ! {
         sensors::sensor_task(Ads1115::new(I2cDevice::new(bus), Ads1115::DEFAULT_ADDR)).expect("spawn sensor task"),
     );
 
+    // Engine RPM from the CAN bus.
+    spawner.spawn(can::can_task(can::start(peripherals.TWAI0, peripherals.GPIO44)).expect("spawn CAN task"));
+
     let mut renderer = Renderer::new(alloc_psram_pixels());
     let mut app = App::new(start_gauge);
     if cfg!(feature = "boot-demo") {
@@ -276,11 +280,12 @@ impl FrameStats {
             let stream = display::StreamStats::now();
             let shown = stream.since(self.stream);
             info!(
-                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi | render avg {} us, worst {} us | {} full redraws, slowest {} us | {} panel frames, {} late",
+                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi, {:?} rpm | render avg {} us, worst {} us | {} full redraws, slowest {} us | {} panel frames, {} late",
                 app.gauge(),
                 value,
                 readings.oil_temp_f,
                 readings.boost_psi,
+                readings.rpm,
                 self.total_us / self.frames.max(1) as u64,
                 self.worst_us,
                 self.full_redraws,

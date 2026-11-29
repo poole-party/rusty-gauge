@@ -1,5 +1,6 @@
-//! The two gauges: ranges, scales, tick marks, labels, zone colors and readout
-//! formatting. Ranges and zone thresholds come from the MicroPython gauge.
+//! The gauges: ranges, scales, tick marks, labels, zone colors and readout
+//! formatting. Oil temp and boost ranges and zone thresholds come from the
+//! MicroPython gauge; the tachometer reads engine RPM off the CAN bus.
 
 use alloc::format;
 use alloc::string::String;
@@ -11,13 +12,17 @@ use crate::dial::{self, Scale};
 pub enum GaugeKind {
     OilTemp,
     Boost,
+    Tach,
 }
 
 impl GaugeKind {
+    pub const ALL: [GaugeKind; 3] = [GaugeKind::OilTemp, GaugeKind::Boost, GaugeKind::Tach];
+
     pub fn spec(self) -> &'static GaugeSpec {
         match self {
             GaugeKind::OilTemp => &OIL_TEMP,
             GaugeKind::Boost => &BOOST,
+            GaugeKind::Tach => &TACH,
         }
     }
 
@@ -26,6 +31,7 @@ impl GaugeKind {
         match self {
             GaugeKind::OilTemp => 1,
             GaugeKind::Boost => 2,
+            GaugeKind::Tach => 3,
         }
     }
 
@@ -33,6 +39,7 @@ impl GaugeKind {
         match v {
             1 => Some(GaugeKind::OilTemp),
             2 => Some(GaugeKind::Boost),
+            3 => Some(GaugeKind::Tach),
             _ => None,
         }
     }
@@ -251,6 +258,64 @@ pub static BOOST: GaugeSpec = GaugeSpec {
     zone_color: boost_zone,
 };
 
+// ---------------------------------------------------------------------------
+// Tachometer: 0–8000 RPM from the CAN bus, numbered in thousands. The MX-5 ND
+// redline is 7500 RPM (6800 on the early 2.0 L), so the bar turns gold from
+// 6200 and red from 6800; adjust these for another engine.
+
+pub const TACH_MAX_RPM: f32 = 8000.0;
+pub const TACH_SHIFT_RPM: f32 = 6200.0;
+pub const TACH_REDLINE_RPM: f32 = 6800.0;
+
+/// Unlike the other gauges, a tach segment takes the color of where it *ends*,
+/// so the first segment reaching past the redline is already red: at 6850 RPM
+/// the bar shows red, not a gold segment that happens to start at 6667.
+fn tach_zone(spec: &GaugeSpec, start: f32) -> Color {
+    let end = spec.scale.value(spec.scale.angle(start) + dial::SEG_DEG);
+    // Small tolerance so a segment ending exactly on a threshold stays below it.
+    let v = end - 0.01;
+    if v > TACH_REDLINE_RPM {
+        color::RED
+    } else if v > TACH_SHIFT_RPM {
+        color::GOLD
+    } else {
+        color::AZURE
+    }
+}
+
+static TACH_TICKS: [Tick; 17] = [
+    major(0.0, "0"),
+    minor(500.0),
+    major(1000.0, "1"),
+    minor(1500.0),
+    major(2000.0, "2"),
+    minor(2500.0),
+    major(3000.0, "3"),
+    minor(3500.0),
+    major(4000.0, "4"),
+    minor(4500.0),
+    major(5000.0, "5"),
+    minor(5500.0),
+    major(6000.0, "6"),
+    minor(6500.0),
+    major(7000.0, "7"),
+    minor(7500.0),
+    major(8000.0, "8"),
+];
+
+pub static TACH: GaugeSpec = GaugeSpec {
+    kind: GaugeKind::Tach,
+    scale: Scale { points: &[(0.0, dial::SWEEP_START_DEG), (TACH_MAX_RPM, dial::SWEEP_END_DEG)] },
+    anchor: 0.0,
+    deadband: 0.0,
+    min_lit: 0,
+    ticks: &TACH_TICKS,
+    bottom_label: "TACHOMETER",
+    units: "RPM",
+    readout: ReadoutStyle::Integer,
+    zone_color: tach_zone,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,6 +363,25 @@ mod tests {
     }
 
     #[test]
+    fn tach_zones_and_lit_ranges() {
+        // 8000 RPM over 30 segments: segment i starts at 266.7·i.
+        assert_eq!(TACH.segment_color(0), color::AZURE);
+        // Each segment is colored by where it ends.
+        assert_eq!(TACH.segment_color(22), color::AZURE); // 5867–6133
+        assert_eq!(TACH.segment_color(23), color::GOLD); // 6133–6400, reaches past 6200
+        assert_eq!(TACH.segment_color(24), color::GOLD); // 6400–6667
+        assert_eq!(TACH.segment_color(25), color::RED); // 6667–6933, reaches past 6800
+        // At 6850 RPM, just past the redline, the last lit segment is red.
+        let (_, end) = TACH.lit(Some(6850.0));
+        assert_eq!(TACH.segment_color(end - 1), color::RED);
+        assert_eq!(TACH.segment_color(29), color::RED);
+        assert_eq!(TACH.lit(Some(0.0)), (0, 0));
+        assert_eq!(TACH.lit(Some(4000.0)), (0, 15));
+        assert_eq!(TACH.lit(Some(9000.0)), (0, 30));
+        assert_eq!(TACH.format(Some(3456.4)).major, "3456");
+    }
+
+    #[test]
     fn readout_formatting() {
         assert_eq!(OIL_TEMP.format(Some(167.4)).major, "167");
         assert_eq!(OIL_TEMP.format(None).major, NO_READING);
@@ -314,7 +398,7 @@ mod tests {
 
     #[test]
     fn kind_codes_round_trip() {
-        for k in [GaugeKind::OilTemp, GaugeKind::Boost] {
+        for k in GaugeKind::ALL {
             assert_eq!(GaugeKind::from_u8(k.to_u8()), Some(k));
         }
         assert_eq!(GaugeKind::from_u8(0xFF), None);

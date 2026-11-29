@@ -1,6 +1,6 @@
 //! Platform-independent core of the rusty-gauge firmware.
 //!
-//! Everything that doesn't touch hardware lives here: sensor conversions, gauge
+//! Everything that doesn't touch hardware lives here: sensor conversions, CAN decoding, gauge
 //! definitions, the software renderer, the touch menu and the app state machine.
 //! It is `no_std` (with `alloc`) so the firmware can use it, and it is unit-tested
 //! and driven by the desktop simulator on the host.
@@ -12,6 +12,7 @@ extern crate alloc;
 mod display_size;
 
 pub mod app;
+pub mod can;
 pub mod canvas;
 pub mod color;
 pub mod demo;

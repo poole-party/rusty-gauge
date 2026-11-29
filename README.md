@@ -1,6 +1,6 @@
 # Rusty Gauge
 
-Oil temperature and boost gauges in Rust for the
+Oil temperature, boost and tachometer gauges in Rust for the
 [Waveshare ESP32-S3-Touch-LCD-2.1](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-2.1)
 (480×480 round IPS panel, ST7701S over 16-bit RGB, CST820 touch). It is a port of
 [mpy-auto-gauge](https://github.com/poole-party/mpy-auto-gauge), with the look modeled on
@@ -11,18 +11,20 @@ VLS-style segmented digital gauges and all text in
 
 ## What it does
 
-- One gauge at a time, full screen: **oil temp** (120–320 °F) or **boost** (−15 to +10 psi).
+- One gauge at a time, full screen: **oil temp** (120–320 °F), **boost** (−15 to +10 psi) or
+  **tach** (0–8000 RPM, read from the car's CAN bus).
 - A 270° arc of 30 segments lights up over a grey track. Oil temp colors follow the original
   zones: azure below 160 °F, green from 160, gold from 260, red from 285. Boost grows out
   from 0 psi in both directions: red for vacuum, azure for boost. Vacuum gets a compressed
-  first quarter of the arc, like the original gauge.
-- **Tap anywhere** to open the menu: `BOOST`, `OIL TEMP` and `DEMO: ON/OFF`. Tapping
+  first quarter of the arc, like the original gauge. The tach is azure, turning gold from
+  6200 RPM and red from 6800 (`TACH_SHIFT_RPM` and `TACH_REDLINE_RPM` in `gauges.rs`).
+- **Tap anywhere** to open the menu: `BOOST`, `OIL TEMP`, `TACH` and `DEMO: ON/OFF`. Tapping
   outside the buttons, or waiting 8 s, closes it.
 - **Demo mode** sweeps the active gauge from minimum to maximum and back every 30 s. A gold
   `DEMO` badge shows while it is on. Demo always starts off at power-up.
 - The last selected gauge is remembered across power cycles.
-- With no sensor reading (ADC missing, open or shorted sensor) the readout shows `- -` and
-  the segments go dark.
+- With no sensor reading (ADC missing, open or shorted sensor, or no RPM frame on the CAN bus
+  for 500 ms) the readout shows `- -` and the segments go dark.
 
 ## Repository layout
 
@@ -66,6 +68,32 @@ the board's 4-pin I2C connector. Sensors sit behind the `SensorSource` trait in
 
 The other devices on that bus use addresses 0x15 (touch), 0x20 (I/O expander), 0x51 (RTC)
 and 0x6B (IMU).
+
+### Tachometer (CAN bus)
+
+The tach reads engine RPM from the MX-5 ND's high-speed CAN bus (500 kbit/s), using the
+ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN transceiver. RPM is in
+frame **0x202**, bytes 0–1, big-endian, in quarter-RPM units
+([RaceCapture MX-5 mapping](https://docs.google.com/spreadsheets/d/1uqwIMof9DdaEv0EkWHXe70XNGt0FGeDxpbMAgfKbbdk),
+[mx5things.blog](https://mx5things.blog/2017/02/18/can-bus-sniffer/)). The decoding is in
+`gauge-core/src/can.rs` and the driver in `firmware/src/can.rs`.
+
+The controller runs **listen-only**: it never transmits or acknowledges, so it can't
+disturb the car's bus. That's why only the transceiver's receive line is connected.
+
+| Transceiver | Connect to |
+|---|---|
+| VCC | 3V3 |
+| GND | GND (and OBD-II pins 4/5) |
+| RXD (R) | GPIO44 (marked RXD on the 12-pin header) |
+| TXD (D) | 3V3, so the transceiver stays recessive |
+| CANH / CANL | OBD-II pin 6 / pin 14 |
+| Rs / S / STBY | GND (normal mode, high speed) |
+
+Use a transceiver that runs on 3.3 V, such as an SN65HVD230 module. Don't add a 120 Ω
+termination: the car's bus is already terminated, so remove or cut it if your module has one.
+Power the gauge from switched 12 V (through a buck converter), not the OBD port's always-on
+pin 16, or it will drain the battery.
 
 ## Building
 

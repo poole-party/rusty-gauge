@@ -1,0 +1,161 @@
+//! Sensor conversions, ported from the MicroPython gauge and expressed in volts
+//! so any ADC backend can feed them.
+//!
+//! The Pico read its ADC as `u16` counts over 0–3.3 V, so `counts = V / 3.3 × 65535`.
+
+/// Boost: `psi = counts / 1000 − 13.88` (`boost_gauge.py`), i.e. a straight
+/// line in volts.
+pub const BOOST_PSI_PER_VOLT: f32 = 65535.0 / 3300.0;
+pub const BOOST_OFFSET_PSI: f32 = 13.88;
+/// Below this the MAP signal is treated as disconnected. It corresponds to
+/// about −13.5 psi, beyond what an engine pulls.
+pub const BOOST_MIN_VALID_V: f32 = 0.02;
+
+pub fn boost_psi(volts: f32) -> Option<f32> {
+    (volts.is_finite() && volts >= BOOST_MIN_VALID_V).then_some(volts * BOOST_PSI_PER_VOLT - BOOST_OFFSET_PSI)
+}
+
+/// The thermistor's supply, assumed when the rail isn't measured.
+pub const NOMINAL_RAIL_V: f32 = 3.3;
+
+/// Steinhart–Hart coefficients fitted (least squares) to the 83-entry lookup
+/// table in the MicroPython gauge's `temperature.py`. The thermistor is on the
+/// high side of a divider, so with `x = V_out / V_rail` the normalized
+/// resistance is `r = (1 − x) / x` and `1/T = A + B·ln r + C·(ln r)³`.
+pub const SH_A: f32 = 2.945_005e-3;
+pub const SH_B: f32 = 2.558_579e-4;
+pub const SH_C: f32 = -2.471_206e-6;
+
+/// Divider ratios outside this range mean an open or shorted sensor.
+pub const RATIO_OPEN: f32 = 0.005;
+pub const RATIO_SHORT: f32 = 0.99;
+
+/// Thermistor temperature in °C from the divider ratio `V_out / V_rail`.
+pub fn thermistor_c(ratio: f32) -> Option<f32> {
+    if !ratio.is_finite() || !(RATIO_OPEN..=RATIO_SHORT).contains(&ratio) {
+        return None;
+    }
+    let l = libm::logf((1.0 - ratio) / ratio);
+    let inv_t = SH_A + SH_B * l + SH_C * l * l * l;
+    Some(1.0 / inv_t - 273.15)
+}
+
+pub fn c_to_f(c: f32) -> f32 {
+    c * 9.0 / 5.0 + 32.0
+}
+
+/// Oil temperature in °F from the sensor voltage and the rail it is divided from.
+pub fn oil_temp_f(sensor_v: f32, rail_v: f32) -> Option<f32> {
+    if rail_v.is_nan() || rail_v <= 1.0 {
+        return None;
+    }
+    thermistor_c(sensor_v / rail_v).map(c_to_f)
+}
+
+/// Exponential moving average with a time constant, tolerant of uneven sample spacing.
+#[derive(Clone, Copy, Debug)]
+pub struct Ema {
+    tau_ms: f32,
+    value: Option<f32>,
+}
+
+impl Ema {
+    pub const fn new(tau_ms: f32) -> Self {
+        Self { tau_ms, value: None }
+    }
+
+    /// Feeds a sample taken `dt_ms` after the previous one. `None` (a fault)
+    /// clears the filter so the next good sample starts fresh.
+    pub fn update(&mut self, sample: Option<f32>, dt_ms: f32) -> Option<f32> {
+        self.value = match (self.value, sample) {
+            (_, None) => None,
+            (None, Some(x)) => Some(x),
+            (Some(prev), Some(x)) => {
+                let k = 1.0 - libm::expf(-dt_ms.max(0.0) / self.tau_ms);
+                Some(prev + k * (x - prev))
+            }
+        };
+        self.value
+    }
+
+    pub fn value(&self) -> Option<f32> {
+        self.value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `(adc_u16, °C)` pairs from the MicroPython gauge's lookup table.
+    const PICO_TABLE: [(u32, f32); 83] = [
+        (15250, 34.0), (15550, 35.0), (16050, 36.0), (16600, 37.0), (17150, 38.0),
+        (17700, 39.0), (17950, 40.0), (18550, 41.0), (19100, 42.0), (19650, 43.0),
+        (20250, 44.0), (20550, 45.0), (21150, 46.0), (21750, 47.0), (22350, 48.0),
+        (22980, 49.0), (23300, 50.0), (23900, 51.0), (24500, 52.0), (25150, 53.0),
+        (25450, 54.0), (26100, 55.0), (26700, 56.0), (27350, 57.0), (27650, 58.0),
+        (28300, 59.0), (28900, 60.0), (29550, 61.0), (30175, 62.0), (30500, 63.0),
+        (31110, 64.0), (31750, 65.0), (32050, 66.0), (33000, 67.0), (33950, 69.0),
+        (34850, 71.0), (35750, 72.0), (36650, 74.0), (37550, 76.0), (38400, 77.0),
+        (39250, 79.0), (40100, 81.0), (40950, 82.0), (41750, 84.0), (42550, 86.0),
+        (43300, 87.0), (44050, 89.0), (44800, 91.0), (45525, 92.0), (46225, 94.0),
+        (46900, 96.0), (47550, 97.0), (48200, 99.0), (48825, 101.0), (49425, 102.0),
+        (50000, 104.0), (50575, 106.0), (51125, 107.0), (51650, 109.0), (52175, 111.0),
+        (52650, 112.0), (53150, 114.0), (53600, 116.0), (54050, 117.0), (54475, 119.0),
+        (54875, 121.0), (55275, 122.0), (55650, 124.0), (56025, 126.0), (56375, 127.0),
+        (56725, 129.0), (57050, 131.0), (57360, 132.0), (57675, 134.0), (57950, 136.0),
+        (58230, 137.0), (58500, 139.0), (58760, 141.0), (59020, 142.0), (59250, 144.0),
+        (59480, 146.0), (59700, 147.0), (59920, 149.0),
+    ];
+
+    #[test]
+    fn steinhart_hart_reproduces_pico_table() {
+        let mut worst = 0.0f32;
+        for (adc, want_c) in PICO_TABLE {
+            let ratio = adc as f32 / 65535.0;
+            let got = thermistor_c(ratio).unwrap();
+            worst = worst.max((got - want_c).abs());
+        }
+        assert!(worst <= 1.0, "worst error {worst} °C");
+    }
+
+    #[test]
+    fn oil_temp_in_volts_matches_ratio() {
+        // 45000 counts on the Pico = 2.266 V of 3.3 V ≈ 91 °C ≈ 196 °F.
+        let v = 45000.0 / 65535.0 * 3.3;
+        let f = oil_temp_f(v, 3.3).unwrap();
+        assert!((f - 196.0).abs() < 2.0, "{f}");
+    }
+
+    #[test]
+    fn thermistor_faults() {
+        assert_eq!(thermistor_c(0.0), None);
+        assert_eq!(thermistor_c(0.001), None);
+        assert_eq!(thermistor_c(1.0), None);
+        assert_eq!(thermistor_c(f32::NAN), None);
+        assert_eq!(oil_temp_f(1.0, 0.0), None);
+    }
+
+    #[test]
+    fn boost_matches_pico_formula() {
+        for counts in [500u32, 13880, 20000, 23880, 33000] {
+            let volts = counts as f32 / 65535.0 * 3.3;
+            let want = counts as f32 / 1000.0 - 13.88;
+            let got = boost_psi(volts).unwrap();
+            assert!((got - want).abs() < 1e-3, "counts={counts} got={got} want={want}");
+        }
+        assert_eq!(boost_psi(0.0), None);
+    }
+
+    #[test]
+    fn ema_converges_and_resets() {
+        let mut e = Ema::new(100.0);
+        assert_eq!(e.update(Some(10.0), 10.0), Some(10.0));
+        for _ in 0..200 {
+            e.update(Some(20.0), 10.0);
+        }
+        assert!((e.value().unwrap() - 20.0).abs() < 1e-3);
+        assert_eq!(e.update(None, 10.0), None);
+        assert_eq!(e.update(Some(5.0), 10.0), Some(5.0));
+    }
+}

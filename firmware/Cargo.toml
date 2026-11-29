@@ -1,0 +1,64 @@
+[package]
+name         = "rusty-gauge"
+version      = "0.1.0"
+edition      = "2024"
+rust-version = "1.95"
+description  = "Oil temp and boost gauge for the Waveshare ESP32-S3-Touch-LCD-2.1"
+license      = "PolyForm-Noncommercial-1.0.0"
+publish      = false
+
+# Built separately from the host workspace in the repository root: this crate
+# targets xtensa-esp32s3-none-elf with the `esp` toolchain.
+[workspace]
+
+[[bin]]
+name = "rusty-gauge"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+# Show color bars and alignment marks instead of the gauge (board bring-up).
+test-pattern = []
+# Start with demo mode on.
+boot-demo = []
+
+[dependencies]
+gauge-core = { path = "../gauge-core" }
+
+esp-hal = { version = "~1.2.2", features = ["esp32s3", "log-04", "unstable"] }
+esp-rtos = { version = "0.4.0", features = ["embassy", "esp-alloc", "esp32s3", "log-04"] }
+esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32s3", "log-04"] }
+esp-alloc = { version = "0.11.0", features = ["esp32s3"] }
+esp-backtrace = { version = "0.20.0", features = ["esp32s3", "panic-handler", "println"] }
+# Without the default "critical-section" feature: it keeps interrupts off while
+# a whole line goes out over USB, which can delay the display's vertical-sync
+# interrupt into the visible frame. Only tasks on one cooperative executor log,
+# so lines can't interleave without it.
+esp-println = { version = "0.18.0", default-features = false, features = ["esp32s3", "log-04", "auto", "colors"] }
+esp-storage = { version = "0.10.0", features = ["esp32s3"] }
+log = "0.4.27"
+
+embassy-executor = { version = "0.10.0", features = ["log"] }
+embassy-time = { version = "0.5.0", features = ["log"] }
+embassy-sync = "0.8.0"
+embassy-embedded-hal = { version = "0.6.0", default-features = false }
+embedded-hal-async = "1.0.0"
+allocator-api2 = { version = "0.3.0", default-features = false, features = ["alloc"] }
+
+critical-section = "1.2.0"
+static_cell = "2.1.1"
+
+[profile.dev]
+# The default debug profile is too slow and too big for the device.
+opt-level = "s"
+
+[profile.dev.package.gauge-core]
+# The renderer does per-pixel work; keep it fast even in debug builds.
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+debug = 2
+lto = "fat"
+opt-level = 3

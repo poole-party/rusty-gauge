@@ -1,0 +1,13 @@
+[package]
+name = "gauge-core"
+version = "0.1.0"
+edition = "2024"
+description = "Platform-independent gauge logic and renderer for rusty-gauge"
+license = "PolyForm-Noncommercial-1.0.0"
+publish = false
+
+[dependencies]
+libm = "0.2.16"
+
+[build-dependencies]
+ab_glyph = "0.2.32"

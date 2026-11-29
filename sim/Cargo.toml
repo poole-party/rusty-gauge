@@ -1,0 +1,11 @@
+[package]
+name = "sim"
+version = "0.1.0"
+edition = "2024"
+description = "Renders rusty-gauge screens to PNG on the desktop"
+license = "PolyForm-Noncommercial-1.0.0"
+publish = false
+
+[dependencies]
+gauge-core = { path = "../gauge-core" }
+png = "0.18.1"

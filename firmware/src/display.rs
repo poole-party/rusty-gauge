@@ -195,13 +195,15 @@ impl Display {
 
     /// Shows the back buffer from the next frame on. `dirty` is what changed
     /// since the last call; nothing happens if it is empty.
-    pub async fn present(&mut self, dirty: Rect) {
-        let dirty = dirty.intersect(&gauge_core::geom::SCREEN);
-        if dirty.is_empty() {
+    pub async fn present(&mut self, dirty: &[Rect]) {
+        let mut rects = dirty.iter().map(|r| r.intersect(&gauge_core::geom::SCREEN)).filter(|r| !r.is_empty());
+        if rects.clone().next().is_none() {
             return;
         }
         let (_, back) = self.front_back();
-        back.writeback_rows(dirty);
+        for r in rects.clone() {
+            back.writeback_rows(r);
+        }
         PENDING.store(back.head(), Ordering::Release);
 
         // The swap happens at the next vertical sync, within one frame
@@ -219,12 +221,14 @@ impl Display {
 
         // Bring the new back buffer (the old front) up to date.
         let (front, back) = self.front_back();
-        let (x0, x1) = (dirty.x0 as usize * 2, dirty.x1 as usize * 2);
-        for y in dirty.y0 as usize..dirty.y1 as usize {
-            let row = y * ROW_BYTES;
-            back.buffer[row + x0..row + x1].copy_from_slice(&front.buffer[row + x0..row + x1]);
+        for r in rects.by_ref() {
+            let (x0, x1) = (r.x0 as usize * 2, r.x1 as usize * 2);
+            for y in r.y0 as usize..r.y1 as usize {
+                let row = y * ROW_BYTES;
+                back.buffer[row + x0..row + x1].copy_from_slice(&front.buffer[row + x0..row + x1]);
+            }
+            back.writeback_rows(r);
         }
-        back.writeback_rows(dirty);
     }
 }
 

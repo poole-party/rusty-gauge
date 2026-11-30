@@ -10,6 +10,8 @@
 //! - `test-pattern`: show color bars and alignment marks instead of the gauge
 //!   (for checking a new board's wiring and timing).
 //! - `boot-demo`: start with demo mode on.
+//! - `scroll-bench`: open the menu and scroll it up and down by itself, so the
+//!   frame stats in the log show what scrolling costs.
 
 #![no_std]
 #![no_main]
@@ -48,7 +50,7 @@ use esp_hal::{
     timer::timg::TimerGroup,
 };
 use esp_storage::FlashStorage;
-use gauge_core::{HEIGHT, WIDTH, app::App, canvas::Canvas, gauges::GaugeKind, render::Renderer};
+use gauge_core::{HEIGHT, WIDTH, app::App, canvas::Canvas, gauges::GaugeKind, render::Renderer, touch::Gesture};
 use log::{info, warn};
 use static_cell::StaticCell;
 
@@ -57,7 +59,7 @@ use crate::{
     display::Display,
     sensors::Ads1115,
     settings::Settings,
-    touch::{Cst820, TAPS},
+    touch::{Cst820, GESTURES},
 };
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -154,7 +156,7 @@ async fn main(spawner: Spawner) -> ! {
 
     if cfg!(feature = "test-pattern") {
         draw_test_pattern(display.back_pixels());
-        display.present(gauge_core::geom::SCREEN).await;
+        display.present(&[gauge_core::geom::SCREEN]).await;
         backlight.set_duty(BACKLIGHT_PCT).expect("backlight");
         info!("showing test pattern");
         loop {
@@ -179,7 +181,7 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(can::can_task(can::start(peripherals.TWAI0, peripherals.GPIO44)).expect("spawn CAN task"));
 
     let mut renderer = Renderer::new(alloc_psram_pixels());
-    let mut app = App::new(start_gauge);
+    let mut app = App::new(start_gauge, alloc_psram_pixels());
     if cfg!(feature = "boot-demo") {
         app.set_demo(true, Instant::now().as_millis());
     }
@@ -187,15 +189,27 @@ async fn main(spawner: Spawner) -> ! {
     let mut ticker = Ticker::every(Duration::from_hz(FPS));
     let mut stats = FrameStats::default();
     let mut backlight_on = false;
+    let mut bench_frame = 0u32;
     loop {
         let now = Instant::now().as_millis();
-        while let Ok((x, y)) = TAPS.try_receive() {
-            info!("tap at ({x}, {y})");
-            if let Some(kind) = app.tap(x, y, now) {
-                info!("switched to {kind:?}");
-                // The flash write stalls PSRAM and can upset the current frame;
-                // the next frame re-aligns the display stream.
-                settings.save(kind);
+        if cfg!(feature = "scroll-bench") {
+            scroll_bench(&mut app, bench_frame, now);
+            bench_frame += 1;
+        }
+        while let Ok(gesture) = GESTURES.try_receive() {
+            match gesture {
+                Gesture::Tap { x, y } => {
+                    info!("tap at ({x}, {y})");
+                    if let Some(kind) = app.tap(x, y, now) {
+                        info!("switched to {kind:?}");
+                        // The flash write stalls PSRAM and can upset the current frame;
+                        // the next frame re-aligns the display stream.
+                        settings.save(kind);
+                    }
+                }
+                Gesture::Drag { dy } => app.drag(dy, now),
+                Gesture::Press => app.press(now),
+                Gesture::Release => app.release(now),
             }
         }
 
@@ -204,8 +218,8 @@ async fn main(spawner: Spawner) -> ! {
         let dirty = app.frame(now, &readings, &mut renderer, &mut Canvas::new(display.back_pixels(), WIDTH, HEIGHT));
         let render_time = started.elapsed();
         // Waits for the next vertical sync (up to one panel frame) to swap buffers.
-        display.present(dirty).await;
-        let full_redraw = dirty == gauge_core::geom::SCREEN;
+        display.present(dirty.as_slice()).await;
+        let full_redraw = dirty.bounds() == gauge_core::geom::SCREEN;
         stats.record(render_time, full_redraw, now, &app, &readings);
 
         if !backlight_on {
@@ -219,6 +233,18 @@ async fn main(spawner: Spawner) -> ! {
         }
         ticker.next().await;
     }
+}
+
+/// For `scroll-bench`: keeps the menu open, as if a finger were on it, and
+/// drags it 12 px a frame (a brisk swipe), turning every 30 frames. With more
+/// options than fit, that runs it from end to end.
+fn scroll_bench(app: &mut App, frame: u32, now: u64) {
+    if !app.menu_open() {
+        app.tap(0, 0, now);
+        app.press(now);
+    }
+    let dy = if (frame / 30).is_multiple_of(2) { -12 } else { 12 };
+    app.drag(dy, now);
 }
 
 /// A full-screen RGB565 buffer in PSRAM for the renderer's static face.

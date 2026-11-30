@@ -22,6 +22,8 @@ bench = false
 test-pattern = []
 # Start with demo mode on.
 boot-demo = []
+# Open the menu and scroll it up and down by itself, to measure scrolling.
+scroll-bench = []
 
 [dependencies]
 gauge-core = { path = "../gauge-core" }

@@ -69,6 +69,11 @@ impl Rect {
         x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1
     }
 
+    /// Moved `dx` right and `dy` down.
+    pub const fn offset(&self, dx: i32, dy: i32) -> Rect {
+        Rect::new(self.x0 + dx, self.y0 + dy, self.x1 + dx, self.y1 + dy)
+    }
+
     /// Grows (or shrinks, for negative `d`) every side by `d`.
     pub fn expand(&self, d: i32) -> Rect {
         Rect::new(self.x0 - d, self.y0 - d, self.x1 + d, self.y1 + d)
@@ -85,6 +90,61 @@ impl Rect {
     }
 }
 
+/// A changed area made of a few rectangles that don't overlap. For changes
+/// spread out enough that one bounding rectangle would cover far more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rects {
+    rects: [Rect; Rects::CAP],
+    len: usize,
+}
+
+impl Rects {
+    /// More rectangles than this merge into their bounding rectangle.
+    pub const CAP: usize = 16;
+
+    pub const EMPTY: Rects = Rects { rects: [Rect::EMPTY; Rects::CAP], len: 0 };
+
+    /// Adds `r`, merging it with any rectangle it overlaps.
+    pub fn add(&mut self, r: Rect) {
+        if r.is_empty() {
+            return;
+        }
+        let mut r = r;
+        while let Some(i) = self.as_slice().iter().position(|o| o.intersects(&r)) {
+            r = r.union(&self.rects[i]);
+            self.len -= 1;
+            self.rects[i] = self.rects[self.len];
+        }
+        if self.len == Self::CAP {
+            r = r.union(&self.bounds());
+            self.len = 0;
+        }
+        self.rects[self.len] = r;
+        self.len += 1;
+    }
+
+    pub fn as_slice(&self) -> &[Rect] {
+        &self.rects[..self.len]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The smallest rectangle containing them all.
+    pub fn bounds(&self) -> Rect {
+        self.as_slice().iter().fold(Rect::EMPTY, |a, b| a.union(b))
+    }
+}
+
+impl From<Rect> for Rects {
+    fn from(r: Rect) -> Self {
+        let mut rects = Rects::EMPTY;
+        rects.add(r);
+        rects
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +157,24 @@ mod tests {
         assert_eq!(a.union(&b), Rect::new(0, 0, 20, 20));
         assert_eq!(a.union(&Rect::EMPTY), a);
         assert!(Rect::new(0, 0, 5, 5).intersect(&Rect::new(5, 5, 9, 9)).is_empty());
+    }
+
+    #[test]
+    fn rects_merge_overlaps_and_overflow() {
+        let mut r = Rects::EMPTY;
+        r.add(Rect::EMPTY);
+        assert!(r.is_empty());
+        r.add(Rect::new(0, 0, 10, 10));
+        r.add(Rect::new(20, 0, 30, 10));
+        assert_eq!(r.as_slice().len(), 2);
+        // Bridging the two merges all three.
+        r.add(Rect::new(5, 2, 25, 4));
+        assert_eq!(r.as_slice(), &[Rect::new(0, 0, 30, 10)]);
+        // Past capacity, everything becomes one rectangle.
+        let mut r = Rects::EMPTY;
+        for i in 0..Rects::CAP as i32 + 1 {
+            r.add(Rect::new(i * 10, 0, i * 10 + 5, 5));
+        }
+        assert_eq!(r.as_slice(), &[Rect::new(0, 0, Rects::CAP as i32 * 10 + 5, 5)]);
     }
 }

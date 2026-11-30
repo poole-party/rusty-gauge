@@ -78,7 +78,7 @@ const SPECS: &[FontSpec] = &[
     },
     FontSpec {
         name: "MENU",
-        cap_px: 25.0,
+        cap_px: 20.0,
         cap_ref: 'H',
         wght: 700.0,
         wdth: 100.0,

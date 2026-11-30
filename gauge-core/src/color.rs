@@ -31,9 +31,6 @@ pub const LIGHT_GREY: Color = rgb(0xDD, 0xDD, 0xDD);
 pub const TRACK_GREY: Color = rgb(0x4A, 0x4A, 0x4E);
 /// Tick marks and tick numbers.
 pub const TICK_WHITE: Color = rgb(0xF0, 0xF0, 0xF0);
-/// Menu button outline and background.
-pub const MENU_OUTLINE: Color = rgb(0x70, 0x70, 0x74);
-pub const MENU_FILL: Color = rgb(0x18, 0x18, 0x1A);
 
 /// Blends `fg` over `bg` with coverage `alpha` (0 = all `bg`, 255 = all `fg`).
 ///

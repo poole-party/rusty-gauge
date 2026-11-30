@@ -13,16 +13,20 @@ use gauge_core::{
     canvas::Canvas,
     color,
     gauges::{BOOST, GaugeKind, GaugeSpec, OIL_TEMP, TACH},
-    menu::{self, MenuItem},
+    geom::SCREEN,
+    menu::{self, ITEMS, Menu, MenuItem},
+    px_i,
     render::{Renderer, View},
 };
+
+/// A menu longer than fits, for previewing scrolling and the fades.
+static LONG_MENU: [MenuItem; 8] = [ITEMS[0], ITEMS[1], ITEMS[2], ITEMS[3], ITEMS[0], ITEMS[1], ITEMS[2], ITEMS[3]];
 
 const OUT_DIR: &str = "sim/out";
 
 fn main() {
     std::fs::create_dir_all(OUT_DIR).expect("create output dir");
-    let face = Box::leak(vec![0u16; WIDTH * HEIGHT].into_boxed_slice());
-    let mut renderer = Renderer::new(face);
+    let mut renderer = Renderer::new(leak_pixels());
     let mut fb = vec![0u16; WIDTH * HEIGHT];
     let mut shots: Vec<(String, Vec<u16>)> = Vec::new();
 
@@ -51,13 +55,23 @@ fn main() {
     }
 
     // The menu, drawn by the real app state machine.
-    let mut app = App::new(GaugeKind::OilTemp);
+    let mut app = App::new(GaugeKind::OilTemp, leak_pixels());
     let rd = Readings { oil_temp_f: Some(212.0), boost_psi: Some(-9.8), rpm: Some(3000.0) };
     renderer.invalidate();
     app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
     app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, 10);
     app.frame(20, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
     shots.push(("menu".to_string(), fb.clone()));
+
+    // A longer menu scrolled partway, with options fading out at both limits.
+    renderer.invalidate();
+    let mut cv = Canvas::new(&mut fb, WIDTH, HEIGHT);
+    renderer.draw(&mut cv, &OIL_TEMP, View::new(&OIL_TEMP, Some(212.0), Some(212.0), false));
+    let mut long = Menu::with_items(&LONG_MENU, GaugeKind::OilTemp);
+    long.drag(-px_i(130.0));
+    menu::dim(&mut cv);
+    long.draw(&mut cv, &mut menu::Labels::new(), GaugeKind::OilTemp, false, &[SCREEN]);
+    shots.push(("menu_scrolled".to_string(), fb.clone()));
 
     print_metrics();
 
@@ -70,6 +84,11 @@ fn main() {
     if std::env::args().any(|a| a == "sweep") {
         sweep(&mut renderer, &mut fb);
     }
+}
+
+/// A full-screen pixel buffer that lives for the rest of the program.
+fn leak_pixels() -> &'static mut [u16] {
+    Box::leak(vec![0u16; WIDTH * HEIGHT].into_boxed_slice())
 }
 
 /// Prints text widths that the layout constants in `render.rs` depend on.
@@ -91,9 +110,9 @@ fn print_metrics() {
 fn sweep(renderer: &mut Renderer, fb: &mut [u16]) {
     let dir = Path::new(OUT_DIR).join("sweep");
     std::fs::create_dir_all(&dir).unwrap();
-    let mut app = App::new(GaugeKind::Boost);
+    let mut app = App::new(GaugeKind::Boost, leak_pixels());
     app.tap(0, 0, 0);
-    let (x, y) = menu::button_center(MenuItem::Demo);
+    let (x, y) = app.menu_button(MenuItem::Demo).expect("DEMO in view");
     app.tap(x, y, 0); // DEMO on
     renderer.invalidate();
     let rd = Readings::default();
@@ -101,7 +120,7 @@ fn sweep(renderer: &mut Renderer, fb: &mut [u16]) {
     for frame in 0..=900u64 {
         let t = frame * 1000 / 30;
         let d = app.frame(t, &rd, renderer, &mut Canvas::new(fb, WIDTH, HEIGHT));
-        dirty_px += (d.width().max(0) * d.height().max(0)) as u64;
+        dirty_px += d.as_slice().iter().map(|r| (r.width() * r.height()) as u64).sum::<u64>();
         if frame % 30 == 0 {
             write_png(&dir.join(format!("t{:02}.png", frame / 30)), fb, WIDTH, HEIGHT, true);
         }

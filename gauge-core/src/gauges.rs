@@ -310,7 +310,7 @@ pub static TACH: GaugeSpec = GaugeSpec {
     deadband: 0.0,
     min_lit: 0,
     ticks: &TACH_TICKS,
-    bottom_label: "TACHOMETER",
+    bottom_label: "TACH",
     units: "RPM",
     readout: ReadoutStyle::Integer,
     zone_color: tach_zone,

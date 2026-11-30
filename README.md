@@ -19,7 +19,9 @@ VLS-style segmented digital gauges and all text in
   first quarter of the arc, like the original gauge. The tach is azure, turning gold from
   6200 RPM and red from 6800 (`TACH_SHIFT_RPM` and `TACH_REDLINE_RPM` in `gauges.rs`).
 - **Tap anywhere** to open the menu: `BOOST`, `OIL TEMP`, `TACH` and `DEMO: ON/OFF`. Tapping
-  outside the buttons, or waiting 8 s, closes it.
+  outside the options, or 8 s without touching it, closes it. Four options fit; with more,
+  drag the list up or down to scroll it. Options fade out at the top or bottom while more
+  are hidden beyond it (`cargo run -p sim` writes a preview, `menu_scrolled.png`).
 - **Demo mode** sweeps the active gauge from minimum to maximum and back every 30 s. A gold
   `DEMO` badge shows while it is on. Demo always starts off at power-up.
 - The last selected gauge is remembered across power cycles.

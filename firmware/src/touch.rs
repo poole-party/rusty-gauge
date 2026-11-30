@@ -8,7 +8,7 @@ use embedded_hal_async::i2c::I2c as _;
 use esp_hal::gpio::Input;
 use gauge_core::touch::{Gesture, GestureDetector};
 
-use crate::board::SharedI2c;
+use crate::board::{I2cError, SharedI2c};
 
 /// Touch gestures, in panel coordinates, for the UI loop. A drag reports a
 /// move every sample (about 66 a second) and the UI loop drains this at its
@@ -29,16 +29,16 @@ impl Cst820 {
     }
 
     /// The current touch point, or `None` when nothing is touching. The
-    /// controller naps when idle and may not answer; that also reads as `None`.
-    pub async fn read(&mut self) -> Option<(i32, i32)> {
+    /// controller naps when idle and may not answer, which is an error.
+    pub async fn read(&mut self) -> Result<Option<(i32, i32)>, I2cError> {
         let mut b = [0u8; 5];
-        self.i2c.write_read(Self::ADDR, &[Self::REG_TOUCH_COUNT], &mut b).await.ok()?;
+        self.i2c.write_read(Self::ADDR, &[Self::REG_TOUCH_COUNT], &mut b).await?;
         if b[0] & 0x0F == 0 {
-            return None;
+            return Ok(None);
         }
         let x = (((b[1] & 0x0F) as i32) << 8) | b[2] as i32;
         let y = (((b[3] & 0x0F) as i32) << 8) | b[4] as i32;
-        Some((x, y))
+        Ok(Some((x, y)))
     }
 }
 
@@ -52,11 +52,16 @@ pub async fn touch_task(mut touch: Cst820, mut int: Input<'static>) {
         // net in case an edge is missed.
         let _ = with_timeout(Duration::from_secs(1), int.wait_for_falling_edge()).await;
 
-        // Follow the touch until the finger lifts.
+        // Follow the touch until the finger lifts. A failed read isn't a
+        // lift: mid-drag, that would turn the rest of the drag into a fresh
+        // press that could end as a tap.
         loop {
             let sample = touch.read().await;
             let now = Instant::now().as_millis();
-            let gesture = gestures.update(now, sample);
+            let gesture = match sample {
+                Ok(touch) => gestures.update(now, touch),
+                Err(_) => gestures.read_failed(now),
+            };
             if let Some(g) = gesture {
                 log::debug!("{g:?}");
             }
@@ -79,7 +84,7 @@ pub async fn touch_task(mut touch: Cst820, mut int: Input<'static>) {
                 }
                 GESTURES.send(g).await;
             }
-            if sample.is_none() {
+            if !gestures.pressed() {
                 break;
             }
             Timer::after_millis(15).await;

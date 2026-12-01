@@ -1,6 +1,6 @@
 # Rusty Gauge
 
-Oil temperature, boost and tachometer gauges in Rust for the
+Oil temperature, boost, tachometer and coolant temperature gauges in Rust for the
 [Waveshare ESP32-S3-Touch-LCD-2.1](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-2.1)
 (480×480 round IPS panel, ST7701S over 16-bit RGB, CST820 touch). It is a port of
 [mpy-auto-gauge](https://github.com/poole-party/mpy-auto-gauge), with the look modeled on
@@ -11,22 +11,26 @@ VLS-style segmented digital gauges and all text in
 
 ## What it does
 
-- One gauge at a time, full screen: **oil temp** (120–320 °F), **boost** (−15 to +10 psi) or
-  **tach** (0–8000 RPM, read from the car's CAN bus).
+- One gauge at a time, full screen: **oil temp** (120–320 °F), **boost** (−15 to +10 psi),
+  **coolant** temperature (120–270 °F) or **tach** (0–8000 RPM). Coolant and RPM are read
+  from the car's CAN bus.
 - A 270° arc of 30 segments lights up over a grey track. Oil temp colors follow the original
   zones: azure below 160 °F, green from 160, gold from 260, red from 285. Boost grows out
   from 0 psi in both directions: red for vacuum, azure for boost. Vacuum gets a compressed
-  first quarter of the arc, like the original gauge. The tach is azure, turning gold from
-  6200 RPM and red from 6800 (`TACH_SHIFT_RPM` and `TACH_REDLINE_RPM` in `gauges.rs`).
-- **Tap anywhere** to open the menu: `BOOST`, `OIL TEMP`, `TACH` and `DEMO: ON/OFF`. Tapping
-  outside the options, or 8 s without touching it, closes it. Four options fit; with more,
-  drag the list up or down to scroll it. Options fade out at the top or bottom while more
-  are hidden beyond it (`cargo run -p sim` writes a preview, `menu_scrolled.png`).
+  first quarter of the arc, like the original gauge. Coolant is azure below 160 °F, green
+  from 160, gold from 220 and red from 240 (`COOLANT_*_F` in `gauges.rs`); a warmed-up
+  engine sits near the top of the arc. The tach is azure, turning gold from 6200 RPM and red
+  from 6800 (`TACH_SHIFT_RPM` and `TACH_REDLINE_RPM` in `gauges.rs`).
+- **Tap anywhere** to open the menu: `BOOST`, `OIL TEMP`, `COOLANT`, `TACH` and
+  `DEMO: ON/OFF`. Tapping outside the options, or 8 s without touching it, closes it. Four
+  options fit at a time, so drag the list up or down to reach the rest; it opens with the
+  active gauge in view. Options fade out at the top or bottom while more are hidden beyond
+  it (`cargo run -p sim` writes previews, `menu.png` and `menu_scrolled.png`).
 - **Demo mode** sweeps the active gauge from minimum to maximum and back every 30 s. A gold
   `DEMO` badge shows while it is on. Demo always starts off at power-up.
 - The last selected gauge is remembered across power cycles.
-- With no sensor reading (ADC missing, open or shorted sensor, or no RPM frame on the CAN bus
-  for 500 ms) the readout shows `- -` and the segments go dark.
+- With no sensor reading (ADC missing, open or shorted sensor, or no valid frame on the CAN
+  bus for 500 ms for RPM or 2 s for coolant) the readout shows `- -` and the segments go dark.
 
 ## Repository layout
 
@@ -71,14 +75,24 @@ the board's 4-pin I2C connector. Sensors sit behind the `SensorSource` trait in
 The other devices on that bus use addresses 0x15 (touch), 0x20 (I/O expander), 0x51 (RTC)
 and 0x6B (IMU).
 
-### Tachometer (CAN bus)
+### Tachometer and coolant temperature (CAN bus)
 
-The tach reads engine RPM from the MX-5 ND's high-speed CAN bus (500 kbit/s), using the
-ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN transceiver. RPM is in
-frame **0x202**, bytes 0–1, big-endian, in quarter-RPM units
-([RaceCapture MX-5 mapping](https://docs.google.com/spreadsheets/d/1uqwIMof9DdaEv0EkWHXe70XNGt0FGeDxpbMAgfKbbdk),
-[mx5things.blog](https://mx5things.blog/2017/02/18/can-bus-sniffer/)). The decoding is in
-`gauge-core/src/can.rs` and the driver in `firmware/src/can.rs`.
+The tach and coolant gauges read the MX-5 ND's high-speed CAN bus (500 kbit/s), using the
+ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN transceiver. The
+controller's hardware filter passes only these two frames:
+
+| Signal | Frame | Bytes | Encoding |
+|---|---|---|---|
+| Engine RPM | **0x202** | 0–1, big-endian | quarter-RPM units |
+| Coolant temperature | **0x420** | 0 | °C + 40, unsigned (the standard OBD-II encoding) |
+
+Sources: the
+[RaceCapture MX-5 mapping](https://docs.google.com/spreadsheets/d/1uqwIMof9DdaEv0EkWHXe70XNGt0FGeDxpbMAgfKbbdk)
+and [mx5things.blog](https://mx5things.blog/2017/02/18/can-bus-sniffer/), cross-checked
+against the ND1/ND2 DBC in [berumiya/CAN_DBC_6thGenMazda](https://github.com/berumiya/CAN_DBC_6thGenMazda)
+and comma.ai's [opendbc](https://github.com/commaai/opendbc) `mazda_2017.dbc` (CX-5, CX-9,
+Mazda 3 and 6, which share the MX-5's electrical architecture). The ND DBC covers 2015–2023
+cars, the US 2016–2018 ND1 included. The decoding is in `gauge-core/src/can.rs` and the driver in `firmware/src/can.rs`.
 
 The controller runs **listen-only**: it never transmits or acknowledges, so it can't
 disturb the car's bus. That's why only the transceiver's receive line is connected.

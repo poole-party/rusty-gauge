@@ -23,9 +23,10 @@ pub enum MenuItem {
     Demo,
 }
 
-pub const ITEMS: [MenuItem; 4] = [
+pub const ITEMS: [MenuItem; 5] = [
     MenuItem::Gauge(GaugeKind::Boost),
     MenuItem::Gauge(GaugeKind::OilTemp),
+    MenuItem::Gauge(GaugeKind::Coolant),
     MenuItem::Gauge(GaugeKind::Tach),
     MenuItem::Demo,
 ];
@@ -115,6 +116,7 @@ fn label(item: MenuItem, demo: bool) -> &'static str {
         MenuItem::Gauge(GaugeKind::Boost) => "BOOST",
         MenuItem::Gauge(GaugeKind::OilTemp) => "OIL TEMP",
         MenuItem::Gauge(GaugeKind::Tach) => "TACH",
+        MenuItem::Gauge(GaugeKind::Coolant) => "COOLANT",
         MenuItem::Demo if demo => "DEMO: ON",
         MenuItem::Demo => "DEMO: OFF",
     }
@@ -175,9 +177,14 @@ impl Menu {
     pub fn with_items(items: &'static [MenuItem], active: GaugeKind) -> Self {
         let mut menu = Self { items, scroll: 0.0 };
         if let Some(i) = items.iter().position(|&it| it == MenuItem::Gauge(active)) {
-            menu.scroll_to((i as f32 + 0.5) * PITCH - (VIEW_BOTTOM - VIEW_TOP) / 2.0);
+            menu.center_on(i);
         }
         menu
+    }
+
+    /// Scrolls option `i` as near the middle as the limits allow.
+    fn center_on(&mut self, i: usize) {
+        self.scroll_to((i as f32 + 0.5) * PITCH - (VIEW_BOTTOM - VIEW_TOP) / 2.0);
     }
 
     fn max_scroll(&self) -> f32 {
@@ -375,15 +382,30 @@ mod tests {
         MenuItem::Gauge(GaugeKind::Tach),
     ];
 
+    /// No more options than fit.
+    static SHORT: [MenuItem; 4] = [
+        MenuItem::Gauge(GaugeKind::Boost),
+        MenuItem::Gauge(GaugeKind::OilTemp),
+        MenuItem::Gauge(GaugeKind::Tach),
+        MenuItem::Demo,
+    ];
+
     fn long() -> Menu {
         Menu::with_items(&LONG, GaugeKind::Boost)
     }
 
+    /// The standard menu, scrolled to bring option `i` to the middle.
+    fn showing(i: usize) -> Menu {
+        let mut m = Menu::new(GaugeKind::Boost);
+        m.center_on(i);
+        m
+    }
+
     #[test]
     fn hit_testing() {
-        let m = Menu::new(GaugeKind::Boost);
         for demo in [false, true] {
             for (i, item) in ITEMS.into_iter().enumerate() {
+                let m = showing(i);
                 let (x, y) = m.button_center(item, demo).expect("in view");
                 assert_eq!(m.hit_test(x, y, demo), Some(item));
                 // The tap area is the pill: just inside either end hits, just outside misses.
@@ -399,7 +421,9 @@ mod tests {
             }
         }
         // The longer DEMO: OFF pill ends beyond DEMO: ON's.
-        let (on, off) = (m.pill(3, true), m.pill(3, false));
+        let demo = ITEMS.iter().position(|&it| it == MenuItem::Demo).unwrap();
+        let m = showing(demo);
+        let (on, off) = (m.pill(demo, true), m.pill(demo, false));
         assert!(off.x1 > on.x1 + 4.0);
         assert_eq!(m.hit_test(off.x1 as i32 - 2, off.cy as i32, false), Some(MenuItem::Demo));
         assert_eq!(m.hit_test(off.x1 as i32 - 2, off.cy as i32, true), None);
@@ -409,17 +433,32 @@ mod tests {
     }
 
     #[test]
-    fn standard_menu_fits_without_scrolling() {
-        let mut m = Menu::new(GaugeKind::Tach);
+    fn a_menu_that_fits_does_not_scroll() {
+        let mut m = Menu::with_items(&SHORT, GaugeKind::Tach);
         assert_eq!(m.max_scroll(), 0.0);
         m.drag(-200);
         assert_eq!(m.scroll, 0.0);
         // No fades: fully opaque right up to both limits.
         assert_eq!(m.opacity(VIEW_TOP + 0.5), 1.0);
         assert_eq!(m.opacity(VIEW_BOTTOM - 0.5), 1.0);
-        for i in 0..ITEMS.len() {
+        for i in 0..SHORT.len() {
             let p = m.pill(i, false);
             assert!(p.cy - PILL_HALF_H >= VIEW_TOP && p.cy + PILL_HALF_H <= VIEW_BOTTOM, "option {i}");
+        }
+    }
+
+    #[test]
+    fn standard_menu_opens_on_the_gauge_and_scrolls_to_demo() {
+        // More options than fit, so the menu scrolls.
+        assert!(Menu::new(GaugeKind::Boost).max_scroll() > 0.0);
+        for kind in GaugeKind::ALL {
+            let mut m = Menu::new(kind);
+            let (_, y) = m.button_center(MenuItem::Gauge(kind), false).expect("active gauge in view");
+            assert_eq!(m.opacity(y as f32), 1.0, "{kind:?}");
+            // DEMO, at the end of the list, is a drag away.
+            m.drag(-10_000);
+            let (_, y) = m.button_center(MenuItem::Demo, false).expect("DEMO in view");
+            assert_eq!(m.opacity(y as f32), 1.0, "{kind:?}");
         }
     }
 
@@ -529,10 +568,9 @@ mod tests {
 
     #[test]
     fn pills_hug_their_labels() {
-        let m = Menu::new(GaugeKind::Boost);
         for demo in [false, true] {
             for (i, &item) in ITEMS.iter().enumerate() {
-                let p = m.pill(i, demo);
+                let p = showing(i).pill(i, demo);
                 let ink = font::MENU.ink_rect(label(item, demo), p.text_x, p.baseline, Align::Left);
                 // Same gap either side of the text.
                 let (before, after) = (ink.x0 as f32 - p.x0, p.x1 - ink.x1 as f32);
@@ -566,7 +604,7 @@ mod tests {
     #[test]
     fn cached_labels_land_where_the_font_draws_them() {
         let (w, h) = (crate::WIDTH, crate::HEIGHT);
-        let m = Menu::new(GaugeKind::OilTemp);
+        let m = Menu::with_items(&SHORT, GaugeKind::OilTemp);
         let draw = |labels: &mut Labels| {
             let mut fb = alloc::vec![color::BLACK; w * h];
             m.draw(&mut Canvas::new(&mut fb, w, h), labels, GaugeKind::OilTemp, false, &[SCREEN]);
@@ -577,9 +615,9 @@ mod tests {
         let cold = draw(&mut labels);
         let warm = draw(&mut labels);
         assert!(cold == warm);
-        // And each unlit label (no fades on the standard menu) is exactly
-        // what the font draws at that spot.
-        for (i, &item) in ITEMS.iter().enumerate() {
+        // And each unlit label (no fades on a menu that fits) is exactly what
+        // the font draws at that spot.
+        for (i, &item) in SHORT.iter().enumerate() {
             if m.style(i, GaugeKind::OilTemp, false).0 {
                 continue;
             }

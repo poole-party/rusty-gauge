@@ -1,7 +1,6 @@
 //! The gauges: ranges, scales, tick marks, labels, zone colors and readout
-//! formatting. Oil temp and boost ranges and zone thresholds come from the
-//! MicroPython gauge; the tachometer and coolant temperature are read off the
-//! CAN bus.
+//! formatting. Oil temp and boost come from analog sensors; the tachometer and
+//! coolant temperature are read off the CAN bus.
 
 use alloc::format;
 use alloc::string::String;
@@ -152,7 +151,7 @@ impl GaugeSpec {
 }
 
 // ---------------------------------------------------------------------------
-// Oil temperature: 120–320 °F, zone colors from `temp_gauge.py`.
+// Oil temperature: 120–320 °F.
 
 pub const OIL_MIN_F: f32 = 120.0;
 pub const OIL_MAX_F: f32 = 320.0;
@@ -219,9 +218,9 @@ pub static OIL_TEMP: GaugeSpec = GaugeSpec {
 };
 
 // ---------------------------------------------------------------------------
-// Boost: -15..+10 psi. Like the MicroPython gauge, vacuum gets a compressed
-// third of the arc (90°) and boost gets the rest (180°). The bar grows out from
-// 0 psi in either direction: red for vacuum, azure for boost.
+// Boost: -15..+10 psi. Vacuum gets a compressed third of the arc (90°) and
+// boost gets the rest (180°). The bar grows out from 0 psi in either
+// direction: red for vacuum, azure for boost.
 
 pub const BOOST_MIN_PSI: f32 = -15.0;
 pub const BOOST_MAX_PSI: f32 = 10.0;
@@ -386,7 +385,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oil_zones_follow_pico_thresholds() {
+    fn oil_zones_change_at_thresholds() {
         let s = &OIL_TEMP;
         // 200 °F over 30 segments: segment i starts at 120 + 6.67·i.
         assert_eq!(s.segment_color(0), color::AZURE);
@@ -409,7 +408,7 @@ mod tests {
     fn oil_lit_ranges() {
         let s = &OIL_TEMP;
         assert_eq!(s.lit(None), (0, 0));
-        assert_eq!(s.lit(Some(60.0)), (0, 1)); // cold: one segment, like the Pico gauge
+        assert_eq!(s.lit(Some(60.0)), (0, 1)); // cold: still one segment, unlike no reading
         assert_eq!(s.lit(Some(120.0)), (0, 1));
         assert_eq!(s.lit(Some(320.0)), (0, 30));
         assert_eq!(s.lit(Some(400.0)), (0, 30));

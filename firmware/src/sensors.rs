@@ -7,8 +7,8 @@
 //!
 //! ADS1115 wiring (VDD to 3V3, ADDR to GND so it answers at 0x48):
 //! - AIN0: oil temp thermistor divider output (thermistor to 3V3, fixed
-//!   resistor to GND, the same circuit as the Pico build)
-//! - AIN1: MAP sensor output through the same divider as the Pico build
+//!   resistor to GND)
+//! - AIN1: MAP sensor output, through a divider that keeps it under 3.3 V
 //! - AIN3: the 3V3 rail, so the thermistor reading is ratiometric
 //!   (optional; without it 3.30 V is assumed)
 

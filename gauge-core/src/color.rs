@@ -20,7 +20,7 @@ pub const fn to_rgb888(c: Color) -> (u8, u8, u8) {
 pub const BLACK: Color = 0x0000;
 pub const WHITE: Color = 0xFFFF;
 
-// Palette from the MicroPython gauge (`main.py` PALETTE).
+// The gauge palette.
 pub const AZURE: Color = rgb(0x00, 0xAA, 0xFF);
 pub const GREEN: Color = rgb(0x03, 0xFF, 0x03);
 pub const GOLD: Color = rgb(0xFF, 0xD5, 0x00);

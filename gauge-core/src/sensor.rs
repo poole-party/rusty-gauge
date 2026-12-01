@@ -1,11 +1,8 @@
-//! Sensor conversions, ported from the MicroPython gauge and expressed in volts
-//! so any ADC backend can feed them.
-//!
-//! The Pico read its ADC as `u16` counts over 0–3.3 V, so `counts = V / 3.3 × 65535`.
+//! Sensor conversions, expressed in volts at the ADC input so any ADC backend
+//! can feed them.
 
-/// Boost: `psi = counts / 1000 − 13.88` (`boost_gauge.py`), i.e. a straight
-/// line in volts.
-pub const BOOST_PSI_PER_VOLT: f32 = 65535.0 / 3300.0;
+/// Boost: `psi = V × 19.8591 − 13.88`, a straight line in volts.
+pub const BOOST_PSI_PER_VOLT: f32 = 19.859_09;
 pub const BOOST_OFFSET_PSI: f32 = 13.88;
 /// Below this the MAP signal is treated as disconnected. It corresponds to
 /// about −13.5 psi, beyond what an engine pulls.
@@ -18,8 +15,8 @@ pub fn boost_psi(volts: f32) -> Option<f32> {
 /// The thermistor's supply, assumed when the rail isn't measured.
 pub const NOMINAL_RAIL_V: f32 = 3.3;
 
-/// Steinhart–Hart coefficients fitted (least squares) to the 83-entry lookup
-/// table in the MicroPython gauge's `temperature.py`. The thermistor is on the
+/// Steinhart–Hart coefficients fitted (least squares) to the sensor's 83-point
+/// calibration table (in the tests below). The thermistor is on the
 /// high side of a divider, so with `x = V_out / V_rail` the normalized
 /// resistance is `r = (1 − x) / x` and `1/T = A + B·ln r + C·(ln r)³`.
 pub const SH_A: f32 = 2.945_005e-3;
@@ -87,8 +84,9 @@ impl Ema {
 mod tests {
     use super::*;
 
-    /// `(adc_u16, °C)` pairs from the MicroPython gauge's lookup table.
-    const PICO_TABLE: [(u32, f32); 83] = [
+    /// The oil temperature sensor's calibration table: `(ratio, °C)` pairs,
+    /// with the divider ratio `V_out / V_rail` in 16-bit fixed point (65535 = 1).
+    const CALIBRATION_TABLE: [(u32, f32); 83] = [
         (15250, 34.0), (15550, 35.0), (16050, 36.0), (16600, 37.0), (17150, 38.0),
         (17700, 39.0), (17950, 40.0), (18550, 41.0), (19100, 42.0), (19650, 43.0),
         (20250, 44.0), (20550, 45.0), (21150, 46.0), (21750, 47.0), (22350, 48.0),
@@ -109,10 +107,10 @@ mod tests {
     ];
 
     #[test]
-    fn steinhart_hart_reproduces_pico_table() {
+    fn steinhart_hart_matches_calibration_table() {
         let mut worst = 0.0f32;
-        for (adc, want_c) in PICO_TABLE {
-            let ratio = adc as f32 / 65535.0;
+        for (fixed, want_c) in CALIBRATION_TABLE {
+            let ratio = fixed as f32 / 65535.0;
             let got = thermistor_c(ratio).unwrap();
             worst = worst.max((got - want_c).abs());
         }
@@ -121,7 +119,7 @@ mod tests {
 
     #[test]
     fn oil_temp_in_volts_matches_ratio() {
-        // 45000 counts on the Pico = 2.266 V of 3.3 V ≈ 91 °C ≈ 196 °F.
+        // A ratio of 45000/65535: 2.266 V of 3.3 V ≈ 91 °C ≈ 196 °F.
         let v = 45000.0 / 65535.0 * 3.3;
         let f = oil_temp_f(v, 3.3).unwrap();
         assert!((f - 196.0).abs() < 2.0, "{f}");
@@ -137,13 +135,15 @@ mod tests {
     }
 
     #[test]
-    fn boost_matches_pico_formula() {
-        for counts in [500u32, 13880, 20000, 23880, 33000] {
-            let volts = counts as f32 / 65535.0 * 3.3;
-            let want = counts as f32 / 1000.0 - 13.88;
+    fn boost_is_a_straight_line_in_volts() {
+        // 0 psi at about 0.699 V.
+        for (volts, want) in [(0.5, -3.9505), (0.69893, 0.0), (1.0, 5.9791), (1.2, 9.9509)] {
             let got = boost_psi(volts).unwrap();
-            assert!((got - want).abs() < 1e-3, "counts={counts} got={got} want={want}");
+            assert!((got - want).abs() < 1e-3, "{volts} V: got {got}, want {want}");
         }
+        // Below BOOST_MIN_VALID_V the sensor counts as disconnected.
+        assert!(boost_psi(0.02).is_some());
+        assert_eq!(boost_psi(0.019), None);
         assert_eq!(boost_psi(0.0), None);
     }
 

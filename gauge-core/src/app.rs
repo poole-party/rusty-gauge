@@ -24,6 +24,7 @@ pub struct Readings {
     pub oil_temp_f: Option<f32>,
     pub boost_psi: Option<f32>,
     pub rpm: Option<f32>,
+    pub coolant_f: Option<f32>,
 }
 
 impl Readings {
@@ -32,6 +33,7 @@ impl Readings {
             GaugeKind::OilTemp => self.oil_temp_f,
             GaugeKind::Boost => self.boost_psi,
             GaugeKind::Tach => self.rpm,
+            GaugeKind::Coolant => self.coolant_f,
         }
     }
 }
@@ -264,7 +266,7 @@ mod tests {
     #[test]
     fn tap_opens_menu_and_buttons_act() {
         let (mut app, mut r, mut fb) = setup();
-        let rd = Readings { oil_temp_f: Some(180.0), boost_psi: Some(3.0), rpm: Some(2500.0) };
+        let rd = Readings { oil_temp_f: Some(180.0), boost_psi: Some(3.0), rpm: Some(2500.0), coolant_f: Some(195.0) };
         let mut frame = |app: &mut App, t| app.frame(t, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT)).bounds();
 
         assert_eq!(frame(&mut app, 0), SCREEN);
@@ -292,16 +294,26 @@ mod tests {
         let tach = button(&app, MenuItem::Gauge(GaugeKind::Tach));
         assert_eq!(app.tap(tach.0, tach.1, 260), Some(GaugeKind::Tach));
         assert_eq!(app.value(270, &rd), Some(2500.0));
+        // And COOLANT.
+        app.tap(10, 10, 272);
+        let coolant = button(&app, MenuItem::Gauge(GaugeKind::Coolant));
+        assert_eq!(app.tap(coolant.0, coolant.1, 274), Some(GaugeKind::Coolant));
+        assert_eq!(app.value(276, &rd), Some(195.0));
+        // Back to BOOST, at the top of the list.
         app.tap(10, 10, 280);
+        app.drag(10_000, 285);
         let boost = button(&app, MenuItem::Gauge(GaugeKind::Boost));
         app.tap(boost.0, boost.1, 290);
 
-        // Demo toggles on and off without changing the gauge.
+        // Demo toggles on and off without changing the gauge. It is at the
+        // bottom of the list, a drag away.
         app.tap(10, 10, 300);
+        app.drag(-10_000, 305);
         let demo = button(&app, MenuItem::Demo);
         assert_eq!(app.tap(demo.0, demo.1, 310), None);
         assert!(app.demo());
         app.tap(10, 10, 400);
+        app.drag(-10_000, 405);
         let demo = button(&app, MenuItem::Demo);
         app.tap(demo.0, demo.1, 410);
         assert!(!app.demo());
@@ -388,7 +400,7 @@ mod tests {
             MenuItem::Gauge(GaugeKind::OilTemp),
             MenuItem::Gauge(GaugeKind::Tach),
         ];
-        let rd = Readings { oil_temp_f: Some(212.0), boost_psi: Some(-9.8), rpm: Some(3000.0) };
+        let rd = Readings { oil_temp_f: Some(212.0), boost_psi: Some(-9.8), rpm: Some(3000.0), coolant_f: Some(201.0) };
         let open = || {
             let (mut app, mut r, mut fb) = setup();
             app.menu_items = &LONG;
@@ -443,6 +455,7 @@ mod tests {
         app.frame(0, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
         app.tap(1, 1, 5);
         app.frame(10, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
+        app.drag(-10_000, 15);
         let (x, y) = app.menu_button(MenuItem::Demo).unwrap();
         app.tap(x, y, 20);
         app.tap(1, 1, 25);
@@ -461,6 +474,7 @@ mod tests {
     fn demo_sweeps_from_turn_on_time() {
         let (mut app, _, _) = setup();
         app.tap(1, 1, 5_000);
+        app.drag(-10_000, 5_000);
         let (x, y) = app.menu_button(MenuItem::Demo).expect("DEMO in view");
         app.tap(x, y, 5_000);
         let rd = Readings::default();

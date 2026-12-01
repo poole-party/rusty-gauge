@@ -12,15 +12,10 @@ use gauge_core::{
     app::{App, Readings},
     canvas::Canvas,
     color,
-    gauges::{BOOST, GaugeKind, GaugeSpec, OIL_TEMP, TACH},
-    geom::SCREEN,
-    menu::{self, ITEMS, Menu, MenuItem},
-    px_i,
+    gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, OIL_TEMP, TACH},
+    menu::MenuItem,
     render::{Renderer, View},
 };
-
-/// A menu longer than fits, for previewing scrolling and the fades.
-static LONG_MENU: [MenuItem; 8] = [ITEMS[0], ITEMS[1], ITEMS[2], ITEMS[3], ITEMS[0], ITEMS[1], ITEMS[2], ITEMS[3]];
 
 const OUT_DIR: &str = "sim/out";
 
@@ -30,7 +25,7 @@ fn main() {
     let mut fb = vec![0u16; WIDTH * HEIGHT];
     let mut shots: Vec<(String, Vec<u16>)> = Vec::new();
 
-    let gauge_shots: [(&GaugeSpec, &str, Option<f32>, bool); 15] = [
+    let gauge_shots: [(&GaugeSpec, &str, Option<f32>, bool); 19] = [
         (&OIL_TEMP, "oil_120", Some(120.0), false),
         (&OIL_TEMP, "oil_167", Some(167.0), false),
         (&OIL_TEMP, "oil_265", Some(265.0), false),
@@ -46,6 +41,10 @@ fn main() {
         (&TACH, "tach_4200", Some(4200.0), false),
         (&TACH, "tach_7300", Some(7300.0), false),
         (&TACH, "tach_fault", None, false),
+        (&COOLANT, "coolant_95", Some(95.0), false),
+        (&COOLANT, "coolant_197", Some(197.0), false),
+        (&COOLANT, "coolant_228", Some(228.0), false),
+        (&COOLANT, "coolant_246", Some(246.0), false),
     ];
     for (spec, name, value, demo) in gauge_shots {
         renderer.invalidate();
@@ -54,24 +53,18 @@ fn main() {
         shots.push((name.to_string(), fb.clone()));
     }
 
-    // The menu, drawn by the real app state machine.
-    let mut app = App::new(GaugeKind::OilTemp, leak_pixels());
-    let rd = Readings { oil_temp_f: Some(212.0), boost_psi: Some(-9.8), rpm: Some(3000.0) };
-    renderer.invalidate();
-    app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-    app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, 10);
-    app.frame(20, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-    shots.push(("menu".to_string(), fb.clone()));
-
-    // A longer menu scrolled partway, with options fading out at both limits.
-    renderer.invalidate();
-    let mut cv = Canvas::new(&mut fb, WIDTH, HEIGHT);
-    renderer.draw(&mut cv, &OIL_TEMP, View::new(&OIL_TEMP, Some(212.0), Some(212.0), false));
-    let mut long = Menu::with_items(&LONG_MENU, GaugeKind::OilTemp);
-    long.drag(-px_i(130.0));
-    menu::dim(&mut cv);
-    long.draw(&mut cv, &mut menu::Labels::new(), GaugeKind::OilTemp, false, &[SCREEN]);
-    shots.push(("menu_scrolled".to_string(), fb.clone()));
+    // The menu, drawn by the real app state machine. It opens with the active
+    // gauge's option in view: on oil temp the list is at the top, and on
+    // coolant it is scrolled to the middle, fading out at both limits.
+    let rd = Readings { oil_temp_f: Some(212.0), boost_psi: Some(-9.8), rpm: Some(3000.0), coolant_f: Some(197.0) };
+    for (gauge, name) in [(GaugeKind::OilTemp, "menu"), (GaugeKind::Coolant, "menu_scrolled")] {
+        let mut app = App::new(gauge, leak_pixels());
+        renderer.invalidate();
+        app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
+        app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, 10);
+        app.frame(20, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
+        shots.push((name.to_string(), fb.clone()));
+    }
 
     print_metrics();
 
@@ -112,6 +105,7 @@ fn sweep(renderer: &mut Renderer, fb: &mut [u16]) {
     std::fs::create_dir_all(&dir).unwrap();
     let mut app = App::new(GaugeKind::Boost, leak_pixels());
     app.tap(0, 0, 0);
+    app.drag(-10_000, 0); // DEMO is at the bottom of the list
     let (x, y) = app.menu_button(MenuItem::Demo).expect("DEMO in view");
     app.tap(x, y, 0); // DEMO on
     renderer.invalidate();

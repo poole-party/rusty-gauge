@@ -1,6 +1,7 @@
 //! The gauges: ranges, scales, tick marks, labels, zone colors and readout
 //! formatting. Oil temp and boost ranges and zone thresholds come from the
-//! MicroPython gauge; the tachometer reads engine RPM off the CAN bus.
+//! MicroPython gauge; the tachometer and coolant temperature are read off the
+//! CAN bus.
 
 use alloc::format;
 use alloc::string::String;
@@ -13,16 +14,18 @@ pub enum GaugeKind {
     OilTemp,
     Boost,
     Tach,
+    Coolant,
 }
 
 impl GaugeKind {
-    pub const ALL: [GaugeKind; 3] = [GaugeKind::OilTemp, GaugeKind::Boost, GaugeKind::Tach];
+    pub const ALL: [GaugeKind; 4] = [GaugeKind::OilTemp, GaugeKind::Boost, GaugeKind::Tach, GaugeKind::Coolant];
 
     pub fn spec(self) -> &'static GaugeSpec {
         match self {
             GaugeKind::OilTemp => &OIL_TEMP,
             GaugeKind::Boost => &BOOST,
             GaugeKind::Tach => &TACH,
+            GaugeKind::Coolant => &COOLANT,
         }
     }
 
@@ -32,6 +35,7 @@ impl GaugeKind {
             GaugeKind::OilTemp => 1,
             GaugeKind::Boost => 2,
             GaugeKind::Tach => 3,
+            GaugeKind::Coolant => 4,
         }
     }
 
@@ -40,6 +44,7 @@ impl GaugeKind {
             1 => Some(GaugeKind::OilTemp),
             2 => Some(GaugeKind::Boost),
             3 => Some(GaugeKind::Tach),
+            4 => Some(GaugeKind::Coolant),
             _ => None,
         }
     }
@@ -155,18 +160,24 @@ pub const OIL_OPERATING_F: f32 = 160.0;
 pub const OIL_CAUTION_F: f32 = 260.0;
 pub const OIL_DANGER_F: f32 = 285.0;
 
-fn oil_zone(_: &GaugeSpec, start: f32) -> Color {
+/// Color of a temperature gauge's segment starting at `start`: azure while
+/// cold, then green, gold and red from each threshold up.
+fn temp_zone(start: f32, operating: f32, caution: f32, danger: f32) -> Color {
     // Small tolerance so a segment starting exactly on a threshold counts as in it.
     let v = start + 0.01;
-    if v >= OIL_DANGER_F {
+    if v >= danger {
         color::RED
-    } else if v >= OIL_CAUTION_F {
+    } else if v >= caution {
         color::GOLD
-    } else if v >= OIL_OPERATING_F {
+    } else if v >= operating {
         color::GREEN
     } else {
         color::AZURE
     }
+}
+
+fn oil_zone(_: &GaugeSpec, start: f32) -> Color {
+    temp_zone(start, OIL_OPERATING_F, OIL_CAUTION_F, OIL_DANGER_F)
 }
 
 /// Numbered every 40 °F, with short ticks every 10 °F between.
@@ -316,6 +327,60 @@ pub static TACH: GaugeSpec = GaugeSpec {
     zone_color: tach_zone,
 };
 
+// ---------------------------------------------------------------------------
+// Coolant temperature: 120–270 °F from the CAN bus. That is 5 °F per segment,
+// so every zone threshold falls on a segment boundary, and a warmed-up engine
+// (about 195 °F) sits at the top of the arc. Mazda's MX-5 owner's manual says
+// coolant stays at or below 100 °C (212 °F) in normal driving and goes past
+// that only under heavy load, so the bar is green from 160 °F (warmed up) to
+// 220, gold from 220 and red from 240. The thresholds are judgment calls, not
+// Mazda's figures; adjust them to taste.
+
+pub const COOLANT_MIN_F: f32 = 120.0;
+pub const COOLANT_MAX_F: f32 = 270.0;
+pub const COOLANT_OPERATING_F: f32 = 160.0;
+pub const COOLANT_CAUTION_F: f32 = 220.0;
+pub const COOLANT_DANGER_F: f32 = 240.0;
+
+fn coolant_zone(_: &GaugeSpec, start: f32) -> Color {
+    temp_zone(start, COOLANT_OPERATING_F, COOLANT_CAUTION_F, COOLANT_DANGER_F)
+}
+
+/// Numbered every 30 °F, with short ticks every 10 °F between.
+static COOLANT_TICKS: [Tick; 16] = [
+    major(120.0, "120"),
+    minor(130.0),
+    minor(140.0),
+    major(150.0, "150"),
+    minor(160.0),
+    minor(170.0),
+    major(180.0, "180"),
+    minor(190.0),
+    minor(200.0),
+    major(210.0, "210"),
+    minor(220.0),
+    minor(230.0),
+    major(240.0, "240"),
+    minor(250.0),
+    minor(260.0),
+    major(270.0, "270"),
+];
+
+pub static COOLANT: GaugeSpec = GaugeSpec {
+    kind: GaugeKind::Coolant,
+    scale: Scale { points: &[(COOLANT_MIN_F, dial::SWEEP_START_DEG), (COOLANT_MAX_F, dial::SWEEP_END_DEG)] },
+    anchor: COOLANT_MIN_F,
+    deadband: 0.0,
+    // Like oil temp, a cold engine still lights one segment, so a working
+    // gauge never looks like a fault.
+    min_lit: 1,
+    ticks: &COOLANT_TICKS,
+    bottom_label: "COOLANT",
+    units: "\u{b0}F",
+    readout: ReadoutStyle::Integer,
+    zone_color: coolant_zone,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,6 +444,44 @@ mod tests {
         assert_eq!(TACH.lit(Some(4000.0)), (0, 15));
         assert_eq!(TACH.lit(Some(9000.0)), (0, 30));
         assert_eq!(TACH.format(Some(3456.4)).major, "3456");
+    }
+
+    #[test]
+    fn coolant_zones_fall_on_segment_boundaries() {
+        let s = &COOLANT;
+        // 150 °F over 30 segments: segment i starts at 120 + 5·i.
+        assert_eq!(s.segment_color(0), color::AZURE);
+        assert_eq!(s.segment_color(7), color::AZURE); // 155
+        assert_eq!(s.segment_color(8), color::GREEN); // 160
+        assert_eq!(s.segment_color(19), color::GREEN); // 215
+        assert_eq!(s.segment_color(20), color::GOLD); // 220
+        assert_eq!(s.segment_color(23), color::GOLD); // 235
+        assert_eq!(s.segment_color(24), color::RED); // 240
+        assert_eq!(s.segment_color(29), color::RED);
+        // So the bar always ends in the color of the zone the reading is in.
+        for (v, c) in [
+            (159.0, color::AZURE),
+            (161.0, color::GREEN),
+            (219.0, color::GREEN),
+            (221.0, color::GOLD),
+            (239.0, color::GOLD),
+            (241.0, color::RED),
+        ] {
+            let (_, end) = s.lit(Some(v));
+            assert_eq!(s.segment_color(end - 1), c, "{v} \u{b0}F");
+        }
+    }
+
+    #[test]
+    fn coolant_lit_ranges() {
+        let s = &COOLANT;
+        assert_eq!(s.lit(None), (0, 0));
+        assert_eq!(s.lit(Some(20.0)), (0, 1)); // a cold winter start: one segment
+        assert_eq!(s.lit(Some(120.0)), (0, 1));
+        assert_eq!(s.lit(Some(195.0)), (0, 15)); // warmed up: half the arc
+        assert_eq!(s.lit(Some(270.0)), (0, 30));
+        assert_eq!(s.lit(Some(400.0)), (0, 30));
+        assert_eq!(s.format(Some(194.4)).major, "194");
     }
 
     #[test]

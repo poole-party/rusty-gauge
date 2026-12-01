@@ -1,5 +1,6 @@
-//! Engine RPM from the car's CAN bus, through the ESP32-S3's built-in CAN
-//! controller (TWAI) and an external 3.3 V CAN transceiver.
+//! Engine RPM and coolant temperature from the car's CAN bus, through the
+//! ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN
+//! transceiver.
 //!
 //! The controller runs in listen-only mode: it never transmits, not even the
 //! acknowledge bit, so it can't disturb the car's bus. The other nodes on the
@@ -20,9 +21,9 @@ use esp_hal::{
     Async,
     gpio::{InputPin, NoPin},
     peripherals::TWAI0,
-    twai::{self, BaudRate, StandardId, TwaiConfiguration, TwaiMode, filter::SingleStandardFilter},
+    twai::{self, BaudRate, StandardId, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
 };
-use gauge_core::{can, sensor::Ema};
+use gauge_core::{app::Readings, can, sensor::Ema};
 use log::{info, warn};
 
 use crate::sensors;
@@ -32,85 +33,169 @@ const _: () = assert!(can::BITRATE == 500_000, "BaudRate below must match can::B
 /// RPM smoothing. The frames arrive every few milliseconds, so this only takes
 /// the edge off the digit flicker; the bar still follows the engine closely.
 const RPM_TAU_MS: f32 = 40.0;
+/// Coolant temperature smoothing. The car sends whole °C (1.8 °F steps), so
+/// this averages out a reading that flips between two neighboring values. The
+/// temperature itself changes over many seconds.
+const COOLANT_TAU_MS: f32 = 1000.0;
 
-/// Starts the CAN controller, listening only to the RPM frame.
+/// Starts the CAN controller, listening only to the RPM and coolant frames.
 pub fn start(twai0: TWAI0<'static>, rx: impl InputPin + 'static) -> twai::Twai<'static, Async> {
     // `new_no_transceiver` only differs from `new` in the pin setup: it puts a
     // pull-up on RX (so the bus reads idle, not noise, when nothing is plugged
     // in) and makes TX open-drain, which doesn't matter with no TX pin.
     let mut config = TwaiConfiguration::new_no_transceiver(twai0, rx, NoPin, BaudRate::B500K, TwaiMode::ListenOnly)
         .into_async();
-    let id = StandardId::new(can::RPM_ID).expect("11-bit id");
-    config.set_filter(SingleStandardFilter::new_from_code_mask(
-        id,
+    // The dual filter matches two exact IDs, data frames only. A third signal
+    // in another frame would need a looser mask, letting more frames through
+    // to be dropped by the decoders.
+    let id = |raw| StandardId::new(raw).expect("11-bit id");
+    config.set_filter(DualStandardFilter::new_from_code_mask(
+        id(can::RPM_ID),
         StandardId::MAX,
         false,
         true,
-        [0, 0],
-        [0, 0],
+        0,
+        0,
+        id(can::COOLANT_ID),
+        StandardId::MAX,
+        false,
+        true,
     ));
     config.start()
 }
 
-/// How often to check whether bus-off recovery has finished.
-const BUS_OFF_POLL: Duration = Duration::from_millis(50);
+/// One value read off the bus: decoded, smoothed and published to the shared
+/// readings, and cleared once its frames stop.
+struct Signal {
+    name: &'static str,
+    id: u16,
+    decode: fn(u16, &[u8]) -> Option<f32>,
+    /// Puts the value in its field of the readings.
+    store: fn(&mut Readings, Option<f32>),
+    timeout: Duration,
+    ema: Ema,
+    /// When the last valid value arrived, while the reading is live.
+    last_valid: Option<Instant>,
+}
 
-#[embassy_executor::task]
-pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
-    let mut ema = Ema::new(RPM_TAU_MS);
-    let timeout = Duration::from_millis(can::RPM_TIMEOUT_MS);
-    // When the last valid RPM arrived, while the reading is live.
-    let mut last_valid: Option<Instant> = None;
+impl Signal {
+    fn new(
+        name: &'static str,
+        id: u16,
+        decode: fn(u16, &[u8]) -> Option<f32>,
+        store: fn(&mut Readings, Option<f32>),
+        timeout_ms: u64,
+        tau_ms: f32,
+    ) -> Self {
+        Self { name, id, decode, store, timeout: Duration::from_millis(timeout_ms), ema: Ema::new(tau_ms), last_valid: None }
+    }
 
-    loop {
-        // Wait until the reading would go stale. Frames that aren't a valid RPM
-        // don't extend that, so a stream of them can't keep an old value up.
-        let deadline = last_valid.map_or_else(|| Instant::now() + timeout, |t| t + timeout);
-        let rpm = match with_deadline(deadline, twai.receive_async()).await {
-            Ok(Ok(frame)) => match frame.identifier() {
-                twai::Id::Standard(id) => can::decode_rpm(id.as_raw(), frame.data()),
-                twai::Id::Extended(_) => None,
-            },
-            Ok(Err(twai::EspTwaiError::BusOff)) => {
-                recover_from_bus_off(&mut twai).await;
-                // Start over: the reading was cleared while recovering.
-                last_valid = None;
-                None
-            }
-            // A garbled or overrun frame, or the deadline passed.
-            Ok(Err(_)) | Err(_) => None,
-        };
+    /// When the reading goes stale, while it is live.
+    fn stale_at(&self) -> Option<Instant> {
+        self.last_valid.map(|t| t + self.timeout)
+    }
 
-        let now = Instant::now();
-        let value = match (rpm, last_valid) {
-            (Some(rpm), prev) => {
-                if prev.is_none() {
-                    info!("CAN: receiving RPM");
-                }
-                let dt = prev.map_or(0, |t| (now - t).as_millis());
-                last_valid = Some(now);
-                ema.update(Some(rpm), dt as f32)
-            }
-            // Still within the timeout: keep showing the last good value.
-            (None, Some(t)) if now - t < timeout => continue,
-            (None, prev) => {
-                if prev.is_some() {
-                    warn!("CAN: no valid RPM (0x{:03x}) for {} ms", can::RPM_ID, can::RPM_TIMEOUT_MS);
-                }
-                last_valid = None;
-                ema.update(None, 0.0)
+    /// Decodes a frame that arrived at `now`, publishing the value if the
+    /// frame holds a valid one.
+    fn receive(&mut self, id: u16, data: &[u8], now: Instant) {
+        let Some(value) = (self.decode)(id, data) else { return };
+        let dt = match self.last_valid {
+            Some(t) => (now - t).as_millis(),
+            None => {
+                info!("CAN: receiving {} (0x{:03x})", self.name, self.id);
+                0
             }
         };
-        sensors::update(|r| r.rpm = value);
+        self.last_valid = Some(now);
+        let value = self.ema.update(Some(value), dt as f32);
+        sensors::update(|r| (self.store)(r, value));
+    }
+
+    /// Clears the reading if it has gone stale by `now`.
+    fn expire(&mut self, now: Instant) {
+        if self.stale_at().is_some_and(|t| now >= t) {
+            warn!("CAN: no valid {} (0x{:03x}) for {} ms", self.name, self.id, self.timeout.as_millis());
+            self.clear();
+        }
+    }
+
+    fn clear(&mut self) {
+        self.last_valid = None;
+        self.ema.update(None, 0.0);
+        sensors::update(|r| (self.store)(r, None));
     }
 }
 
-/// Starts bus-off recovery once and waits for it to finish, yielding to the
-/// other tasks meanwhile. Listen-only mode never transmits, so this shouldn't
-/// happen, but `receive_async` fails immediately for as long as it lasts.
-async fn recover_from_bus_off(twai: &mut twai::Twai<'static, Async>) {
+/// How often to check whether bus-off recovery has finished.
+const BUS_OFF_POLL: Duration = Duration::from_millis(50);
+/// With no reading live, how long to wait for a frame before checking for
+/// bus-off.
+const IDLE_CHECK: Duration = Duration::from_millis(500);
+
+#[embassy_executor::task]
+pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
+    let mut signals = [
+        Signal::new("RPM", can::RPM_ID, can::decode_rpm, |r, v| r.rpm = v, can::RPM_TIMEOUT_MS, RPM_TAU_MS),
+        Signal::new(
+            "coolant temp",
+            can::COOLANT_ID,
+            can::decode_coolant_f,
+            |r, v| r.coolant_f = v,
+            can::COOLANT_TIMEOUT_MS,
+            COOLANT_TAU_MS,
+        ),
+    ];
+
+    loop {
+        // Wait until the first live reading would go stale. Frames without a
+        // valid value don't extend that, so a stream of them can't keep an old
+        // value up. With nothing live, wait IDLE_CHECK and then look for
+        // bus-off: esp-hal 1.2.3 reports bus-off as a receive error, but a
+        // missed report would otherwise leave the readings at "- -" for good,
+        // since no frames arrive while bus-off.
+        let deadline = signals
+            .iter()
+            .filter_map(Signal::stale_at)
+            .min()
+            .unwrap_or_else(|| Instant::now() + IDLE_CHECK);
+        let received = with_deadline(deadline, twai.receive_async()).await;
+        let now = Instant::now();
+        match received {
+            Ok(Ok(frame)) => {
+                if let twai::Id::Standard(id) = frame.identifier() {
+                    for signal in &mut signals {
+                        signal.receive(id.as_raw(), frame.data(), now);
+                    }
+                }
+            }
+            // Bus-off, reported by the driver or found once the deadline passed.
+            Ok(Err(twai::EspTwaiError::BusOff)) => {
+                recover_from_bus_off(&mut twai, &mut signals).await;
+                // Start over: the readings were cleared while recovering.
+                continue;
+            }
+            Err(_) if twai.is_bus_off() => {
+                recover_from_bus_off(&mut twai, &mut signals).await;
+                continue;
+            }
+            // A garbled or overrun frame, or the deadline passed.
+            Ok(Err(_)) | Err(_) => {}
+        }
+        for signal in &mut signals {
+            signal.expire(now);
+        }
+    }
+}
+
+/// Clears the readings, starts bus-off recovery once and waits for it to
+/// finish, yielding to the other tasks meanwhile. Listen-only mode never
+/// transmits, so this shouldn't happen, but `receive_async` fails immediately
+/// for as long as it lasts.
+async fn recover_from_bus_off(twai: &mut twai::Twai<'static, Async>, signals: &mut [Signal]) {
     warn!("CAN bus-off; recovering");
-    sensors::update(|r| r.rpm = None);
+    for signal in signals {
+        signal.clear();
+    }
     twai.initiate_recovery();
     while twai.is_bus_off() {
         Timer::after(BUS_OFF_POLL).await;

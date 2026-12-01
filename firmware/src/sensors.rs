@@ -27,7 +27,7 @@ use crate::board::SharedI2c;
 /// The latest filtered readings, for the UI loop. The analog sensors and the
 /// CAN bus each fill in their own fields.
 pub static READINGS: Mutex<Cell<Readings>> =
-    Mutex::new(Cell::new(Readings { oil_temp_f: None, boost_psi: None, rpm: None }));
+    Mutex::new(Cell::new(Readings { oil_temp_f: None, boost_psi: None, rpm: None, coolant_f: None }));
 
 pub fn latest() -> Readings {
     critical_section::with(|cs| READINGS.borrow(cs).get())

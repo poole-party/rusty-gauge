@@ -105,6 +105,8 @@ which share the MX-5's electrical architecture). The ND DBC covers 2015–2023 c
 The controller runs **listen-only**: it never transmits or acknowledges, so it can't
 disturb the car's bus. That's why only the transceiver's receive line is connected.
 
+![SN65HVD230 wiring between the OBD-II port and the ESP32-S3 board](docs/can-wiring.svg)
+
 | Transceiver | Connect to |
 |---|---|
 | VCC | 3V3 |

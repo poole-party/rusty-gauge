@@ -2,11 +2,7 @@
 
 Oil temperature, boost and tachometer gauges in Rust for the
 [Waveshare ESP32-S3-Touch-LCD-2.1](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-2.1)
-(480×480 round IPS panel, ST7701S over 16-bit RGB, CST820 touch). It is a port of
-[mpy-auto-gauge](https://github.com/poole-party/mpy-auto-gauge), with the look modeled on
-VLS-style segmented digital gauges and all text in
-[Science Gothic](https://fonts.google.com/specimen/Science+Gothic).
-
+(480×480 round IPS panel, ST7701S over 16-bit RGB, CST820 touch). 
 ![Simulator screens](docs/screens.png)
 
 ## What it does

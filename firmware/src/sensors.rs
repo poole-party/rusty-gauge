@@ -6,9 +6,10 @@
 //! pins.
 //!
 //! ADS1115 wiring (VDD to 3V3, ADDR to GND so it answers at 0x48):
-//! - AIN0: oil temp thermistor divider output (thermistor to 3V3, fixed
-//!   resistor to GND)
-//! - AIN1: MAP sensor output, through a divider that keeps it under 3.3 V
+//! - AIN0: oil temp thermistor divider output (thermistor to 3V3, 10 kΩ
+//!   fixed resistor to GND)
+//! - AIN1: MAP sensor output through three 1 kΩ resistors in series to GND,
+//!   tapped after the first, so AIN1 sees 2/3 of it
 //! - AIN3: the 3V3 rail, so the thermistor reading is ratiometric
 //!   (optional; without it 3.30 V is assumed)
 

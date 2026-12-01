@@ -1,7 +1,9 @@
 //! Sensor conversions, expressed in volts at the ADC input so any ADC backend
 //! can feed them.
 
-/// Boost: `psi = V × 19.8591 − 13.88`, a straight line in volts.
+/// Boost: `psi = V × 19.8591 − 13.88`, a straight line in volts at the ADC.
+/// The MAP sensor reaches the ADC through a 2/3 divider, so at the sensor's
+/// own output this is `psi = V × 13.2394 − 13.88`.
 pub const BOOST_PSI_PER_VOLT: f32 = 19.859_09;
 pub const BOOST_OFFSET_PSI: f32 = 13.88;
 /// Below this the MAP signal is treated as disconnected. It corresponds to
@@ -16,9 +18,10 @@ pub fn boost_psi(volts: f32) -> Option<f32> {
 pub const NOMINAL_RAIL_V: f32 = 3.3;
 
 /// Steinhart–Hart coefficients fitted (least squares) to the sensor's 83-point
-/// calibration table (in the tests below). The thermistor is on the
-/// high side of a divider, so with `x = V_out / V_rail` the normalized
-/// resistance is `r = (1 − x) / x` and `1/T = A + B·ln r + C·(ln r)³`.
+/// calibration table (in the tests below). The thermistor is on the high side
+/// of a divider with a 10 kΩ fixed resistor, so with `x = V_out / V_rail` its
+/// resistance in units of 10 kΩ is `r = (1 − x) / x`, and
+/// `1/T = A + B·ln r + C·(ln r)³`. Another fixed resistor needs a new fit.
 pub const SH_A: f32 = 2.945_005e-3;
 pub const SH_B: f32 = 2.558_579e-4;
 pub const SH_C: f32 = -2.471_206e-6;

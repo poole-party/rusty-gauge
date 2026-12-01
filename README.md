@@ -50,13 +50,17 @@ segments that light up with the reading, with all text in
 
 Both conversions take volts at the ADC input, so any ADC can feed them:
 
-- **Boost**: `psi = V × 19.8591 − 13.88`. Below 0.02 V (about −13.5 psi, more vacuum than
-  an engine pulls) the MAP sensor counts as disconnected.
-- **Oil temp**: a Steinhart–Hart curve. The thermistor sits on the high side of a divider, so
-  with `x = V_out / V_3v3` and `r = (1 − x)/x`, `1/T = A + B·ln r + C·(ln r)³`, where
-  A = 2.945005e-3, B = 2.558579e-4 and C = −2.471206e-6. The curve was fitted to an 83-point
-  calibration table for the sensor and matches every point to within 0.91 °C (`cargo test`
-  checks this). A divider ratio below 0.005 or above 0.99 means an open or shorted sensor.
+- **Boost**: `psi = V × 19.8591 − 13.88`, with V at AIN1. The MAP sensor feeds AIN1 through a
+  2/3 divider (see Wiring), so at the sensor's own output this is `psi = V × 13.2394 − 13.88`.
+  Below 0.02 V at AIN1 (about −13.5 psi, more vacuum than an engine pulls) the sensor counts
+  as disconnected.
+- **Oil temp**: a Steinhart–Hart curve. The thermistor sits on the high side of a divider
+  with a 10 kΩ fixed resistor, so with `x = V_out / V_3v3`, the thermistor's resistance in
+  units of 10 kΩ is `r = (1 − x)/x`, and `1/T = A + B·ln r + C·(ln r)³`, where
+  A = 2.945005e-3, B = 2.558579e-4 and C = −2.471206e-6. The curve only holds with a 10 kΩ
+  fixed resistor. It was fitted to an 83-point calibration table for the sensor and matches
+  every point to within 0.91 °C (`cargo test` checks this). A divider ratio below 0.005 or
+  above 0.99 means an open or shorted sensor.
 
 ### Wiring (ADS1115)
 
@@ -70,8 +74,8 @@ the board's 4-pin I2C connector. Sensors sit behind the `SensorSource` trait in
 | GND | GND |
 | SDA / SCL | SDA (GPIO15) / SCL (GPIO7) on the I2C connector |
 | ADDR | GND (address 0x48) |
-| AIN0 | Oil temp thermistor divider output: thermistor from 3V3 to AIN0, fixed resistor from AIN0 to GND |
-| AIN1 | MAP sensor output, through a divider that keeps it under 3.3 V |
+| AIN0 | Oil temp thermistor divider output: thermistor from 3V3 to AIN0, 10 kΩ fixed resistor from AIN0 to GND |
+| AIN1 | MAP sensor output through three 1 kΩ resistors in series to GND, tapped after the first: AIN1 sees 2/3 of the sensor's output (5 V becomes 3.33 V) |
 | AIN3 | 3V3, optional; makes the thermistor reading ratiometric. Without it, 3.30 V is assumed. |
 
 The other devices on that bus use addresses 0x15 (touch), 0x20 (I/O expander), 0x51 (RTC)

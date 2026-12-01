@@ -422,6 +422,21 @@ mod tests {
         libm::sqrtf(dx * dx + dy * dy)
     }
 
+    /// Readings `kind` can show beyond its scale. Coolant comes straight off
+    /// the CAN bus, so its readout shows whatever the decoder yields, from
+    /// −40 °F on a cold start to far past the top: every whole degree
+    /// (the integer readout) in that span.
+    fn off_scale_readings(kind: GaugeKind) -> Vec<Option<f32>> {
+        match kind {
+            GaugeKind::Coolant => {
+                let decode = |raw| crate::can::decode_coolant_f(crate::can::COOLANT_ID, &[raw]).unwrap();
+                let (lo, hi) = (decode(0), decode(crate::can::COOLANT_INVALID - 1));
+                (libm::floorf(lo) as i32..=libm::ceilf(hi) as i32).map(|f| Some(f as f32)).collect()
+            }
+            GaugeKind::OilTemp | GaugeKind::Boost | GaugeKind::Tach => Vec::new(),
+        }
+    }
+
     /// The readout (at every value), badge, units and name must keep clear of
     /// the tick numbers and of each other.
     #[test]
@@ -431,7 +446,8 @@ mod tests {
             // Every 0.1 unit (every 10 for the tachometer), a little past both ends.
             let step = if spec.max() - spec.min() > 1000.0 { 10.0 } else { 0.1 };
             let steps = ((spec.max() - spec.min()) / step) as usize + 20;
-            let values = (0..=steps).map(|i| Some(spec.min() - 10.0 * step + i as f32 * step)).chain([None]);
+            let sweep = (0..=steps).map(|i| Some(spec.min() - 10.0 * step + i as f32 * step));
+            let values = sweep.chain(off_scale_readings(spec.kind)).chain([None]);
             let items = center_items(spec, values);
             let mut closest = f32::MAX;
             for (i, (a, ga)) in items.iter().enumerate() {

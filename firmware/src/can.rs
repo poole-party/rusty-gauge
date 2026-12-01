@@ -128,6 +128,9 @@ impl Signal {
 
 /// How often to check whether bus-off recovery has finished.
 const BUS_OFF_POLL: Duration = Duration::from_millis(50);
+/// With no reading live, how long to wait for a frame before checking for
+/// bus-off.
+const IDLE_CHECK: Duration = Duration::from_millis(500);
 
 #[embassy_executor::task]
 pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
@@ -146,13 +149,16 @@ pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
     loop {
         // Wait until the first live reading would go stale. Frames without a
         // valid value don't extend that, so a stream of them can't keep an old
-        // value up. With nothing live there is nothing to time out; bus-off
-        // still ends the wait, because the driver queues it as an error.
-        let receive = twai.receive_async();
-        let received = match signals.iter().filter_map(Signal::stale_at).min() {
-            Some(deadline) => with_deadline(deadline, receive).await,
-            None => Ok(receive.await),
-        };
+        // value up. With nothing live, wait IDLE_CHECK and then look for
+        // bus-off: esp-hal 1.2.3 reports bus-off as a receive error, but a
+        // missed report would otherwise leave the readings at "- -" for good,
+        // since no frames arrive while bus-off.
+        let deadline = signals
+            .iter()
+            .filter_map(Signal::stale_at)
+            .min()
+            .unwrap_or_else(|| Instant::now() + IDLE_CHECK);
+        let received = with_deadline(deadline, twai.receive_async()).await;
         let now = Instant::now();
         match received {
             Ok(Ok(frame)) => {
@@ -162,9 +168,14 @@ pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
                     }
                 }
             }
+            // Bus-off, reported by the driver or found once the deadline passed.
             Ok(Err(twai::EspTwaiError::BusOff)) => {
                 recover_from_bus_off(&mut twai, &mut signals).await;
                 // Start over: the readings were cleared while recovering.
+                continue;
+            }
+            Err(_) if twai.is_bus_off() => {
+                recover_from_bus_off(&mut twai, &mut signals).await;
                 continue;
             }
             // A garbled or overrun frame, or the deadline passed.

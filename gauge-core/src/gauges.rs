@@ -331,7 +331,7 @@ pub static TACH: GaugeSpec = GaugeSpec {
 // Coolant temperature: 120–270 °F from the CAN bus. That is 5 °F per segment,
 // so every zone threshold falls on a segment boundary, and a warmed-up engine
 // (about 195 °F) sits at the top of the arc. Mazda's MX-5 owner's manual says
-// coolant stays at or below 100 °C (210 °F) in normal driving and goes past
+// coolant stays at or below 100 °C (212 °F) in normal driving and goes past
 // that only under heavy load, so the bar is green from 160 °F (warmed up) to
 // 220, gold from 220 and red from 240. The thresholds are judgment calls, not
 // Mazda's figures; adjust them to taste.

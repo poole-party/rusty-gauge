@@ -604,32 +604,46 @@ mod tests {
     #[test]
     fn cached_labels_land_where_the_font_draws_them() {
         let (w, h) = (crate::WIDTH, crate::HEIGHT);
-        let m = Menu::with_items(&SHORT, GaugeKind::OilTemp);
-        let draw = |labels: &mut Labels| {
-            let mut fb = alloc::vec![color::BLACK; w * h];
-            m.draw(&mut Canvas::new(&mut fb, w, h), labels, GaugeKind::OilTemp, false, &[SCREEN]);
-            fb
-        };
-        // Drawing from a warm cache gives the same as from a cold one.
-        let mut labels = Labels::new();
-        let cold = draw(&mut labels);
-        let warm = draw(&mut labels);
-        assert!(cold == warm);
-        // And each unlit label (no fades on a menu that fits) is exactly what
-        // the font draws at that spot.
-        for (i, &item) in SHORT.iter().enumerate() {
-            if m.style(i, GaugeKind::OilTemp, false).0 {
-                continue;
-            }
-            let p = m.pill(i, false);
-            let mut fb = alloc::vec![color::BLACK; w * h];
-            let mut cv = Canvas::new(&mut fb, w, h);
-            let ink = font::MENU.draw(&mut cv, label(item, false), p.text_x, p.baseline, Align::Left, color::WHITE, SCREEN);
-            for y in ink.y0..ink.y1 {
-                for x in ink.x0..ink.x1 {
-                    assert_eq!(warm[y as usize * w + x as usize], cv.get(x, y), "{item:?} at ({x}, {y})");
+        let view = view_rect();
+        let mut checked = Vec::new();
+        // The standard menu as it opens on each gauge. Between them, these
+        // show every option's label unlit and clear of the fades.
+        for active in GaugeKind::ALL {
+            let m = Menu::new(active);
+            let draw = |labels: &mut Labels| {
+                let mut fb = alloc::vec![color::BLACK; w * h];
+                m.draw(&mut Canvas::new(&mut fb, w, h), labels, active, false, &[SCREEN]);
+                fb
+            };
+            // Drawing from a warm cache gives the same as from a cold one.
+            let mut labels = Labels::new();
+            let cold = draw(&mut labels);
+            let warm = draw(&mut labels);
+            assert!(cold == warm, "{active:?}");
+            // And each unlit label clear of the fades is exactly what the
+            // font draws at that spot.
+            for i in m.in_view() {
+                let (item, p) = (m.items[i], m.pill(i, false));
+                let text = label(item, false);
+                let ink = font::MENU.ink_rect(text, p.text_x, p.baseline, Align::Left);
+                let opaque = (ink.y0..ink.y1).all(|y| m.opacity(y as f32 + 0.5) == 1.0);
+                if m.style(i, active, false).0 || ink.y0 < view.y0 || ink.y1 > view.y1 || !opaque {
+                    continue;
                 }
+                let mut fb = alloc::vec![color::BLACK; w * h];
+                let mut cv = Canvas::new(&mut fb, w, h);
+                let ink = font::MENU.draw(&mut cv, text, p.text_x, p.baseline, Align::Left, color::WHITE, SCREEN);
+                for y in ink.y0..ink.y1 {
+                    for x in ink.x0..ink.x1 {
+                        let got = warm[y as usize * w + x as usize];
+                        assert_eq!(got, cv.get(x, y), "{item:?} at ({x}, {y}), opened on {active:?}");
+                    }
+                }
+                checked.push(item);
             }
+        }
+        for item in ITEMS {
+            assert!(checked.contains(&item), "{item:?}'s label was never checked");
         }
     }
 }

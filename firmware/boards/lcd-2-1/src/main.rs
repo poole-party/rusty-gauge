@@ -72,6 +72,13 @@ const BACKLIGHT_PCT: u8 = 85;
 
 static I2C_BUS: StaticCell<I2cBus> = StaticCell::new();
 
+// The panel size comes from this folder's `.cargo/config.toml`; building from
+// anywhere else could build for another panel.
+const _: () = assert!(
+    gauge_core::WIDTH == 480 && gauge_core::HEIGHT == 480,
+    "lcd-2-1 has a 480x480 panel: build it from firmware/boards/lcd-2-1, whose .cargo/config.toml sets GAUGE_PANEL_SIZE"
+);
+
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
     esp_println::logger::init_logger_from_env();

@@ -40,6 +40,8 @@ Oil temperature, boost, tachometer and coolant temperature gauges in Rust for th
 | `gauge-core/build.rs` | Rasterizes Science Gothic (variable font, chosen weight and width) into 4-bit glyph atlases at build time. |
 | `sim/` | Desktop simulator. Renders screens with the same code to `sim/out/<width>x<height>/`. |
 | `firmware/` | ESP32-S3 firmware (esp-hal 1.2, esp-rtos and embassy). Its own Cargo workspace, built with the `esp` toolchain. |
+| `firmware/common/` | Shared firmware library: the frame loop, sensor, CAN and touch tasks, settings, and chip drivers. |
+| `firmware/boards/lcd-2-1/` | The 2.1" board: its pins, power-up order, panel size and build settings. |
 | `assets/fonts/` | Science Gothic and its license (SIL OFL 1.1). |
 
 ## Sensors
@@ -64,7 +66,7 @@ Both conversions take volts at the ADC input, so any ADC can feed them:
 
 The board has no free ADC1 pins, so the first sensor backend is an **ADS1115** 16-bit ADC on
 the board's 4-pin I2C connector. Sensors sit behind the `SensorSource` trait in
-`firmware/src/sensors.rs`, so another ADC can be swapped in.
+`firmware/common/src/sensors.rs`, so another ADC can be swapped in.
 
 | ADS1115 | Connect to |
 |---|---|
@@ -98,7 +100,7 @@ against the ND1/ND2 DBC in
 [opendbc](https://github.com/commaai/opendbc) `mazda_2017.dbc` (CX-5, CX-9, Mazda 3 and 6,
 which share the MX-5's electrical architecture). The ND DBC covers 2015–2023 cars, the US
 2016–2018 ND1 included. The decoding is in `gauge-core/src/can.rs` and the driver in
-`firmware/src/can.rs`.
+`firmware/common/src/can.rs`.
 
 The controller runs **listen-only**: it never transmits or acknowledges, so it can't
 disturb the car's bus. That's why only the transceiver's receive line is connected.
@@ -148,11 +150,12 @@ GAUGE_PANEL_SIZE=466x466 cargo run -p sim          # screens at another panel si
 
 ### Firmware
 
-Plug the board in by either USB-C port, then:
+Build from the board's folder: its `.cargo/config.toml` sets the target, the flash settings and
+the panel size. Plug the board in by either USB-C port, then:
 
 ```sh
 . ~/export-esp.sh                            # Linux and macOS, once per terminal
-cd firmware
+cd firmware/boards/lcd-2-1
 cargo run --release                          # build, flash and open the serial monitor
 cargo run --release --features test-pattern  # color bars and alignment marks, for bring-up
 cargo run --release --features boot-demo     # start with demo mode on
@@ -178,13 +181,14 @@ the monitor.
   - Panel init sequence and timings come from Waveshare's ESP-IDF demo. The pixel clock is
     16 MHz (about 58 fps) to leave PSRAM bandwidth for the CPU.
 - **Resolution**: the layout was designed at 480×480, and every length is scaled from that
-  design, font sizes included. For a panel with a different resolution, change `WIDTH` and
-  `HEIGHT` in `gauge-core/src/display_size.rs` and check the result with the simulator. The
-  scale follows the shorter side, so on a rectangular panel the dial fills the height.
-  - The firmware's panel driver is specific to this board: the ST7701S init sequence,
-    timings, pins and touch controller.
-  - Framebuffer rows must be a multiple of 64 bytes (a width divisible by 32). A
-    compile-time check catches widths that aren't.
+  design, font sizes included. For a panel with a different resolution, set `GAUGE_PANEL_SIZE`
+  in the board's `.cargo/config.toml` and check the result with
+  `GAUGE_PANEL_SIZE=<w>x<h> cargo run -p sim`. The scale follows the shorter side, so on a
+  rectangular panel the dial fills the height.
+  - The 2.1" board's panel setup (the ST7701S init sequence, timings and pins) is in
+    `firmware/boards/lcd-2-1/`.
+  - The 2.1"'s RGB stream needs framebuffer rows that are a multiple of 64 bytes (a width
+    divisible by 32). A compile-time check catches widths that aren't.
 - **Rendering**: each gauge's static face (track, ticks, numbers, labels) is drawn once into
   a third PSRAM buffer.
   - Each frame recomposes only the regions whose segments, readout or badge changed. A demo

@@ -49,7 +49,7 @@ esp_bootloader_esp_idf::esp_app_desc!();
 /// Display brightness, percent.
 const BRIGHTNESS_PCT: u8 = 60;
 /// QSPI clock for the panel.
-const QSPI_MHZ: u32 = 40;
+const QSPI_MHZ: u32 = 80;
 
 // The panel size comes from this folder's `.cargo/config.toml`; building from
 // anywhere else could build for another panel.

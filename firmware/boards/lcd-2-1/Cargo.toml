@@ -22,7 +22,7 @@ boot-demo = []
 scroll-bench = []
 
 [dependencies]
-gauge-firmware = { workspace = true, features = ["esp32s3"] }
+gauge-firmware = { workspace = true, features = ["esp32s3", "rgb"] }
 gauge-core = { workspace = true }
 
 esp-hal = { workspace = true, features = ["esp32s3"] }

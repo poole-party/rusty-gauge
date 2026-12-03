@@ -19,6 +19,8 @@ pub mod cst820;
 pub mod gauge_loop;
 pub mod i2c;
 pub mod panel;
+pub mod psram;
+#[cfg(feature = "rgb")]
 pub mod rgb;
 pub mod sensors;
 pub mod settings;

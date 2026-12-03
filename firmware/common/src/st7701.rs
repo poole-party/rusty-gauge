@@ -16,12 +16,7 @@ use esp_hal::{
     gpio::{Level, Output, OutputConfig, OutputPin},
 };
 
-/// One step of an init sequence.
-pub enum Step {
-    /// A command byte and its parameters.
-    Cmd(u8, &'static [u8]),
-    DelayMs(u64),
-}
+pub use crate::panel::Step;
 
 /// Bit-banged 9-bit SPI writer.
 struct Spi9<'d> {

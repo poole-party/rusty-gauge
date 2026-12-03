@@ -69,7 +69,10 @@ const FB_BYTES: usize = ROW_BYTES * HEIGHT;
 const CHUNK: usize = 4032;
 const CHUNKS: usize = FB_BYTES.div_ceil(CHUNK);
 
-const _: () = assert!(ROW_BYTES.is_multiple_of(64), "rows must be whole cache lines for writeback");
+const _: () = assert!(
+    ROW_BYTES.is_multiple_of(64),
+    "RGB rows must be a multiple of 64 bytes (WIDTH divisible by 32): check GAUGE_PANEL_SIZE, and build from the board's folder"
+);
 
 /// The GDMA channel that feeds LCD_CAM. The board must pass this channel
 /// (`DMA_CH0`) to `Dpi::new`.

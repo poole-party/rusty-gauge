@@ -14,6 +14,10 @@ bench = false
 [features]
 # The chip, chosen by the board crate. Exactly one must be enabled.
 esp32s3 = ["esp-hal/esp32s3", "esp-alloc/esp32s3", "esp-bootloader-esp-idf/esp32s3", "esp-storage/esp32s3"]
+# The RGB (DPI) panel stream in `rgb`, for boards with a parallel RGB panel.
+# It needs framebuffer rows that are a multiple of 64 bytes, so other boards
+# leave it off.
+rgb = []
 
 [dependencies]
 gauge-core = { workspace = true }

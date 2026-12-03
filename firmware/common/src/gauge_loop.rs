@@ -1,14 +1,11 @@
 //! The frame loop every board runs once its hardware is up: touch gestures in,
 //! a frame drawn and shown at a steady rate, stats logged every 10 s.
 
-use core::alloc::Layout;
-
-use allocator_api2::alloc::Allocator;
 use embassy_time::{Duration, Instant, Ticker};
 use gauge_core::{HEIGHT, WIDTH, app::App, canvas::Canvas, gauges::GaugeKind, render::Renderer, touch::Gesture};
 use log::{info, warn};
 
-use crate::{panel::Panel, sensors, settings::Settings, touch::GESTURES};
+use crate::{panel::Panel, psram::alloc_pixels, sensors, settings::Settings, touch::GESTURES};
 
 /// UI frame rate.
 const FPS: u64 = 30;
@@ -25,8 +22,8 @@ pub struct Options {
 
 /// Runs the gauge forever.
 pub async fn run(panel: &mut impl Panel, mut settings: Settings, start_gauge: GaugeKind, opts: Options) -> ! {
-    let mut renderer = Renderer::new(alloc_psram_pixels());
-    let mut app = App::new(start_gauge, alloc_psram_pixels());
+    let mut renderer = Renderer::new(alloc_pixels());
+    let mut app = App::new(start_gauge, alloc_pixels());
     if opts.boot_demo {
         app.set_demo(true, Instant::now().as_millis());
     }
@@ -91,14 +88,6 @@ fn scroll_bench(app: &mut App, frame: u32, now: u64) {
     }
     let dy = if (frame / 30).is_multiple_of(2) { -12 } else { 12 };
     app.drag(dy, now);
-}
-
-/// A full-screen RGB565 buffer in PSRAM for the renderer's static face.
-fn alloc_psram_pixels() -> &'static mut [u16] {
-    let layout = Layout::array::<u16>(WIDTH * HEIGHT).expect("face layout");
-    let ptr = esp_alloc::ExternalMemory.allocate_zeroed(layout).expect("PSRAM face allocation failed");
-    // SAFETY: freshly allocated, zeroed, never freed.
-    unsafe { core::slice::from_raw_parts_mut(ptr.as_ptr().cast::<u16>(), WIDTH * HEIGHT) }
 }
 
 /// Logs render timing and the gauge state every few seconds. In demo mode it

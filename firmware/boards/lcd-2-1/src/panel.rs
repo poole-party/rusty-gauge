@@ -1,32 +1,34 @@
-//! ST7701S panel controller setup.
-//!
-//! The ST7701S takes pixels over the parallel RGB bus but is configured over a
-//! separate 3-wire SPI port: 9-bit words, a D/C bit (0 = command, 1 = data)
-//! followed by the byte MSB first, sampled on the rising clock edge. On this
-//! board SDA/SCL are GPIO1/GPIO2 and chip select is expander pin EXIO3. The
-//! port is only used once at boot, so it is bit-banged.
+//! The 2.1" panel: an ST7701S configured over 3-wire SPI (GPIO1/GPIO2, chip
+//! select on expander pin EXIO3), then fed over the 16-bit RGB bus.
 //!
 //! The init sequence and timing come from Waveshare's ESP-IDF demo for this
 //! board (`ST7701S_screen_init`, type 1 = 2.1 inch).
 
-use core::iter::once;
-
-use embassy_time::Timer;
 use esp_hal::{
-    delay::Delay,
-    gpio::{Level, Output, OutputConfig, OutputPin},
+    gpio::{Level, OutputPin},
+    lcd_cam::lcd::{
+        ClockMode,
+        Phase,
+        Polarity,
+        dpi::{Config, Format, FrameTiming},
+    },
+    time::Rate,
+};
+use embassy_time::Timer;
+use gauge_core::{HEIGHT, WIDTH};
+use gauge_firmware::{
+    i2c::I2cError,
+    st7701::{
+        self,
+        Step::{self, Cmd, DelayMs},
+    },
+    tca9554::Tca9554,
 };
 
-use crate::board::{Expander, I2cError, exio};
-
-enum Step {
-    Cmd(u8, &'static [u8]),
-    DelayMs(u64),
-}
-use Step::{Cmd, DelayMs};
+use crate::exio;
 
 #[rustfmt::skip]
-const INIT: &[Step] = &[
+pub const INIT: &[Step] = &[
     Cmd(0xFF, &[0x77, 0x01, 0x00, 0x00, 0x10]),         // command bank 0
     Cmd(0xC0, &[0x3B, 0x00]),                           // scan lines
     Cmd(0xC1, &[0x0B, 0x02]),                           // porches
@@ -70,29 +72,9 @@ const INIT: &[Step] = &[
     Cmd(0x29, &[]),                                     // display on
 ];
 
-/// Bit-banged 9-bit SPI writer.
-struct Spi9<'d> {
-    sda: Output<'d>,
-    scl: Output<'d>,
-    delay: Delay,
-}
-
-impl Spi9<'_> {
-    fn write(&mut self, data: bool, byte: u8) {
-        for bit in once(data).chain((0..8).rev().map(|i| (byte >> i) & 1 != 0)) {
-            self.scl.set_low();
-            self.sda.set_level(Level::from(bit));
-            self.delay.delay_micros(1);
-            self.scl.set_high();
-            self.delay.delay_micros(1);
-        }
-        self.scl.set_low();
-    }
-}
-
 /// Resets the panel and runs its init sequence, leaving chip select asserted.
 /// Call [`deselect`] once the RGB bus is running.
-pub async fn init(expander: &mut Expander, sda: impl OutputPin + 'static, scl: impl OutputPin + 'static) -> Result<(), I2cError> {
+pub async fn init(expander: &mut Tca9554, sda: impl OutputPin + 'static, scl: impl OutputPin + 'static) -> Result<(), I2cError> {
     expander.pulse_low(exio::LCD_RST, 10, 50).await?;
 
     // Chip select is active low and stays asserted for the whole sequence.
@@ -101,26 +83,44 @@ pub async fn init(expander: &mut Expander, sda: impl OutputPin + 'static, scl: i
     expander.set(exio::LCD_CS, false).await?;
     Timer::after_millis(50).await;
 
-    let mut spi = Spi9 {
-        sda: Output::new(sda, Level::Low, OutputConfig::default()),
-        scl: Output::new(scl, Level::Low, OutputConfig::default()),
-        delay: Delay::new(),
-    };
-    for step in INIT {
-        match *step {
-            Cmd(cmd, args) => {
-                spi.write(false, cmd);
-                for &a in args {
-                    spi.write(true, a);
-                }
-            }
-            DelayMs(ms) => Timer::after_millis(ms).await,
-        }
-    }
+    st7701::send(sda, scl, INIT).await;
     Ok(())
 }
 
 /// Releases the panel's chip select.
-pub async fn deselect(expander: &mut Expander) -> Result<(), I2cError> {
+pub async fn deselect(expander: &mut Tca9554) -> Result<(), I2cError> {
     expander.set(exio::LCD_CS, true).await
+}
+
+/// Panel timing from Waveshare's demo: HSYNC 8 + back porch 10 + 480 + front
+/// porch 50, VSYNC 3 + back porch 8 + 480 + front porch 8. At 16 MHz that is
+/// about 58 frames per second. Waveshare uses 18 MHz; a little slower leaves
+/// more PSRAM bandwidth for the CPU.
+pub fn dpi_config() -> Config {
+    const HSYNC: usize = 8;
+    const HBP: usize = 10;
+    const HFP: usize = 50;
+    const VSYNC: usize = 3;
+    const VBP: usize = 8;
+    const VFP: usize = 8;
+    Config::default()
+        .with_clock_mode(ClockMode { polarity: Polarity::IdleLow, phase: Phase::ShiftLow })
+        .with_frequency(Rate::from_mhz(16))
+        .with_format(Format { enable_2byte_mode: true, ..Default::default() })
+        .with_timing(FrameTiming {
+            horizontal_active_width: WIDTH,
+            horizontal_total_width: HSYNC + HBP + WIDTH + HFP,
+            // esp-hal's "front porch" is the blanking before active pixels.
+            horizontal_blank_front_porch: HSYNC + HBP,
+            vertical_active_height: HEIGHT,
+            vertical_total_height: VSYNC + VBP + HEIGHT + VFP,
+            vertical_blank_front_porch: VSYNC + VBP,
+            hsync_width: HSYNC,
+            vsync_width: VSYNC,
+            hsync_position: 0,
+        })
+        .with_vsync_idle_level(Level::High)
+        .with_hsync_idle_level(Level::High)
+        .with_de_idle_level(Level::Low)
+        .with_disable_black_region(false)
 }

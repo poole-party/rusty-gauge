@@ -2,8 +2,7 @@
 //!
 //! Sensors sit behind [`SensorSource`] so the ADC hardware can change without
 //! touching the rest of the firmware. The first backend is an ADS1115 16-bit
-//! I2C ADC on the board's I2C connector, because this board has no free ADC1
-//! pins.
+//! I2C ADC, for boards without free analog pins.
 //!
 //! ADS1115 wiring (VDD to 3V3, ADDR to GND so it answers at 0x48):
 //! - AIN0: oil temp thermistor divider output (thermistor to 3V3, 10 kΩ
@@ -23,7 +22,7 @@ use gauge_core::{
     sensor::{self, Ema},
 };
 
-use crate::board::SharedI2c;
+use crate::i2c::SharedI2c;
 
 /// The latest filtered readings, for the UI loop. The analog sensors and the
 /// CAN bus each fill in their own fields.
@@ -53,6 +52,7 @@ pub enum Signal {
 }
 
 /// Anything that can measure the gauge's analog signals in volts.
+#[allow(async_fn_in_trait, reason = "one cooperative executor; no Send futures needed")]
 pub trait SensorSource {
     /// Measures `signal`. `None` if the ADC can't be read or doesn't wire that
     /// signal.

@@ -1,0 +1,42 @@
+[package]
+name         = "rusty-gauge-lcd-2-1"
+version      = "0.1.0"
+description  = "Rusty Gauge for the Waveshare ESP32-S3-Touch-LCD-2.1"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+publish.workspace      = true
+
+[[bin]]
+name = "rusty-gauge-lcd-2-1"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+# Show color bars and alignment marks instead of the gauge (board bring-up).
+test-pattern = []
+# Start with demo mode on.
+boot-demo = []
+# Open the menu and scroll it up and down by itself, to measure scrolling.
+scroll-bench = []
+
+[dependencies]
+gauge-firmware = { workspace = true, features = ["esp32s3"] }
+gauge-core = { workspace = true }
+
+esp-hal = { workspace = true, features = ["esp32s3"] }
+esp-rtos = { workspace = true, features = ["esp32s3"] }
+esp-bootloader-esp-idf = { workspace = true, features = ["esp32s3"] }
+esp-alloc = { workspace = true, features = ["esp32s3"] }
+esp-backtrace = { workspace = true, features = ["esp32s3"] }
+esp-println = { workspace = true, features = ["esp32s3"] }
+esp-storage = { workspace = true, features = ["esp32s3"] }
+log = { workspace = true }
+
+embassy-executor = { workspace = true }
+embassy-time = { workspace = true }
+embassy-sync = { workspace = true }
+embassy-embedded-hal = { workspace = true }
+allocator-api2 = { workspace = true }
+static_cell = { workspace = true }

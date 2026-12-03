@@ -7,9 +7,8 @@
 //! bus acknowledge every frame anyway. Its transmit output isn't connected to
 //! any pin; tie the transceiver's TXD to 3V3 so it stays recessive.
 //!
-//! Wiring (12-pin header):
-//! - GPIO44 (marked RXD): transceiver RXD. GPIO44 is the UART0 receive pin, an
-//!   input at boot, so the boot ROM never drives it.
+//! Wiring (the receive pin is the board's choice; see its `main.rs`):
+//! - the board's CAN receive pin: transceiver RXD.
 //! - 3V3 / GND: transceiver supply.
 //! - transceiver CAN-H / CAN-L: OBD-II pins 6 / 14. No termination resistor; the
 //!   car's bus is already terminated.

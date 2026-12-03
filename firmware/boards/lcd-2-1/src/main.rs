@@ -6,6 +6,13 @@
 //! the panel's chip select; the ST7701S is then configured over its 3-wire SPI
 //! port before the RGB stream starts.
 //!
+//! Wiring:
+//! - Sensors: an ADS1115 on the 4-pin I2C connector (SDA GPIO15, SCL GPIO7),
+//!   because this board has no free analog pins.
+//! - CAN: the transceiver's RXD to GPIO44 (marked RXD on the 12-pin header).
+//!   GPIO44 is the UART0 receive pin, an input at boot, so the boot ROM never
+//!   drives it.
+//!
 //! Features:
 //! - `test-pattern`: show color bars and alignment marks instead of the gauge
 //!   (for checking a new board's wiring and timing).
@@ -23,13 +30,8 @@
 
 extern crate alloc;
 
-mod board;
-mod can;
-mod display;
-mod sensors;
-mod settings;
-mod st7701;
-mod touch;
+mod exio;
+mod panel;
 
 use core::alloc::Layout;
 
@@ -54,12 +56,15 @@ use gauge_core::{HEIGHT, WIDTH, app::App, canvas::Canvas, gauges::GaugeKind, ren
 use log::{info, warn};
 use static_cell::StaticCell;
 
-use crate::{
-    board::{Expander, I2cBus, exio},
-    display::Display,
-    sensors::Ads1115,
+use gauge_firmware::{
+    can,
+    cst820::Cst820,
+    i2c::I2cBus,
+    rgb::{self as display, Display},
+    sensors::{self, Ads1115},
     settings::Settings,
-    touch::{Cst820, GESTURES},
+    tca9554::Tca9554,
+    touch::{self, GESTURES},
 };
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -104,13 +109,15 @@ async fn main(spawner: Spawner) -> ! {
         .with_scl(peripherals.GPIO7)
         .into_async();
     let bus: &'static I2cBus = I2C_BUS.init(Mutex::new(i2c));
-    let mut expander = Expander::new(I2cDevice::new(bus)).await.expect("TCA9554 expander not responding");
+    let mut expander = Tca9554::new(I2cDevice::new(bus), Tca9554::DEFAULT_ADDR, exio::INITIAL, exio::INPUTS)
+        .await
+        .expect("TCA9554 expander not responding");
 
     // Panel controller, then the RGB stream.
-    st7701::init(&mut expander, peripherals.GPIO1, peripherals.GPIO2).await.expect("ST7701 init");
+    panel::init(&mut expander, peripherals.GPIO1, peripherals.GPIO2).await.expect("ST7701 init");
     let mut lcd_cam = LcdCam::new(peripherals.LCD_CAM);
     lcd_cam.set_interrupt_handler(display::vsync_handler);
-    let dpi = esp_hal::lcd_cam::lcd::dpi::Dpi::new(lcd_cam.lcd, peripherals.DMA_CH0, display::dpi_config())
+    let dpi = esp_hal::lcd_cam::lcd::dpi::Dpi::new(lcd_cam.lcd, peripherals.DMA_CH0, panel::dpi_config())
         .expect("DPI config")
         .with_vsync(peripherals.GPIO39)
         .with_hsync(peripherals.GPIO38)
@@ -136,7 +143,7 @@ async fn main(spawner: Spawner) -> ! {
         .with_data14(peripherals.GPIO18)
         .with_data15(peripherals.GPIO17);
     let mut display = Display::new(dpi);
-    st7701::deselect(&mut expander).await.expect("panel deselect");
+    panel::deselect(&mut expander).await.expect("panel deselect");
 
     // Backlight (GPIO6) on PWM. It is switched on after the first frame.
     let mut ledc = Ledc::new(peripherals.LEDC);

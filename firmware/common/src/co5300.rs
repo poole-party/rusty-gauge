@@ -17,7 +17,8 @@
 //! panel drivers (SH8601/CO5300).
 //!
 //! Pixels are packed (and byte-swapped) into a buffer in internal RAM, which
-//! the SPI DMA reads directly. Syncing to the tearing-effect signal comes
+//! the SPI DMA reads directly. Command parameters are staged there too: the
+//! DMA can't read flash, where constant parameters live. Syncing to the tearing-effect signal comes
 //! later; until then a large update can tear for one panel refresh.
 
 use core::{alloc::Layout, fmt};
@@ -109,14 +110,19 @@ impl<'d> Co5300Panel<'d> {
         Ok(panel)
     }
 
+    /// Sends `cmd` with `params`. The parameters are copied into the bounce
+    /// buffer first: constant ones (an init table) live in flash, which the SPI
+    /// DMA can't read, and without a copy buffer esp-hal rejects them.
     async fn command(&mut self, cmd: u8, params: &[u8]) -> Result<(), Error> {
+        let n = params.len();
+        self.bounce[..n].copy_from_slice(params);
         self.spi
             .half_duplex_write_async(
                 DataMode::Single,
                 Command::_8Bit(OP_COMMAND, DataMode::Single),
                 Address::_24Bit((cmd as u32) << 8, DataMode::Single),
                 0,
-                params,
+                &self.bounce[..n],
             )
             .await
     }

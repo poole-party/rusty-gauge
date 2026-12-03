@@ -26,6 +26,7 @@ pub mod raster;
 pub mod render;
 pub mod sensor;
 pub mod touch;
+pub mod window;
 
 pub use display_size::{DESIGN_SIZE, HEIGHT, SCALE, WIDTH};
 

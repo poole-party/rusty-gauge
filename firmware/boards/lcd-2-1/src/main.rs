@@ -33,13 +33,9 @@ extern crate alloc;
 mod exio;
 mod panel;
 
-use core::alloc::Layout;
-
-use allocator_api2::alloc::Allocator;
 use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
 use embassy_executor::Spawner;
 use embassy_sync::mutex::Mutex;
-use embassy_time::{Duration, Instant, Ticker};
 use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock,
@@ -52,25 +48,25 @@ use esp_hal::{
     timer::timg::TimerGroup,
 };
 use esp_storage::FlashStorage;
-use gauge_core::{HEIGHT, WIDTH, app::App, canvas::Canvas, gauges::GaugeKind, render::Renderer, touch::Gesture};
-use log::{info, warn};
-use static_cell::StaticCell;
-
+use gauge_core::gauges::GaugeKind;
 use gauge_firmware::{
     can,
     cst820::Cst820,
+    gauge_loop::Options,
     i2c::I2cBus,
     rgb::{self as display, Display},
     sensors::{self, Ads1115},
     settings::Settings,
     tca9554::Tca9554,
-    touch::{self, GESTURES},
+    touch,
 };
+use log::info;
+use static_cell::StaticCell;
+
+use crate::panel::Lcd21Panel;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
-/// UI frame rate.
-const FPS: u64 = 30;
 /// Backlight brightness, percent.
 const BACKLIGHT_PCT: u8 = 85;
 
@@ -142,7 +138,7 @@ async fn main(spawner: Spawner) -> ! {
         .with_data13(peripherals.GPIO8)
         .with_data14(peripherals.GPIO18)
         .with_data15(peripherals.GPIO17);
-    let mut display = Display::new(dpi);
+    let display = Display::new(dpi);
     panel::deselect(&mut expander).await.expect("panel deselect");
 
     // Backlight (GPIO6) on PWM. It is switched on after the first frame.
@@ -161,17 +157,10 @@ async fn main(spawner: Spawner) -> ! {
         .configure(ledc::channel::config::Config { timer: &bl_timer, duty_pct: 0, drive_mode: DriveMode::PushPull })
         .expect("backlight channel");
 
+    let mut panel = Lcd21Panel::new(display, backlight);
+
     if cfg!(feature = "test-pattern") {
-        draw_test_pattern(display.back_pixels());
-        display.present(&[gauge_core::geom::SCREEN]).await;
-        backlight.set_duty(BACKLIGHT_PCT).expect("backlight");
-        info!("showing test pattern");
-        loop {
-            let before = display::StreamStats::now();
-            embassy_time::Timer::after_secs(5).await;
-            let s = display::StreamStats::now().since(before);
-            info!("last 5 s: {} frames, {} late", s.frames, s.late);
-        }
+        gauge_firmware::test_pattern::show(&mut panel, BACKLIGHT_PCT).await;
     }
 
     // Touch controller.
@@ -187,183 +176,10 @@ async fn main(spawner: Spawner) -> ! {
     // Engine RPM and coolant temperature from the CAN bus.
     spawner.spawn(can::can_task(can::start(peripherals.TWAI0, peripherals.GPIO44)).expect("spawn CAN task"));
 
-    let mut renderer = Renderer::new(alloc_psram_pixels());
-    let mut app = App::new(start_gauge, alloc_psram_pixels());
-    if cfg!(feature = "boot-demo") {
-        app.set_demo(true, Instant::now().as_millis());
-    }
-
-    let mut ticker = Ticker::every(Duration::from_hz(FPS));
-    let mut stats = FrameStats::default();
-    let mut backlight_on = false;
-    let mut bench_frame = 0u32;
-    loop {
-        let now = Instant::now().as_millis();
-        if cfg!(feature = "scroll-bench") {
-            scroll_bench(&mut app, bench_frame, now);
-            bench_frame += 1;
-        }
-        while let Ok(gesture) = GESTURES.try_receive() {
-            match gesture {
-                Gesture::Tap { x, y } => {
-                    info!("tap at ({x}, {y})");
-                    if let Some(kind) = app.tap(x, y, now) {
-                        info!("switched to {kind:?}");
-                        // The flash write stalls PSRAM and can upset the current frame;
-                        // the next frame re-aligns the display stream.
-                        settings.save(kind);
-                    }
-                }
-                Gesture::Drag { dy } => app.drag(dy, now),
-                Gesture::Press => app.press(now),
-                Gesture::Release => app.release(now),
-            }
-        }
-
-        let readings = sensors::latest();
-        let started = Instant::now();
-        let dirty = app.frame(now, &readings, &mut renderer, &mut Canvas::new(display.back_pixels(), WIDTH, HEIGHT));
-        let render_time = started.elapsed();
-        // Waits for the next vertical sync (up to one panel frame) to swap buffers.
-        display.present(dirty.as_slice()).await;
-        let full_redraw = dirty.bounds() == gauge_core::geom::SCREEN;
-        stats.record(render_time, full_redraw, now, &app, &readings);
-
-        if !backlight_on {
-            backlight.set_duty(BACKLIGHT_PCT).expect("backlight");
-            backlight_on = true;
-        }
-        if full_redraw {
-            // Drawing a new face takes a few hundred ms; don't rush through the
-            // missed ticks afterwards.
-            ticker.reset();
-        }
-        ticker.next().await;
-    }
-}
-
-/// For `scroll-bench`: keeps the menu open, as if a finger were on it, and
-/// drags it 12 px a frame (a brisk swipe), turning every 30 frames. With more
-/// options than fit, that runs it from end to end.
-fn scroll_bench(app: &mut App, frame: u32, now: u64) {
-    if !app.menu_open() {
-        app.tap(0, 0, now);
-        app.press(now);
-    }
-    let dy = if (frame / 30).is_multiple_of(2) { -12 } else { 12 };
-    app.drag(dy, now);
-}
-
-/// A full-screen RGB565 buffer in PSRAM for the renderer's static face.
-fn alloc_psram_pixels() -> &'static mut [u16] {
-    let layout = Layout::array::<u16>(WIDTH * HEIGHT).expect("face layout");
-    let ptr = esp_alloc::ExternalMemory.allocate_zeroed(layout).expect("PSRAM face allocation failed");
-    // SAFETY: freshly allocated, zeroed, never freed.
-    unsafe { core::slice::from_raw_parts_mut(ptr.as_ptr().cast::<u16>(), WIDTH * HEIGHT) }
-}
-
-/// Logs render timing and the gauge state every few seconds. In demo mode it
-/// also logs when the sweep reaches each end, to check the 30 s period.
-///
-/// Full redraws (a new face after a gauge switch, the menu opening or closing)
-/// are timed separately: they are one-off pauses, not the steady frame rate.
-#[derive(Default)]
-struct FrameStats {
-    frames: u32,
-    total_us: u64,
-    worst_us: u64,
-    full_redraws: u32,
-    full_worst_us: u64,
-    last_log_ms: u64,
-    last_value: Option<f32>,
-    /// Direction of the demo sweep, once known: `true` while rising.
-    rising: Option<bool>,
-    gauge: Option<GaugeKind>,
-    stream: display::StreamStats,
-}
-
-impl FrameStats {
-    fn record(&mut self, took: Duration, full_redraw: bool, now_ms: u64, app: &App, readings: &gauge_core::app::Readings) {
-        let us = took.as_micros();
-        if full_redraw {
-            self.full_redraws += 1;
-            self.full_worst_us = self.full_worst_us.max(us);
-        } else {
-            self.frames += 1;
-            self.total_us += us;
-            self.worst_us = self.worst_us.max(us);
-        }
-
-        let value = app.value(now_ms, readings);
-        if !app.demo() || self.gauge != Some(app.gauge()) {
-            self.gauge = Some(app.gauge());
-            self.rising = None;
-        } else if let (Some(prev), Some(v)) = (self.last_value, value)
-            && v != prev
-        {
-            let rising = v > prev;
-            if self.rising == Some(!rising) {
-                info!("demo sweep turned at {} ms (value {v:.1})", now_ms);
-            }
-            self.rising = Some(rising);
-        }
-        self.last_value = value;
-
-        if now_ms.saturating_sub(self.last_log_ms) >= 10_000 {
-            let stream = display::StreamStats::now();
-            let shown = stream.since(self.stream);
-            info!(
-                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi, {:?} rpm, coolant {:?} °F | render avg {} us, worst {} us | {} full redraws, slowest {} us | {} panel frames, {} late",
-                app.gauge(),
-                value,
-                readings.oil_temp_f,
-                readings.boost_psi,
-                readings.rpm,
-                readings.coolant_f,
-                self.total_us / self.frames.max(1) as u64,
-                self.worst_us,
-                self.full_redraws,
-                self.full_worst_us,
-                shown.frames,
-                shown.late,
-            );
-            if self.worst_us > 1_000_000 / FPS {
-                warn!("frames are taking longer than the {FPS} fps budget");
-            }
-            *self = Self {
-                last_log_ms: now_ms,
-                last_value: self.last_value,
-                rising: self.rising,
-                gauge: self.gauge,
-                stream,
-                ..Default::default()
-            };
-        }
-    }
-}
-
-/// Color bars, a one-pixel border circle and center cross, for checking
-/// color order, alignment and that nothing drifts.
-fn draw_test_pattern(px: &mut [u16]) {
-    use gauge_core::color::{self, rgb};
-    const BARS: [u16; 8] =
-        [color::WHITE, rgb(255, 255, 0), rgb(0, 255, 255), rgb(0, 255, 0), rgb(255, 0, 255), rgb(255, 0, 0), rgb(0, 0, 255), color::BLACK];
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            let (dx, dy) = (x as i32 * 2 - WIDTH as i32 + 1, y as i32 * 2 - HEIGHT as i32 + 1);
-            let r2 = dx * dx + dy * dy;
-            let edge = (WIDTH as i32 - 3) * (WIDTH as i32 - 3);
-            let on_border = r2 >= edge && r2 <= WIDTH as i32 * WIDTH as i32;
-            let on_cross = x == WIDTH / 2 || y == HEIGHT / 2;
-            px[y * WIDTH + x] = if on_border || on_cross {
-                color::WHITE
-            } else if y < HEIGHT / 2 {
-                BARS[x * BARS.len() / WIDTH]
-            } else {
-                // Grey ramp to check for missing bits.
-                let v = (x * 255 / WIDTH) as u8;
-                rgb(v, v, v)
-            };
-        }
-    }
+    let opts = Options {
+        brightness_pct: BACKLIGHT_PCT,
+        boot_demo: cfg!(feature = "boot-demo"),
+        scroll_bench: cfg!(feature = "scroll-bench"),
+    };
+    gauge_firmware::gauge_loop::run(&mut panel, settings, start_gauge, opts).await
 }

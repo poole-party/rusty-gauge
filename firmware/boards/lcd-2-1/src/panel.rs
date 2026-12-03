@@ -1,5 +1,6 @@
 //! The 2.1" panel: an ST7701S configured over 3-wire SPI (GPIO1/GPIO2, chip
-//! select on expander pin EXIO3), then fed over the 16-bit RGB bus.
+//! select on expander pin EXIO3), then fed over the 16-bit RGB bus, with its
+//! backlight on PWM.
 //!
 //! The init sequence and timing come from Waveshare's ESP-IDF demo for this
 //! board (`ST7701S_screen_init`, type 1 = 2.1 inch).
@@ -12,12 +13,15 @@ use esp_hal::{
         Polarity,
         dpi::{Config, Format, FrameTiming},
     },
+    ledc::{LowSpeed, channel::{Channel, ChannelIFace}},
     time::Rate,
 };
 use embassy_time::Timer;
-use gauge_core::{HEIGHT, WIDTH};
+use gauge_core::{HEIGHT, WIDTH, geom::Rect};
 use gauge_firmware::{
     i2c::I2cError,
+    panel::Panel,
+    rgb::{Display, StreamStats},
     st7701::{
         self,
         Step::{self, Cmd, DelayMs},
@@ -123,4 +127,41 @@ pub fn dpi_config() -> Config {
         .with_hsync_idle_level(Level::High)
         .with_de_idle_level(Level::Low)
         .with_disable_black_region(false)
+}
+
+/// The RGB stream plus the PWM backlight, as the frame loop sees them.
+pub struct Lcd21Panel<'a> {
+    display: Display,
+    backlight: Channel<'a, LowSpeed>,
+    /// Counters at the previous [`Panel::stats_since_last`].
+    last: StreamStats,
+}
+
+impl<'a> Lcd21Panel<'a> {
+    pub fn new(display: Display, backlight: Channel<'a, LowSpeed>) -> Self {
+        Self { display, backlight, last: StreamStats::now() }
+    }
+}
+
+impl Panel for Lcd21Panel<'_> {
+    type Stats = StreamStats;
+
+    fn back_pixels(&mut self) -> &mut [u16] {
+        self.display.back_pixels()
+    }
+
+    async fn present(&mut self, dirty: &[Rect]) {
+        self.display.present(dirty).await;
+    }
+
+    async fn set_brightness(&mut self, pct: u8) {
+        self.backlight.set_duty(pct).expect("backlight");
+    }
+
+    fn stats_since_last(&mut self) -> StreamStats {
+        let now = StreamStats::now();
+        let since = now.since(self.last);
+        self.last = now;
+        since
+    }
 }

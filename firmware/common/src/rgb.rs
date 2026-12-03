@@ -112,6 +112,12 @@ impl StreamStats {
     }
 }
 
+impl core::fmt::Display for StreamStats {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{} panel frames, {} late", self.frames, self.late)
+    }
+}
+
 pub struct Display {
     /// The running DMA transfer. It owns framebuffer A.
     transfer: DpiTransfer<'static, CircularFrameBuf, Blocking>,

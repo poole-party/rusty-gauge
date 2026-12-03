@@ -38,5 +38,4 @@ embassy-executor = { workspace = true }
 embassy-time = { workspace = true }
 embassy-sync = { workspace = true }
 embassy-embedded-hal = { workspace = true }
-allocator-api2 = { workspace = true }
 static_cell = { workspace = true }

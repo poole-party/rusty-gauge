@@ -15,6 +15,7 @@
 extern crate alloc;
 
 pub mod can;
+pub mod co5300;
 pub mod cst820;
 pub mod gauge_loop;
 pub mod i2c;

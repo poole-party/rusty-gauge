@@ -10,6 +10,7 @@
 extern crate alloc;
 
 mod display_size;
+mod panel_size;
 
 pub mod app;
 pub mod can;

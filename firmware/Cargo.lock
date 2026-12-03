@@ -1506,6 +1506,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "rusty-gauge-amoled-1-75"
+version = "0.1.0"
+dependencies = [
+ "embassy-executor",
+ "esp-alloc",
+ "esp-backtrace",
+ "esp-bootloader-esp-idf",
+ "esp-hal",
+ "esp-println",
+ "esp-rtos",
+ "esp-storage",
+ "gauge-core",
+ "gauge-firmware",
+ "log",
+]
+
+[[package]]
 name = "rusty-gauge-lcd-2-1"
 version = "0.1.0"
 dependencies = [

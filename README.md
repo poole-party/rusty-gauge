@@ -38,7 +38,7 @@ Oil temperature, boost, tachometer and coolant temperature gauges in Rust for th
 |---|---|
 | `gauge-core/` | `no_std` library with all the logic: sensor math, CAN decoding, gauge definitions, renderer, menu, app state machine. Unit-tested on the host. |
 | `gauge-core/build.rs` | Rasterizes Science Gothic (variable font, chosen weight and width) into 4-bit glyph atlases at build time. |
-| `sim/` | Desktop simulator. Renders screens with the same code to `sim/out/*.png`. |
+| `sim/` | Desktop simulator. Renders screens with the same code to `sim/out/<width>x<height>/`. |
 | `firmware/` | ESP32-S3 firmware (esp-hal 1.2, esp-rtos and embassy). Its own Cargo workspace, built with the `esp` toolchain. |
 | `assets/fonts/` | Science Gothic and its license (SIL OFL 1.1). |
 
@@ -140,8 +140,10 @@ espup install --targets esp32s3   # Xtensa Rust toolchain ("esp" channel)
 
 ```sh
 cargo test -p gauge-core          # sensor math, CAN decoding, scales, zones, menu, renderer
-cargo run -p sim                  # writes sim/out/*.png and a contact sheet
+cargo run -p sim                  # writes sim/out/480x480/*.png and a contact sheet
 cargo run -p sim -- sweep         # also writes one frame per second of a 30 s demo sweep
+GAUGE_PANEL_SIZE=466x466 cargo test -p gauge-core   # tests at another panel size
+GAUGE_PANEL_SIZE=466x466 cargo run -p sim          # screens at another panel size
 ```
 
 ### Firmware

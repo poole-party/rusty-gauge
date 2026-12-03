@@ -1,11 +1,15 @@
 //! Desktop simulator: renders gauge screens with the same code the firmware
-//! runs and writes them to `sim/out/` as PNGs, plus a contact sheet of all of
-//! them. Pixels outside the round panel are shaded so the visible area is clear.
+//! runs and writes them to `sim/out/<width>x<height>/` as PNGs, plus a contact
+//! sheet of all of them. Pixels outside the round panel are shaded so the visible area is clear.
 //!
 //! `cargo run -p sim` renders the standard scenarios.
 //! `cargo run -p sim -- sweep` also writes every frame of a 30 s demo sweep.
 
-use std::{fs::File, io::BufWriter, path::Path};
+use std::{
+    fs::File,
+    io::BufWriter,
+    path::{Path, PathBuf},
+};
 
 use gauge_core::{
     HEIGHT, WIDTH,
@@ -17,10 +21,15 @@ use gauge_core::{
     render::{Renderer, View},
 };
 
-const OUT_DIR: &str = "sim/out";
+/// One folder per panel size, so screens for different panels sit side by
+/// side (`GAUGE_PANEL_SIZE` picks the size gauge-core is built for).
+fn out_dir() -> PathBuf {
+    PathBuf::from(format!("sim/out/{WIDTH}x{HEIGHT}"))
+}
 
 fn main() {
-    std::fs::create_dir_all(OUT_DIR).expect("create output dir");
+    let out = out_dir();
+    std::fs::create_dir_all(&out).expect("create output dir");
     let mut renderer = Renderer::new(leak_pixels());
     let mut fb = vec![0u16; WIDTH * HEIGHT];
     let mut shots: Vec<(String, Vec<u16>)> = Vec::new();
@@ -69,10 +78,10 @@ fn main() {
     print_metrics();
 
     for (name, px) in &shots {
-        write_png(&Path::new(OUT_DIR).join(format!("{name}.png")), px, WIDTH, HEIGHT, true);
+        write_png(&out.join(format!("{name}.png")), px, WIDTH, HEIGHT, true);
     }
     write_contact_sheet(&shots);
-    println!("wrote {} screens to {OUT_DIR}/", shots.len());
+    println!("wrote {} screens to {}/", shots.len(), out.display());
 
     if std::env::args().any(|a| a == "sweep") {
         sweep(&mut renderer, &mut fb);
@@ -101,7 +110,7 @@ fn print_metrics() {
 
 /// Runs the app in demo mode for one 30 s period at 30 fps, writing frames.
 fn sweep(renderer: &mut Renderer, fb: &mut [u16]) {
-    let dir = Path::new(OUT_DIR).join("sweep");
+    let dir = out_dir().join("sweep");
     std::fs::create_dir_all(&dir).unwrap();
     let mut app = App::new(GaugeKind::Boost, leak_pixels());
     app.tap(0, 0, 0);
@@ -177,5 +186,5 @@ fn write_contact_sheet(shots: &[(String, Vec<u16>)]) {
             }
         }
     }
-    write_rgb_png(&Path::new(OUT_DIR).join("contact_sheet.png"), &sheet, sw, sh);
+    write_rgb_png(&out_dir().join("contact_sheet.png"), &sheet, sw, sh);
 }

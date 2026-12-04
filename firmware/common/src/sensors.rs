@@ -1,8 +1,9 @@
 //! Sensor sampling.
 //!
 //! Sensors sit behind [`SensorSource`] so the ADC hardware can change without
-//! touching the rest of the firmware. The first backend is an ADS1115 16-bit
-//! I2C ADC, for boards without free analog pins.
+//! touching the rest of the firmware. There are two backends: the ADS1115
+//! 16-bit I2C ADC here, for boards without free analog pins (the 2.1"), and
+//! the ESP32-S3's own ADC2 in [`crate::esp_adc`] (the 1.75").
 //!
 //! ADS1115 wiring (VDD to 3V3, ADDR to GND so it answers at 0x48):
 //! - AIN0: oil temp thermistor divider output (thermistor to 3V3, 4.7 kΩ

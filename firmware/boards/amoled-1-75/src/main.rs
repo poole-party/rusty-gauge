@@ -10,8 +10,12 @@
 //! The I2C bus (SDA GPIO15, SCL GPIO14) also carries the TCA9554 (0x20) and
 //! the AXP2101 (0x34), both left at their power-on defaults.
 //!
-//! Not yet wired up on this board: the sensors (the ESP32's own ADC on
-//! GPIO16/17) and CAN (GPIO44). Until then the gauge shows `- -`.
+//! Wiring, on the 8-pin header:
+//! - Oil temp: thermistor from 3V3 to GPIO16, 4.7 kΩ from GPIO16 to GND (read
+//!   with the ESP32's own ADC2; the rail isn't measured, 3.30 V is assumed).
+//! - Boost: the MAP sensor through three 1 kΩ resistors in series to GND,
+//!   tapped after the first, so GPIO17 sees 2/3 of its output.
+//! - CAN: the transceiver's RXD to GPIO44 (marked RXD).
 //!
 //! Features:
 //! - `test-pattern`: show color bars and alignment marks instead of the gauge
@@ -49,7 +53,10 @@ use esp_hal::{
 };
 use esp_storage::FlashStorage;
 use gauge_core::gauges::GaugeKind;
-use gauge_firmware::{co5300::Co5300Panel, gauge_loop::Options, i2c::I2cBus, settings::Settings};
+use esp_hal::peripherals::{GPIO16, GPIO17};
+use gauge_firmware::{
+    can, co5300::Co5300Panel, esp_adc::EspAdc2, gauge_loop::Options, i2c::I2cBus, sensors, settings::Settings,
+};
 use log::info;
 use static_cell::StaticCell;
 
@@ -126,10 +133,24 @@ async fn main(spawner: Spawner) -> ! {
     let touch_int = Input::new(peripherals.GPIO11, InputConfig::default().with_pull(Pull::Up));
     spawner.spawn(touch::touch_task(I2cDevice::new(bus), touch_reset, touch_int).expect("spawn touch task"));
 
+    // Oil temperature and boost through ADC2.
+    let adc = EspAdc2::new(peripherals.ADC2, peripherals.GPIO16, peripherals.GPIO17);
+    spawner.spawn(sensor_task(adc).expect("spawn sensor task"));
+
+    // Engine RPM and coolant temperature from the CAN bus.
+    spawner.spawn(can::can_task(can::start(peripherals.TWAI0, peripherals.GPIO44)).expect("spawn CAN task"));
+
     let opts = Options {
         brightness_pct: BRIGHTNESS_PCT,
         boot_demo: cfg!(feature = "boot-demo"),
         scroll_bench: cfg!(feature = "scroll-bench"),
     };
     gauge_firmware::gauge_loop::run(&mut panel, settings, start_gauge, opts).await
+}
+
+/// Samples the sensors through ADC2. Embassy tasks can't be generic, so each
+/// board wraps the shared loop for its own sensor source.
+#[embassy_executor::task]
+async fn sensor_task(adc: EspAdc2<GPIO16<'static>, GPIO17<'static>>) {
+    sensors::run(adc).await
 }

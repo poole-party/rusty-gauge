@@ -424,7 +424,7 @@ mod tests {
         assert_eq!(s.lit(Some(-15.0)), (0, 10));
         assert_eq!(s.lit(Some(10.0)), (10, 30));
         assert_eq!(s.lit(Some(-1.6)), (8, 10)); // 1.5 psi per vacuum segment
-        assert_eq!(s.lit(Some(28.4)), (10, 30)); // past the top: CAN allows about +28 psi
+        assert_eq!(s.lit(Some(29.9)), (10, 30)); // past the top: CAN allows about +29.9 psi
     }
 
     #[test]

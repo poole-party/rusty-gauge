@@ -117,8 +117,9 @@ with the AXP2101 power chip at its defaults.
 
 **ADC limits.** ADC2 can't be used while Wi-Fi runs, and this firmware has no Wi-Fi. Each
 reading averages 16 conversions with eFuse calibration. Oil temp uses 11 dB attenuation, good
-to about 3.1 V. A shorted oil sensor would put 3.3 V on GPIO16, where the ADC saturates near 3.1 V, so it reads as very hot oil
-rather than `- -`. An unplugged sensor reads 0 V and shows `- -`.
+to about 3.1 V. A shorted oil sensor would put 3.3 V on GPIO16, where the ADC saturates near
+3.1 V, so it reads as very hot oil rather than `- -`. An unplugged sensor reads 0 V and shows
+`- -`.
 
 **Design notes:**
 
@@ -201,8 +202,9 @@ GND ───────────────┘
 
 The tach, coolant and boost gauges read the MX-5 ND's high-speed CAN bus (500 kbit/s), using
 the ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN transceiver. The
-controller's hardware filter passes these four frames, and a few others with nearby IDs,
-which are dropped:
+controller's hardware filter passes these four frames. Its two halves each match a pair of
+them under a mask, so they also pass other IDs that differ from a pair only where the pair
+differs (80 of the 2048 IDs in all, some of them busy); the decoders drop those:
 
 | Signal | Frame | Bytes | Encoding |
 |---|---|---|---|

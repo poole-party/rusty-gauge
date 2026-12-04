@@ -80,6 +80,45 @@ impl Ema {
     }
 }
 
+/// What the sampling loop should do after a pass over the signals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backoff {
+    /// Carry on.
+    None,
+    /// The ADC has just stopped answering: warn, then wait.
+    Start,
+    /// It still isn't answering: wait.
+    Continue,
+}
+
+/// Whether the ADC is answering, judged pass by pass. A pass fails when none
+/// of its reads succeed. Some backends leave a signal unwired and always fail
+/// its read (the 1.75" has no rail input), so one bad read in a pass isn't
+/// enough; neither is one failed pass, which a single timeout can cause.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AdcHealth {
+    failed_passes: u32,
+}
+
+impl AdcHealth {
+    /// Consecutive failed passes before the loop backs off.
+    pub const FAILED_PASSES_TO_BACK_OFF: u32 = 3;
+
+    pub const fn new() -> Self {
+        Self { failed_passes: 0 }
+    }
+
+    /// Records a pass in which `any_read` says whether any read succeeded.
+    pub fn record_pass(&mut self, any_read: bool) -> Backoff {
+        self.failed_passes = if any_read { 0 } else { self.failed_passes.saturating_add(1) };
+        match self.failed_passes {
+            n if n < Self::FAILED_PASSES_TO_BACK_OFF => Backoff::None,
+            Self::FAILED_PASSES_TO_BACK_OFF => Backoff::Start,
+            _ => Backoff::Continue,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +200,44 @@ mod tests {
         assert!((e.value().unwrap() - 20.0).abs() < 1e-3);
         assert_eq!(e.update(None, 10.0), None);
         assert_eq!(e.update(Some(5.0), 10.0), Some(5.0));
+    }
+
+    #[test]
+    fn one_failed_pass_doesnt_back_off() {
+        // On the 1.75" the rail read always fails, so a pass with one oil
+        // timeout has no good read at all. That alone mustn't back off.
+        let mut h = AdcHealth::new();
+        assert_eq!(h.record_pass(true), Backoff::None);
+        assert_eq!(h.record_pass(false), Backoff::None);
+        assert_eq!(h.record_pass(true), Backoff::None);
+        // Two in a row, then a good pass: the count starts over.
+        assert_eq!(h.record_pass(false), Backoff::None);
+        assert_eq!(h.record_pass(false), Backoff::None);
+        assert_eq!(h.record_pass(true), Backoff::None);
+        assert_eq!(h.record_pass(false), Backoff::None);
+    }
+
+    #[test]
+    fn backs_off_after_three_failed_passes_and_warns_once_per_outage() {
+        let mut h = AdcHealth::new();
+        assert_eq!(h.record_pass(true), Backoff::None);
+        assert_eq!(h.record_pass(false), Backoff::None);
+        assert_eq!(h.record_pass(false), Backoff::None);
+        assert_eq!(h.record_pass(false), Backoff::Start);
+        assert_eq!(h.record_pass(false), Backoff::Continue);
+        assert_eq!(h.record_pass(false), Backoff::Continue);
+        // The ADC comes back, then stops again: a new outage, warned again.
+        assert_eq!(h.record_pass(true), Backoff::None);
+        assert_eq!(h.record_pass(false), Backoff::None);
+        assert_eq!(h.record_pass(false), Backoff::None);
+        assert_eq!(h.record_pass(false), Backoff::Start);
+    }
+
+    #[test]
+    fn an_adc_dead_from_boot_backs_off() {
+        let mut h = AdcHealth::new();
+        assert_eq!(h.record_pass(false), Backoff::None);
+        assert_eq!(h.record_pass(false), Backoff::None);
+        assert_eq!(h.record_pass(false), Backoff::Start);
     }
 }

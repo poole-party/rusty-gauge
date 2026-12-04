@@ -44,7 +44,9 @@ const MAP_TAU_MS: f32 = 80.0;
 const BARO_TAU_MS: f32 = 1000.0;
 
 /// Starts the CAN controller, listening to the RPM, coolant, MAP and
-/// barometric frames, and a few others with nearby IDs, which the decoders drop.
+/// barometric frames. The filter's masks also let through other IDs that
+/// differ from a pair only where the pair differs (16 for RPM and coolant, 64
+/// for MAP and barometric pressure, some of them busy); the decoders drop them.
 pub fn start(twai0: TWAI0<'static>, rx: impl InputPin + 'static) -> twai::Twai<'static, Async> {
     // `new_no_transceiver` only differs from `new` in the pin setup: it puts a
     // pull-up on RX (so the bus reads idle, not noise, when nothing is plugged

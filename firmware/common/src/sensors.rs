@@ -18,7 +18,7 @@ use embassy_time::{Instant, Timer};
 use embedded_hal_async::i2c::I2c as _;
 use gauge_core::{
     app::Readings,
-    sensor::{self, Ema},
+    sensor::{self, AdcHealth, Backoff, Ema},
 };
 
 use crate::i2c::SharedI2c;
@@ -140,13 +140,14 @@ pub async fn run(mut adc: impl SensorSource) -> ! {
     let mut rail = Filtered::new(2000.0);
     // The two take turns.
     const ORDER: [Signal; 2] = [Signal::OilTemp, Signal::Rail];
-    let mut failures = 0u32;
+    let mut health = AdcHealth::new();
 
     loop {
+        let mut any_read = false;
         for signal in ORDER {
             let volts = adc.read_volts(signal).await;
             let now = Instant::now().as_millis();
-            failures = if volts.is_some() { 0 } else { failures + 1 };
+            any_read |= volts.is_some();
             match signal {
                 Signal::Rail => {
                     rail.update(volts.filter(|v| RAIL_VALID_V.contains(v)), now);
@@ -159,13 +160,15 @@ pub async fn run(mut adc: impl SensorSource) -> ! {
         }
         update(|r| r.oil_temp_f = oil.ema.value());
 
-        if failures >= ORDER.len() as u32 {
-            // The ADC isn't answering. Back off rather than hammering it (an
-            // I2C ADC shares its bus with the touch controller).
-            if failures == ORDER.len() as u32 {
+        // When the ADC isn't answering, back off rather than hammering it (an
+        // I2C ADC shares its bus with the touch controller).
+        match health.record_pass(any_read) {
+            Backoff::None => {}
+            Backoff::Start => {
                 log::warn!("sensor ADC not responding; gauges will show no reading");
+                Timer::after_millis(1000).await;
             }
-            Timer::after_millis(1000).await;
+            Backoff::Continue => Timer::after_millis(1000).await,
         }
     }
 }

@@ -9,7 +9,11 @@
 //!   Mazda 6 SkyActiv diesel;
 //! - "the ND DBC": `MX5ND_6thGenMazda_HSCAN.dbc` from
 //!   <https://github.com/berumiya/CAN_DBC_6thGenMazda>, decoded from 2015–2023
-//!   MX-5s (ND1 and ND2);
+//!   MX-5s (ND1 and ND2). Its author decoded the pressures on a bench ECU,
+//!   comparing each frame with the ECU's own reading in FORScan: MAP in issue
+//!   #8, barometric pressure in issue #22;
+//! - "the ND2 repo": <https://github.com/gitgc/mx5-miata-nd2-obd-can>, logged
+//!   on 2020–2021 US ND2s (2.0 L) and checked against OBD-II PIDs;
 //! - "opendbc": comma.ai's `mazda_2017.dbc` (<https://github.com/commaai/opendbc>)
 //!   for the CX-5, CX-9, Mazda 3 and Mazda 6, which share the MX-5's
 //!   electrical architecture.
@@ -79,6 +83,100 @@ pub fn decode_coolant_f(id: u16, data: &[u8]) -> Option<f32> {
     (raw != COOLANT_INVALID).then(|| c_to_f(raw as f32 + COOLANT_OFFSET_C))
 }
 
+// ---------------------------------------------------------------------------
+// Manifold absolute pressure: 0x0FD, byte 6, whole kPa offset by 2. The ND DBC
+// gives byte 6, factor 1, offset +2 kPa: on the bench, raw 0x61 (97) went out
+// while FORScan read 99.0 kPa. The ND2 repo agrees on the byte but gives no
+// offset (checked against OBD PID 0x0B); opendbc has the same byte of 0x0FD,
+// unscaled, as `GAS_CMD`. The DBC's 10–115 kPa range is the stock sensor's; a
+// 3-bar sensor with a matching tune reads past it, and the byte carries up to
+// 256 kPa (about +22 psi at sea level). With the key on and the engine off the
+// manifold is at atmosphere, so MAP should match barometric pressure. If MAP
+// reads about 2 kPa above it (boost about +0.3 psi), the offset is really 0:
+// `MAP_OFFSET_KPA` is the number to check.
+
+/// The frame carrying manifold absolute pressure (it also carries the manual
+/// gearbox's gear).
+pub const MAP_ID: u16 = 0x0FD;
+pub const MAP_OFFSET_KPA: f32 = 2.0;
+/// Mazda's fill for a field that isn't valid, as with the sensor unplugged.
+pub const MAP_INVALID: u8 = 0xFF;
+
+/// With no MAP frame for this long, the reading is treated as lost. The ECU
+/// sends 0x0FD every 20 ms.
+pub const MAP_TIMEOUT_MS: u64 = 500;
+
+/// Manifold absolute pressure in kPa from a frame, if `id` is the MAP frame and
+/// its data is valid.
+pub fn decode_map_kpa(id: u16, data: &[u8]) -> Option<f32> {
+    if id != MAP_ID {
+        return None;
+    }
+    let &[_, _, _, _, _, _, raw, ..] = data else { return None };
+    (raw != MAP_INVALID).then(|| raw as f32 + MAP_OFFSET_KPA)
+}
+
+// ---------------------------------------------------------------------------
+// Barometric pressure: 0x166, 12 bits (the low nibble of byte 4, then byte 5),
+// 0.1 kPa per count offset by −267 kPa. Only the ND DBC has it: its author
+// pulled a bench 1.5 L ECU's internal sensor down to 85 kPa with a vacuum
+// cleaner, and in its screenshot `0E 65` decodes to 101.5 kPa where FORScan
+// read 101.0. The sensor is inside the ECU, so it reads the air around it,
+// whatever the turbo does. No value is marked invalid, so anything outside a
+// plausible range counts as invalid.
+
+/// The frame carrying barometric pressure (it also carries the brake booster's
+/// vacuum).
+pub const BARO_ID: u16 = 0x166;
+/// Barometric pressure outside this range (kPa) isn't a real reading: from
+/// about 5.5 km of altitude (Pikes Peak's summit, at 4.3 km, is about 59.5 kPa)
+/// to past the highest sea-level pressure recorded (about 108.5 kPa).
+pub const BARO_VALID_KPA: core::ops::RangeInclusive<f32> = 50.0..=110.0;
+
+/// With no barometric frame for this long, the reading is treated as lost. The
+/// ECU sends 0x166 about every 50 ms; the pressure changes slowly.
+pub const BARO_TIMEOUT_MS: u64 = 2000;
+
+/// Barometric pressure in kPa from a frame, if `id` is the barometric frame and
+/// its value is plausible.
+pub fn decode_baro_kpa(id: u16, data: &[u8]) -> Option<f32> {
+    if id != BARO_ID {
+        return None;
+    }
+    let &[_, _, _, _, hi, lo, ..] = data else { return None };
+    let raw = ((hi & 0x0F) as i32) << 8 | lo as i32;
+    // raw × 0.1 − 267, subtracted in tenths so the range's ends are exact.
+    let kpa = (raw - 2670) as f32 / 10.0;
+    BARO_VALID_KPA.contains(&kpa).then_some(kpa)
+}
+
+// ---------------------------------------------------------------------------
+// Boost: manifold pressure above (or, as vacuum, below) the air outside.
+
+pub const PSI_PER_KPA: f32 = 0.145_037_7;
+
+/// Boost in psi from manifold absolute pressure and barometric pressure, both
+/// in kPa.
+pub fn boost_psi(map_kpa: f32, baro_kpa: f32) -> f32 {
+    (map_kpa - baro_kpa) * PSI_PER_KPA
+}
+
+// ---------------------------------------------------------------------------
+// The controller's hardware filter. Its dual filter has two parts, each
+// matching an ID against a code under a mask, so each part takes a pair of the
+// frames above.
+
+/// The frames the gauge decodes, in the pairs the two filter parts pass.
+pub const FILTER_PAIRS: [(u16, u16); 2] = [(RPM_ID, COOLANT_ID), (MAP_ID, BARO_ID)];
+
+/// A filter code and mask (a set mask bit must match the code) that pass the
+/// 11-bit IDs `a` and `b`. They also pass any ID that differs from `a` only in
+/// bits where `a` and `b` differ; the decoders drop those frames.
+pub const fn pair_filter(a: u16, b: u16) -> (u16, u16) {
+    let mask = !(a ^ b) & 0x7FF;
+    (a & mask, mask)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +218,79 @@ mod tests {
         assert_eq!(decode_coolant_f(0x420, &[0xFF, 0, 0, 0, 0, 0, 0, 0]), None);
         // An RPM frame isn't a coolant frame, and vice versa.
         assert_eq!(decode_rpm(0x420, &[130, 0, 0, 0, 0, 0, 0, 0]), None);
+    }
+
+    #[test]
+    fn decodes_map_from_byte_6_plus_2_kpa() {
+        // The DBC author's bench frame: 0x61 = 97 → 99 kPa, as FORScan read it.
+        assert_eq!(decode_map_kpa(0x0FD, &[0x21, 0x05, 0xF0, 0x00, 0x1E, 0x00, 0x61, 0x10]), Some(99.0));
+        assert_eq!(decode_map_kpa(0x0FD, &[0, 0, 0, 0, 0, 0, 28, 0]), Some(30.0)); // idle
+        // Past the stock sensor's 115 kPa, as the 3-bar sensor reads under boost.
+        assert_eq!(decode_map_kpa(0x0FD, &[0, 0, 0, 0, 0, 0, 168, 0]), Some(170.0));
+        assert_eq!(decode_map_kpa(0x0FD, &[0, 0, 0, 0, 0, 0, 0xFE, 0]), Some(256.0));
+        assert_eq!(decode_map_kpa(0x0FD, &[0, 0, 0, 0, 0, 0, 98]), Some(100.0)); // 7 bytes suffice
+    }
+
+    #[test]
+    fn rejects_other_frames_and_bad_map_data() {
+        // The bench frame with the sensor unplugged: byte 6 is 0xFF.
+        assert_eq!(decode_map_kpa(0x0FD, &[0x21, 0x05, 0x20, 0x00, 0x5F, 0xC0, 0xFF, 0x10]), None);
+        assert_eq!(decode_map_kpa(0x0FD, &[0, 0, 0, 0, 0, 0]), None);
+        assert_eq!(decode_map_kpa(0x0FD, &[]), None);
+        assert_eq!(decode_map_kpa(0x0FE, &[0, 0, 0, 0, 0, 0, 97, 0]), None);
+    }
+
+    #[test]
+    fn decodes_baro_from_bytes_4_and_5() {
+        // The DBC author's bench frame: 0xE65 = 3685 → 101.5 kPa (FORScan: 101.0).
+        assert_eq!(decode_baro_kpa(0x166, &[0x00, 0x34, 0xD2, 0x00, 0x0E, 0x65, 0x00, 0x00]), Some(101.5));
+        // Byte 4's high nibble isn't part of the value.
+        assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0xFE, 0x65, 0, 0]), Some(101.5));
+        // The summit of Pikes Peak (about 4.3 km): 0xCC1 = 3265 → 59.5 kPa.
+        assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0C, 0xC1, 0, 0]), Some(59.5));
+        // The valid range's ends are exact: 0xC62 = 3170 → 50.0, 0xEBA = 3770 → 110.0.
+        assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0C, 0x62, 0, 0]), Some(50.0));
+        assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0E, 0xBA, 0, 0]), Some(110.0));
+    }
+
+    #[test]
+    fn rejects_other_frames_and_implausible_baro() {
+        assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0C, 0x61, 0, 0]), None); // 49.9
+        assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0E, 0xBB, 0, 0]), None); // 110.1
+        assert_eq!(decode_baro_kpa(0x166, &[0; 8]), None); // −267 kPa
+        assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0F, 0xFF, 0, 0]), None); // 142.5 kPa
+        assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0E]), None); // too short
+        assert_eq!(decode_baro_kpa(0x165, &[0, 0, 0, 0, 0x0E, 0x65, 0, 0]), None);
+    }
+
+    #[test]
+    fn boost_is_map_minus_baro_in_psi() {
+        assert_eq!(boost_psi(101.5, 101.5), 0.0);
+        assert!((boost_psi(170.45, 101.5) - 10.0).abs() < 0.01); // 68.95 kPa = 10 psi
+        assert!((boost_psi(30.0, 90.0) + 8.702).abs() < 0.01); // idle vacuum at altitude
+    }
+
+    #[test]
+    fn a_zero_map_offset_would_read_high_at_key_on() {
+        // Key on, engine off, at 100.0 kPa. If the ECU really sent MAP with no
+        // offset (raw 100), adding 2 would put it 2 kPa high: about +0.3 psi.
+        let map = decode_map_kpa(MAP_ID, &[0, 0, 0, 0, 0, 0, 100]).unwrap();
+        assert!((boost_psi(map, 100.0) - 0.29).abs() < 0.01);
+    }
+
+    #[test]
+    fn hardware_filter_passes_every_decoded_frame() {
+        for id in [RPM_ID, COOLANT_ID, MAP_ID, BARO_ID] {
+            let passes = FILTER_PAIRS.iter().any(|&(a, b)| {
+                let (code, mask) = pair_filter(a, b);
+                id & mask == code
+            });
+            assert!(passes, "0x{id:03x} is filtered out");
+        }
+        // Each half passes at most 64 of the 2048 IDs.
+        for (a, b) in FILTER_PAIRS {
+            let (_, mask) = pair_filter(a, b);
+            assert!(mask.count_ones() >= 5, "0x{a:03x}/0x{b:03x}: mask 0x{mask:03x}");
+        }
     }
 }

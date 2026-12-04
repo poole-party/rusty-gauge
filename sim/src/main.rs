@@ -65,7 +65,7 @@ fn main() {
     // The menu, drawn by the real app state machine. It opens with the active
     // gauge's option in view: on oil temp the list is at the top, and on
     // coolant it is scrolled to the middle, fading out at both limits.
-    let rd = Readings { oil_temp_f: Some(212.0), boost_psi: Some(-9.8), rpm: Some(3000.0), coolant_f: Some(197.0) };
+    let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0) };
     for (gauge, name) in [(GaugeKind::OilTemp, "menu"), (GaugeKind::Coolant, "menu_scrolled")] {
         let mut app = App::new(gauge, leak_pixels());
         renderer.invalidate();

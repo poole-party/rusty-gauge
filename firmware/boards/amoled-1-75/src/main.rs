@@ -45,7 +45,7 @@ use esp_hal::{
     i2c::master::{self as i2c, I2c},
     peripherals::{GPIO16, GPIO17},
     psram::{Psram, PsramConfig, PsramMode, SpiRamFreq},
-    rng::Rng,
+    rng::{Trng, TrngSource},
     spi::{
         Mode,
         master::{Config, Spi},
@@ -132,8 +132,17 @@ async fn main(spawner: Spawner) -> ! {
     }
 
     // Burn-in protection: move the picture a little every 90 s, from a
-    // different starting point each boot.
-    panel.enable_pixel_shift(PixelShift::new(Rng::new().random()));
+    // different starting point each boot. Without an entropy source (no
+    // radio here) the RNG is only pseudo-random and could give the same start
+    // every boot, so the TRNG source runs on ADC1 just long enough for the
+    // seed. It ends before ADC2 is set up below, since the two ADCs share the
+    // SAR controller.
+    let seed = {
+        let _entropy = TrngSource::new(peripherals.RNG, peripherals.ADC1);
+        let trng = Trng::try_new().expect("TRNG source is running");
+        trng.random()
+    };
+    panel.enable_pixel_shift(PixelShift::new(seed));
 
     // Touch: the task resets the controller while the first frame is drawn.
     let touch_reset = Output::new(peripherals.GPIO40, Level::High, OutputConfig::default());

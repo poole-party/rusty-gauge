@@ -8,8 +8,6 @@
 //! ADS1115 wiring (VDD to 3V3, ADDR to GND so it answers at 0x48):
 //! - AIN0: oil temp thermistor divider output (thermistor to 3V3, 4.7 kΩ
 //!   fixed resistor to GND, matching `gauge_core::sensor::R_FIXED`)
-//! - AIN1: MAP sensor output through three 1 kΩ resistors in series to GND,
-//!   tapped after the first, so AIN1 sees 2/3 of it
 //! - AIN3: the 3V3 rail, so the thermistor reading is ratiometric
 //!   (optional; without it 3.30 V is assumed)
 
@@ -28,7 +26,7 @@ use crate::i2c::SharedI2c;
 /// The latest filtered readings, for the UI loop. The analog sensors and the
 /// CAN bus each fill in their own fields.
 pub static READINGS: Mutex<Cell<Readings>> =
-    Mutex::new(Cell::new(Readings { oil_temp_f: None, boost_psi: None, rpm: None, coolant_f: None }));
+    Mutex::new(Cell::new(Readings { oil_temp_f: None, map_kpa: None, baro_kpa: None, rpm: None, coolant_f: None }));
 
 pub fn latest() -> Readings {
     critical_section::with(|cs| READINGS.borrow(cs).get())
@@ -48,7 +46,6 @@ pub fn update(f: impl FnOnce(&mut Readings)) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
     OilTemp,
-    Boost,
     Rail,
 }
 
@@ -82,7 +79,6 @@ impl Ads1115 {
     fn channel(signal: Signal) -> u16 {
         match signal {
             Signal::OilTemp => 0,
-            Signal::Boost => 1,
             Signal::Rail => 3,
         }
     }
@@ -139,13 +135,11 @@ impl Filtered {
 /// readings. Each board runs it from its own task, since embassy tasks can't
 /// be generic.
 pub async fn run(mut adc: impl SensorSource) -> ! {
-    // Boost needs to be quick; oil temp changes slowly.
-    let mut boost = Filtered::new(80.0);
+    // Oil temp and the rail both change slowly.
     let mut oil = Filtered::new(1000.0);
     let mut rail = Filtered::new(2000.0);
-    // Boost gets every other conversion: roughly 200 Hz for boost, 100 Hz for
-    // the others.
-    const ORDER: [Signal; 4] = [Signal::Boost, Signal::OilTemp, Signal::Boost, Signal::Rail];
+    // The two take turns.
+    const ORDER: [Signal; 2] = [Signal::OilTemp, Signal::Rail];
     let mut failures = 0u32;
 
     loop {
@@ -154,9 +148,6 @@ pub async fn run(mut adc: impl SensorSource) -> ! {
             let now = Instant::now().as_millis();
             failures = if volts.is_some() { 0 } else { failures + 1 };
             match signal {
-                Signal::Boost => {
-                    boost.update(volts.and_then(sensor::boost_psi), now);
-                }
                 Signal::Rail => {
                     rail.update(volts.filter(|v| RAIL_VALID_V.contains(v)), now);
                 }
@@ -166,10 +157,7 @@ pub async fn run(mut adc: impl SensorSource) -> ! {
                 }
             }
         }
-        update(|r| {
-            r.oil_temp_f = oil.ema.value();
-            r.boost_psi = boost.ema.value();
-        });
+        update(|r| r.oil_temp_f = oil.ema.value());
 
         if failures >= ORDER.len() as u32 {
             // The ADC isn't answering. Back off rather than hammering it (an

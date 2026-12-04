@@ -5,6 +5,7 @@
 //! with the latest sensor readings. `frame` draws into the framebuffer and
 //! returns the area that changed so the caller can flush just that.
 
+use crate::can;
 use crate::canvas::Canvas;
 use crate::color::Color;
 use crate::demo;
@@ -22,7 +23,10 @@ pub const MENU_TIMEOUT_MS: u64 = 8_000;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Readings {
     pub oil_temp_f: Option<f32>,
-    pub boost_psi: Option<f32>,
+    /// Manifold absolute pressure, kPa.
+    pub map_kpa: Option<f32>,
+    /// Barometric (absolute) pressure, kPa.
+    pub baro_kpa: Option<f32>,
     pub rpm: Option<f32>,
     pub coolant_f: Option<f32>,
 }
@@ -31,10 +35,16 @@ impl Readings {
     pub fn get(&self, kind: GaugeKind) -> Option<f32> {
         match kind {
             GaugeKind::OilTemp => self.oil_temp_f,
-            GaugeKind::Boost => self.boost_psi,
+            GaugeKind::Boost => self.boost_psi(),
             GaugeKind::Tach => self.rpm,
             GaugeKind::Coolant => self.coolant_f,
         }
+    }
+
+    /// Boost in psi: manifold pressure less barometric pressure. Without both
+    /// there is no reading.
+    pub fn boost_psi(&self) -> Option<f32> {
+        Some(can::boost_psi(self.map_kpa?, self.baro_kpa?))
     }
 }
 
@@ -266,7 +276,7 @@ mod tests {
     #[test]
     fn tap_opens_menu_and_buttons_act() {
         let (mut app, mut r, mut fb) = setup();
-        let rd = Readings { oil_temp_f: Some(180.0), boost_psi: Some(3.0), rpm: Some(2500.0), coolant_f: Some(195.0) };
+        let rd = Readings { oil_temp_f: Some(180.0), map_kpa: Some(122.0), baro_kpa: Some(101.3), rpm: Some(2500.0), coolant_f: Some(195.0) };
         let mut frame = |app: &mut App, t| app.frame(t, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT)).bounds();
 
         assert_eq!(frame(&mut app, 0), SCREEN);
@@ -400,7 +410,7 @@ mod tests {
             MenuItem::Gauge(GaugeKind::OilTemp),
             MenuItem::Gauge(GaugeKind::Tach),
         ];
-        let rd = Readings { oil_temp_f: Some(212.0), boost_psi: Some(-9.8), rpm: Some(3000.0), coolant_f: Some(201.0) };
+        let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(201.0) };
         let open = || {
             let (mut app, mut r, mut fb) = setup();
             app.menu_items = &LONG;
@@ -494,5 +504,16 @@ mod tests {
         assert_eq!(cv_frame(&mut app, 0, 150.0), Some(150.0));
         assert_eq!(cv_frame(&mut app, 33, 151.0), Some(150.0));
         assert_eq!(cv_frame(&mut app, 100, 152.0), Some(152.0));
+    }
+
+    #[test]
+    fn boost_needs_both_pressures() {
+        let rd = Readings { map_kpa: Some(170.45), baro_kpa: Some(101.5), ..Default::default() };
+        assert!((rd.get(GaugeKind::Boost).unwrap() - 10.0).abs() < 0.01);
+        // Key on, engine off: the manifold is at atmosphere.
+        let rd = Readings { map_kpa: Some(101.5), baro_kpa: Some(101.5), ..Default::default() };
+        assert_eq!(rd.get(GaugeKind::Boost), Some(0.0));
+        assert_eq!(Readings { map_kpa: Some(170.0), ..Default::default() }.get(GaugeKind::Boost), None);
+        assert_eq!(Readings { baro_kpa: Some(101.5), ..Default::default() }.get(GaugeKind::Boost), None);
     }
 }

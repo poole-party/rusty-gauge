@@ -149,11 +149,13 @@ impl FrameStats {
             // log level hides the line: the counters must still reset.
             let panel_stats = panel.stats_since_last();
             info!(
-                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi, {:?} rpm, coolant {:?} °F | render avg {} us, worst {} us | {} full redraws, slowest {} us | {}",
+                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi (MAP {:?}, baro {:?} kPa), {:?} rpm, coolant {:?} °F | render avg {} us, worst {} us | {} full redraws, slowest {} us | {}",
                 app.gauge(),
                 value,
                 readings.oil_temp_f,
-                readings.boost_psi,
+                readings.boost_psi(),
+                readings.map_kpa,
+                readings.baro_kpa,
                 readings.rpm,
                 readings.coolant_f,
                 self.total_us / self.frames.max(1) as u64,

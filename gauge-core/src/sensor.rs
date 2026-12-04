@@ -1,19 +1,6 @@
 //! Sensor conversions, expressed in volts at the ADC input so any ADC backend
 //! can feed them.
 
-/// Boost: `psi = V × 19.8591 − 13.88`, a straight line in volts at the ADC.
-/// The MAP sensor reaches the ADC through a 2/3 divider, so at the sensor's
-/// own output this is `psi = V × 13.2394 − 13.88`.
-pub const BOOST_PSI_PER_VOLT: f32 = 19.859_09;
-pub const BOOST_OFFSET_PSI: f32 = 13.88;
-/// Below this the MAP signal is treated as disconnected. It corresponds to
-/// about −13.5 psi, beyond what an engine pulls.
-pub const BOOST_MIN_VALID_V: f32 = 0.02;
-
-pub fn boost_psi(volts: f32) -> Option<f32> {
-    (volts.is_finite() && volts >= BOOST_MIN_VALID_V).then_some(volts * BOOST_PSI_PER_VOLT - BOOST_OFFSET_PSI)
-}
-
 /// The thermistor's supply, assumed when the rail isn't measured.
 pub const NOMINAL_RAIL_V: f32 = 3.3;
 
@@ -162,19 +149,6 @@ mod tests {
         assert_eq!(thermistor_c(1.0), None);
         assert_eq!(thermistor_c(f32::NAN), None);
         assert_eq!(oil_temp_f(1.0, 0.0), None);
-    }
-
-    #[test]
-    fn boost_is_a_straight_line_in_volts() {
-        // 0 psi at about 0.699 V.
-        for (volts, want) in [(0.5, -3.9505), (0.69893, 0.0), (1.0, 5.9791), (1.2, 9.9509)] {
-            let got = boost_psi(volts).unwrap();
-            assert!((got - want).abs() < 1e-3, "{volts} V: got {got}, want {want}");
-        }
-        // Below BOOST_MIN_VALID_V the sensor counts as disconnected.
-        assert!(boost_psi(0.02).is_some());
-        assert_eq!(boost_psi(0.019), None);
-        assert_eq!(boost_psi(0.0), None);
     }
 
     #[test]

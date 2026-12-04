@@ -1,6 +1,6 @@
-//! Engine RPM and coolant temperature from the car's CAN bus, through the
-//! ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN
-//! transceiver.
+//! Engine RPM, coolant temperature, and manifold and barometric pressure (for
+//! boost) from the car's CAN bus, through the ESP32-S3's built-in CAN
+//! controller (TWAI) and an external 3.3 V CAN transceiver.
 //!
 //! The controller runs in listen-only mode: it never transmits, not even the
 //! acknowledge bit, so it can't disturb the car's bus. The other nodes on the
@@ -36,27 +36,36 @@ const RPM_TAU_MS: f32 = 40.0;
 /// this averages out a reading that flips between two neighboring values. The
 /// temperature itself changes over many seconds.
 const COOLANT_TAU_MS: f32 = 1000.0;
+/// MAP smoothing. The frames arrive every 20 ms in whole kPa (about 0.15 psi),
+/// so this blends the steps and still follows boost closely.
+const MAP_TAU_MS: f32 = 80.0;
+/// Barometric pressure smoothing. It arrives in 0.1 kPa steps and changes only
+/// with the weather and the altitude.
+const BARO_TAU_MS: f32 = 1000.0;
 
-/// Starts the CAN controller, listening only to the RPM and coolant frames.
+/// Starts the CAN controller, listening to the RPM, coolant, MAP and
+/// barometric frames, and a few others with nearby IDs, which the decoders drop.
 pub fn start(twai0: TWAI0<'static>, rx: impl InputPin + 'static) -> twai::Twai<'static, Async> {
     // `new_no_transceiver` only differs from `new` in the pin setup: it puts a
     // pull-up on RX (so the bus reads idle, not noise, when nothing is plugged
     // in) and makes TX open-drain, which doesn't matter with no TX pin.
     let mut config = TwaiConfiguration::new_no_transceiver(twai0, rx, NoPin, BaudRate::B500K, TwaiMode::ListenOnly)
         .into_async();
-    // The dual filter matches two exact IDs, data frames only. A third signal
-    // in another frame would need a looser mask, letting more frames through
-    // to be dropped by the decoders.
+    // Each part of the dual filter passes one pair of frames (data frames
+    // only), under a mask that ignores the bits where the pair differs.
     let id = |raw| StandardId::new(raw).expect("11-bit id");
+    let [(a1, b1), (a2, b2)] = can::FILTER_PAIRS;
+    let (code1, mask1) = can::pair_filter(a1, b1);
+    let (code2, mask2) = can::pair_filter(a2, b2);
     config.set_filter(DualStandardFilter::new_from_code_mask(
-        id(can::RPM_ID),
-        StandardId::MAX,
+        id(code1),
+        id(mask1),
         false,
         true,
         0,
         0,
-        id(can::COOLANT_ID),
-        StandardId::MAX,
+        id(code2),
+        id(mask2),
         false,
         true,
     ));
@@ -142,6 +151,15 @@ pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
             |r, v| r.coolant_f = v,
             can::COOLANT_TIMEOUT_MS,
             COOLANT_TAU_MS,
+        ),
+        Signal::new("MAP", can::MAP_ID, can::decode_map_kpa, |r, v| r.map_kpa = v, can::MAP_TIMEOUT_MS, MAP_TAU_MS),
+        Signal::new(
+            "barometric pressure",
+            can::BARO_ID,
+            can::decode_baro_kpa,
+            |r, v| r.baro_kpa = v,
+            can::BARO_TIMEOUT_MS,
+            BARO_TAU_MS,
         ),
     ];
 

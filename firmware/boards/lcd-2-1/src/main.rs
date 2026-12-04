@@ -177,10 +177,10 @@ async fn main(spawner: Spawner) -> ! {
     let touch_int = Input::new(peripherals.GPIO16, InputConfig::default().with_pull(Pull::Up));
     spawner.spawn(touch_task(Cst820::new(I2cDevice::new(bus)), touch_int).expect("spawn touch task"));
 
-    // Sensors.
+    // Oil temperature through the ADS1115.
     spawner.spawn(sensor_task(Ads1115::new(I2cDevice::new(bus), Ads1115::DEFAULT_ADDR)).expect("spawn sensor task"));
 
-    // Engine RPM and coolant temperature from the CAN bus.
+    // Engine RPM, coolant temperature and boost from the CAN bus.
     spawner.spawn(can::can_task(can::start(peripherals.TWAI0, peripherals.GPIO44)).expect("spawn CAN task"));
 
     let opts = Options {

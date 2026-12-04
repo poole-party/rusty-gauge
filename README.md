@@ -17,8 +17,8 @@ pins, power-up order and panel size.
 ## What it does
 
 - One gauge at a time, full screen: **oil temp** (120–320 °F), **boost** (−15 to +10 psi),
-  **coolant** temperature (120–270 °F) or **tach** (0–8000 RPM). Oil temp and boost come from
-  analog sensors through an ADC; coolant and RPM are read from the car's CAN bus.
+  **coolant** temperature (120–270 °F) or **tach** (0–8000 RPM). Oil temp comes from an analog
+  sensor through an ADC; boost, coolant and RPM are read from the car's CAN bus.
 - A 270° arc of 30 segments lights up over a grey track:
   - **Oil temp**: azure below 160 °F, green from 160, gold from 260, red from 285.
   - **Boost** grows out from 0 psi in both directions: red for vacuum, azure for boost.
@@ -38,8 +38,9 @@ pins, power-up order and panel size.
   `DEMO` badge shows while it is on. Demo always starts off at power-up.
 - The last selected gauge is remembered across power cycles.
 - With no reading (ADC missing, open or shorted sensor, or no valid frame on the CAN bus for
-  500 ms for RPM or 2 s for coolant) the readout shows `- -` and the segments go dark. On the
-  1.75" a shorted oil sensor reads as very hot instead (see its section).
+  500 ms for RPM or MAP, or 2 s for coolant or barometric pressure) the readout shows `- -` and
+  the segments go dark. On the 1.75" a shorted oil sensor reads as very hot instead (see its
+  section).
 - On the AMOLED board the picture moves by up to 2 px every 90 s against burn-in.
 
 ## Repository layout
@@ -59,8 +60,8 @@ pins, power-up order and panel size.
 
 ### Waveshare ESP32-S3-Touch-LCD-2.1
 
-**Sensors (ADS1115).** The board has no free analog pins, so it reads its sensors through an
-**ADS1115** 16-bit ADC on its 4-pin I2C connector.
+**Sensors (ADS1115).** The board has no free analog pins, so it reads the oil temperature
+sensor through an **ADS1115** 16-bit ADC on its 4-pin I2C connector.
 
 | ADS1115 | Connect to |
 |---|---|
@@ -69,7 +70,6 @@ pins, power-up order and panel size.
 | SDA / SCL | SDA (GPIO15) / SCL (GPIO7) on the I2C connector |
 | ADDR | GND (address 0x48) |
 | AIN0 | Oil temp thermistor divider output: thermistor from 3V3 to AIN0, 4.7 kΩ fixed resistor from AIN0 to GND |
-| AIN1 | MAP sensor output through three 1 kΩ resistors in series to GND, tapped after the first: AIN1 sees 2/3 of the sensor's output (5 V becomes 3.33 V) |
 | AIN3 | 3V3, optional; makes the thermistor reading ratiometric. Without it, 3.30 V is assumed. |
 
 The other devices on that bus use addresses 0x15 (touch), 0x20 (I/O expander), 0x51 (RTC)
@@ -103,13 +103,13 @@ and 0x6B (IMU).
 
 ### Waveshare ESP32-S3-Touch-AMOLED-1.75
 
-**Wiring.** The sensors go straight to the ESP32's own ADC (ADC2) on the 8-pin header:
+**Wiring.** The oil temperature sensor goes straight to the ESP32's own ADC (ADC2) on the 8-pin
+header:
 
 | Header pin | Connect to |
 |---|---|
 | 3V3 / GND | Sensor supply and ground |
 | GPIO16 | Oil temp thermistor divider output: thermistor from 3V3 to GPIO16, 4.7 kΩ fixed resistor from GPIO16 to GND |
-| GPIO17 | MAP sensor output through three 1 kΩ resistors in series to GND, tapped after the first, as on the 2.1" |
 | GPIO44 (RXD) | CAN transceiver RXD |
 
 The 3V3 rail isn't measured; 3.30 V is assumed. The board starts by itself when 5 V appears,
@@ -117,8 +117,7 @@ with the AXP2101 power chip at its defaults.
 
 **ADC limits.** ADC2 can't be used while Wi-Fi runs, and this firmware has no Wi-Fi. Each
 reading averages 16 conversions with eFuse calibration. Oil temp uses 11 dB attenuation, good
-to about 3.1 V; boost uses 6 dB, good to about 1.75 V (about 21 psi). A shorted oil sensor
-would put 3.3 V on GPIO16, where the ADC saturates near 3.1 V, so it reads as very hot oil
+to about 3.1 V. A shorted oil sensor would put 3.3 V on GPIO16, where the ADC saturates near 3.1 V, so it reads as very hot oil
 rather than `- -`. An unplugged sensor reads 0 V and shows `- -`.
 
 **Design notes:**
@@ -146,15 +145,10 @@ rather than `- -`. An unplugged sensor reads 0 V and shows `- -`.
 
 ## Sensors
 
-### Oil temperature and boost
+### Oil temperature
 
-Both conversions take volts at the ADC input, so any ADC can feed them:
+The conversion takes volts at the ADC input, so any ADC can feed it:
 
-- **Boost**: `psi = V × 19.8591 − 13.88`, with V at the ADC input (AIN1 on the 2.1", GPIO17
-  on the 1.75"). The MAP sensor feeds the input through a 2/3 divider (see the board's
-  wiring), so at the sensor's own output this is `psi = V × 13.2394 − 13.88`. Below 0.02 V at
-  the input (about −13.5 psi, more vacuum than an engine pulls) the sensor counts as
-  disconnected.
 - **Oil temp**: a Steinhart–Hart curve. The thermistor sits on the high side of a divider
   with a **4.7 kΩ** fixed resistor to ground (`R_FIXED` in `gauge-core/src/sensor.rs`; set it
   to the resistor you use). With `x = V_out / V_3v3`, the thermistor's resistance in units of
@@ -203,16 +197,25 @@ GND ───────────────┘
 - **Bench test:** put a second 4.7 kΩ resistor where the probe goes. The oil gauge should read
   about 194 °F (185–205 °F is fine). With the input left open it shows `- -`.
 
-### Tachometer and coolant temperature (CAN bus)
+### Tachometer, coolant temperature and boost (CAN bus)
 
-The tach and coolant gauges read the MX-5 ND's high-speed CAN bus (500 kbit/s), using the
-ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN transceiver. The
-controller's hardware filter passes only these two frames:
+The tach, coolant and boost gauges read the MX-5 ND's high-speed CAN bus (500 kbit/s), using
+the ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN transceiver. The
+controller's hardware filter passes these four frames, and a few others with nearby IDs,
+which are dropped:
 
 | Signal | Frame | Bytes | Encoding |
 |---|---|---|---|
 | Engine RPM | **0x202** | 0–1, big-endian | quarter-RPM units |
 | Coolant temperature | **0x420** | 0 | °C + 40, unsigned (the standard OBD-II encoding) |
+| Manifold absolute pressure | **0x0FD** | 6 | kPa − 2, unsigned; 0xFF is invalid |
+| Barometric pressure | **0x166** | low nibble of 4, then 5 (12 bits) | (kPa + 267) × 10, unsigned; outside 60–110 kPa counts as invalid |
+
+**Boost** is manifold pressure less barometric pressure: `psi = (MAP − baro) × 0.145038`.
+It needs both; with either missing, the gauge shows `- -` rather than assume an atmosphere.
+Both come from the engine computer: MAP from the car's MAP sensor (here a 3-bar unit, with a
+tune to match), barometric pressure from a sensor inside the computer itself. The MAP byte
+goes up to 256 kPa, about +22 psi at sea level.
 
 Sources: the
 [RaceCapture MX-5 mapping](https://docs.google.com/spreadsheets/d/1uqwIMof9DdaEv0EkWHXe70XNGt0FGeDxpbMAgfKbbdk)
@@ -221,8 +224,24 @@ against the ND1/ND2 DBC in
 [berumiya/CAN_DBC_6thGenMazda](https://github.com/berumiya/CAN_DBC_6thGenMazda) and comma.ai's
 [opendbc](https://github.com/commaai/opendbc) `mazda_2017.dbc` (CX-5, CX-9, Mazda 3 and 6,
 which share the MX-5's electrical architecture). The ND DBC covers 2015–2023 cars, the US
-2016–2018 ND1 included. The decoding is in `gauge-core/src/can.rs` and the driver in
-`firmware/common/src/can.rs`.
+2016–2018 ND1 included. The two pressures come from that DBC, whose author decoded them on
+a bench engine computer against its own readings in FORScan (issues
+[#8](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/8) for MAP and
+[#22](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/22) for barometric pressure).
+[gitgc/mx5-miata-nd2-obd-can](https://github.com/gitgc/mx5-miata-nd2-obd-can) confirms the MAP
+byte on 2020–2021 ND2s; barometric pressure has no second source. The decoding is in
+`gauge-core/src/can.rs` and the driver in `firmware/common/src/can.rs`.
+
+**Checks on the car (boost):**
+
+1. **Key on, engine off.** The manifold is at outside pressure, so boost reads 0.0 psi
+   (±0.2). This checks the MAP offset and the barometric decoding together. If it reads about
+   −0.3 psi, the MAP offset is 0, not +2 (`MAP_OFFSET_KPA` in `gauge-core/src/can.rs`).
+2. **The serial log at startup** shows `CAN: receiving MAP (0x0fd)` and `CAN: receiving
+   barometric pressure (0x166)`. If the second never appears, this engine computer doesn't
+   send 0x166, and the boost gauge shows `- -`.
+3. **A pull above about 2 psi.** Boost keeps climbing past +2 psi. If it stops there, the
+   engine computer caps the broadcast at the stock sensor's 115 kPa.
 
 The controller runs **listen-only**: it never transmits or acknowledges, so it can't
 disturb the car's bus. That's why only the transceiver's receive line is connected.

@@ -13,8 +13,6 @@
 //! Wiring, on the 8-pin header:
 //! - Oil temp: thermistor from 3V3 to GPIO16, 4.7 kΩ from GPIO16 to GND (read
 //!   with the ESP32's own ADC2; the rail isn't measured, 3.30 V is assumed).
-//! - Boost: the MAP sensor through three 1 kΩ resistors in series to GND,
-//!   tapped after the first, so GPIO17 sees 2/3 of its output.
 //! - CAN: the transceiver's RXD to GPIO44 (marked RXD).
 //!
 //! Features:
@@ -43,7 +41,7 @@ use esp_hal::{
     clock::CpuClock,
     gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull},
     i2c::master::{self as i2c, I2c},
-    peripherals::{GPIO16, GPIO17},
+    peripherals::GPIO16,
     psram::{Psram, PsramConfig, PsramMode, SpiRamFreq},
     rng::{Trng, TrngSource},
     spi::{
@@ -149,11 +147,11 @@ async fn main(spawner: Spawner) -> ! {
     let touch_int = Input::new(peripherals.GPIO11, InputConfig::default().with_pull(Pull::Up));
     spawner.spawn(touch::touch_task(I2cDevice::new(bus), touch_reset, touch_int).expect("spawn touch task"));
 
-    // Oil temperature and boost through ADC2.
-    let adc = EspAdc2::new(peripherals.ADC2, peripherals.GPIO16, peripherals.GPIO17);
+    // Oil temperature through ADC2.
+    let adc = EspAdc2::new(peripherals.ADC2, peripherals.GPIO16);
     spawner.spawn(sensor_task(adc).expect("spawn sensor task"));
 
-    // Engine RPM and coolant temperature from the CAN bus.
+    // Engine RPM, coolant temperature and boost from the CAN bus.
     spawner.spawn(can::can_task(can::start(peripherals.TWAI0, peripherals.GPIO44)).expect("spawn CAN task"));
 
     let opts = Options {
@@ -167,6 +165,6 @@ async fn main(spawner: Spawner) -> ! {
 /// Samples the sensors through ADC2. Embassy tasks can't be generic, so each
 /// board wraps the shared loop for its own sensor source.
 #[embassy_executor::task]
-async fn sensor_task(adc: EspAdc2<GPIO16<'static>, GPIO17<'static>>) {
+async fn sensor_task(adc: EspAdc2<GPIO16<'static>>) {
     sensors::run(adc).await
 }

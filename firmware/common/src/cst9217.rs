@@ -10,6 +10,11 @@
 //!   transaction, as both upstream drivers do), then write `D0 00 AB` to
 //!   acknowledge it. The frame is decoded by [`gauge_core::cst9217`].
 //!
+//! - **Recovery:** after [`RESET_AFTER`] I2C failures in a row (a brown-out
+//!   while the engine cranks can leave the controller hung), the controller is
+//!   reset, as Waveshare's driver does. A read that gets a frame, fresh or
+//!   not, counts as working.
+//!
 //! Sources: lewisxhe's SensorLib (`TouchDrvCST92xx`), Waveshare's
 //! `esp_lcd_touch_cst9217` and Waveshare's BSP for the 1.75" board.
 
@@ -24,6 +29,8 @@ use crate::i2c::{I2cError, SharedI2c};
 const REG_READ: [u8; 2] = [0xD0, 0x00];
 const CMD_MODE: [u8; 2] = [0xD1, 0x01];
 const REG_CHECK_CODE: [u8; 2] = [0xD1, 0xFC];
+/// I2C failures in a row that get the controller reset.
+pub const RESET_AFTER: u8 = 5;
 
 /// Why a report couldn't be read. Either way it says nothing about the finger.
 #[derive(Debug)]
@@ -49,10 +56,11 @@ impl From<NoReport> for ReadError {
 
 pub struct Cst9217 {
     i2c: SharedI2c,
-    /// Held high for the driver's whole life: dropping it could release the
-    /// line and reset the controller.
-    #[allow(dead_code, reason = "kept only so the reset line stays driven high")]
+    /// Held high except while resetting the controller. The driver keeps it:
+    /// dropping it could release the line and reset the controller.
     reset: Output<'static>,
+    /// I2C failures in a row.
+    failures: u8,
 }
 
 impl Cst9217 {
@@ -60,12 +68,18 @@ impl Cst9217 {
 
     /// Resets the controller and waits for it to start. `reset` is active low
     /// and should start high.
-    pub async fn new(i2c: SharedI2c, mut reset: Output<'static>) -> Self {
-        reset.set_low();
+    pub async fn new(i2c: SharedI2c, reset: Output<'static>) -> Self {
+        let mut cst = Self { i2c, reset, failures: 0 };
+        cst.pulse_reset().await;
+        cst
+    }
+
+    /// Holds RESET low 10 ms, then waits 50 ms for the controller to start.
+    async fn pulse_reset(&mut self) {
+        self.reset.set_low();
         Timer::after_millis(10).await;
-        reset.set_high();
+        self.reset.set_high();
         Timer::after_millis(50).await;
-        Self { i2c, reset }
     }
 
     /// Puts the controller in command mode and reads its check code. A CST92xx
@@ -82,11 +96,31 @@ impl Cst9217 {
     /// The first touch point in the controller's own coordinates, or `None`
     /// when nothing is touching. These aren't necessarily the panel's: the
     /// board maps them.
+    /// After [`RESET_AFTER`] I2C failures in a row it resets the controller,
+    /// which takes 60 ms.
     pub async fn read(&mut self) -> Result<Option<(i32, i32)>, ReadError> {
+        let frame = match self.read_frame().await {
+            Ok(frame) => frame,
+            Err(e) => {
+                self.failures += 1;
+                if self.failures >= RESET_AFTER {
+                    log::warn!("touch: controller not answering; resetting it");
+                    self.pulse_reset().await;
+                    self.failures = 0;
+                }
+                return Err(e.into());
+            }
+        };
+        self.failures = 0;
+        Ok(decode(&frame)?)
+    }
+
+    /// Reads one report frame and acknowledges it.
+    async fn read_frame(&mut self) -> Result<[u8; FRAME_LEN], I2cError> {
         let mut frame = [0u8; FRAME_LEN];
         self.i2c.write(Self::ADDR, &REG_READ).await?;
         self.i2c.read(Self::ADDR, &mut frame).await?;
         self.i2c.write(Self::ADDR, &[REG_READ[0], REG_READ[1], ACK]).await?;
-        Ok(decode(&frame)?)
+        Ok(frame)
     }
 }

@@ -16,6 +16,7 @@ pub mod app;
 pub mod can;
 pub mod canvas;
 pub mod color;
+pub mod cst9217;
 pub mod demo;
 pub mod dial;
 pub mod font;

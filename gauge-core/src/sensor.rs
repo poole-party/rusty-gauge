@@ -17,16 +17,26 @@ pub fn boost_psi(volts: f32) -> Option<f32> {
 /// The thermistor's supply, assumed when the rail isn't measured.
 pub const NOMINAL_RAIL_V: f32 = 3.3;
 
+/// The fixed resistor from the sensor input to ground, in ohms. Set it to the
+/// resistor you use.
+///
+/// 4.7 kΩ puts the warning range (about 285 °F) at mid-upper scale, well under
+/// the ESP32 ADC's ~3.1 V ceiling, with about 7.6 mV per °F there.
+pub const R_FIXED: f32 = 4700.0;
+
 /// Steinhart–Hart coefficients fitted (least squares) to the sensor's 83-point
 /// calibration table (in the tests below). The thermistor is on the high side
-/// of a divider with a 10 kΩ fixed resistor, so with `x = V_out / V_rail` its
-/// resistance in units of 10 kΩ is `r = (1 − x) / x`, and
-/// `1/T = A + B·ln r + C·(ln r)³`. Another fixed resistor needs a new fit.
+/// of a divider with an `R_FIXED` resistor to ground, so with
+/// `x = V_out / V_rail` its resistance in units of 10 kΩ is
+/// `r = (R_FIXED / 10 kΩ) · (1 − x) / x`, and `1/T = A + B·ln r + C·(ln r)³`.
+/// The fit works in units of 10 kΩ whatever `R_FIXED` is.
 pub const SH_A: f32 = 2.945_005e-3;
 pub const SH_B: f32 = 2.558_579e-4;
 pub const SH_C: f32 = -2.471_206e-6;
 
-/// Divider ratios outside this range mean an open or shorted sensor.
+/// Divider ratios outside this range mean an open or shorted sensor. With a
+/// 4.7 kΩ `R_FIXED` they correspond to colder than about −15 °C (5 °F) and
+/// hotter than about 238 °C (461 °F).
 pub const RATIO_OPEN: f32 = 0.005;
 pub const RATIO_SHORT: f32 = 0.99;
 
@@ -35,7 +45,7 @@ pub fn thermistor_c(ratio: f32) -> Option<f32> {
     if !ratio.is_finite() || !(RATIO_OPEN..=RATIO_SHORT).contains(&ratio) {
         return None;
     }
-    let l = libm::logf((1.0 - ratio) / ratio);
+    let l = libm::logf(R_FIXED / 10_000.0 * (1.0 - ratio) / ratio);
     let inv_t = SH_A + SH_B * l + SH_C * l * l * l;
     Some(1.0 / inv_t - 273.15)
 }
@@ -111,21 +121,38 @@ mod tests {
 
     #[test]
     fn steinhart_hart_matches_calibration_table() {
+        // The table's ratios were measured with a 10 kΩ fixed resistor; convert
+        // each to the ratio the same thermistor gives with R_FIXED.
+        let k = R_FIXED / 10_000.0;
         let mut worst = 0.0f32;
         for (fixed, want_c) in CALIBRATION_TABLE {
-            let ratio = fixed as f32 / 65535.0;
-            let got = thermistor_c(ratio).unwrap();
+            let x10 = fixed as f32 / 65535.0;
+            let r = (1.0 - x10) / x10;
+            let got = thermistor_c(k / (k + r)).unwrap();
             worst = worst.max((got - want_c).abs());
         }
-        assert!(worst <= 1.0, "worst error {worst} °C");
+        assert!(worst <= 0.92, "worst error {worst} °C");
     }
 
     #[test]
     fn oil_temp_in_volts_matches_ratio() {
-        // A ratio of 45000/65535: 2.266 V of 3.3 V ≈ 91 °C ≈ 196 °F.
-        let v = 45000.0 / 65535.0 * 3.3;
-        let f = oil_temp_f(v, 3.3).unwrap();
+        // 91 °C in the table, as a 4.7 kΩ divider gives it: 1.674 V of 3.3 V ≈ 196 °F.
+        let f = oil_temp_f(1.674, 3.3).unwrap();
         assert!((f - 196.0).abs() < 2.0, "{f}");
+    }
+
+    #[test]
+    fn readings_match_the_4k7_wiring_table() {
+        for (volts, want_f) in [(2.76, 300.0), (2.65, 285.0), (0.66, 120.0), (0.07, 32.0)] {
+            let f = oil_temp_f(volts, 3.3).unwrap();
+            assert!((f - want_f).abs() < 2.0, "{volts} V: {f} °F, want {want_f}");
+        }
+    }
+
+    #[test]
+    fn adc_ceiling_reads_hot_not_fault() {
+        // A shorted sensor on the ESP32's ADC saturates near 3.1 V: very hot, not "- -".
+        assert!(oil_temp_f(3.1, 3.3).is_some_and(|f| f > 320.0));
     }
 
     #[test]

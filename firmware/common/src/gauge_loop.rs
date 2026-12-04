@@ -1,0 +1,177 @@
+//! The frame loop every board runs once its hardware is up: touch gestures in,
+//! a frame drawn and shown at a steady rate, stats logged every 10 s.
+
+use embassy_time::{Duration, Instant, Ticker};
+use gauge_core::{HEIGHT, WIDTH, app::App, canvas::Canvas, gauges::GaugeKind, render::Renderer, touch::Gesture};
+use log::{info, warn};
+
+use crate::{panel::Panel, psram::alloc_pixels, sensors, settings::Settings, touch::GESTURES};
+
+/// UI frame rate.
+const FPS: u64 = 30;
+
+/// Start-up choices the board makes (usually from its cargo features).
+pub struct Options {
+    /// Display brightness, percent. Applied after the first frame is shown.
+    pub brightness_pct: u8,
+    /// Start with demo mode on.
+    pub boot_demo: bool,
+    /// Keep the menu open and scroll it by itself, to time scroll frames.
+    pub scroll_bench: bool,
+}
+
+/// Runs the gauge forever.
+pub async fn run(panel: &mut impl Panel, mut settings: Settings, start_gauge: GaugeKind, opts: Options) -> ! {
+    let mut renderer = Renderer::new(alloc_pixels());
+    let mut app = App::new(start_gauge, alloc_pixels());
+    if opts.boot_demo {
+        app.set_demo(true, Instant::now().as_millis());
+    }
+
+    let mut ticker = Ticker::every(Duration::from_hz(FPS));
+    let mut stats = FrameStats::default();
+    let mut brightness_set = false;
+    let mut bench_frame = 0u32;
+    loop {
+        let now = Instant::now().as_millis();
+        if opts.scroll_bench {
+            scroll_bench(&mut app, bench_frame, now);
+            bench_frame += 1;
+        }
+        while let Ok(gesture) = GESTURES.try_receive() {
+            match gesture {
+                Gesture::Tap { x, y } => {
+                    info!("tap at ({x}, {y})");
+                    if let Some(kind) = app.tap(x, y, now) {
+                        info!("switched to {kind:?}");
+                        // The flash write stalls PSRAM; on an RGB panel it can
+                        // upset the current frame, and the next re-aligns it.
+                        settings.save(kind);
+                    }
+                }
+                Gesture::Drag { dy } => app.drag(dy, now),
+                Gesture::Press => app.press(now),
+                Gesture::Release => app.release(now),
+            }
+        }
+
+        let readings = sensors::latest();
+        let started = Instant::now();
+        let dirty = app.frame(now, &readings, &mut renderer, &mut Canvas::new(panel.back_pixels(), WIDTH, HEIGHT));
+        let render_time = started.elapsed();
+        // On an RGB panel this waits for the next vertical sync (up to one
+        // panel frame) to swap buffers.
+        panel.present(dirty.as_slice()).await;
+        let full_redraw = dirty.bounds() == gauge_core::geom::SCREEN;
+        stats.record(render_time, full_redraw, now, &app, &readings, panel);
+
+        if !brightness_set {
+            panel.set_brightness(opts.brightness_pct).await;
+            brightness_set = true;
+        }
+        if full_redraw {
+            // Drawing a new face takes a few hundred ms; don't rush through the
+            // missed ticks afterwards.
+            ticker.reset();
+        }
+        ticker.next().await;
+    }
+}
+
+/// For `scroll_bench`: keeps the menu open, as if a finger were on it, and
+/// drags it 12 px a frame (a brisk swipe), turning every 30 frames. With more
+/// options than fit, that runs it from end to end.
+fn scroll_bench(app: &mut App, frame: u32, now: u64) {
+    if !app.menu_open() {
+        app.tap(0, 0, now);
+        app.press(now);
+    }
+    let dy = if (frame / 30).is_multiple_of(2) { -12 } else { 12 };
+    app.drag(dy, now);
+}
+
+/// Logs render timing and the gauge state every few seconds. In demo mode it
+/// also logs when the sweep reaches each end, to check the 30 s period.
+///
+/// Full redraws (a new face after a gauge switch, the menu opening or closing)
+/// are timed separately: they are one-off pauses, not the steady frame rate.
+#[derive(Default)]
+struct FrameStats {
+    frames: u32,
+    total_us: u64,
+    worst_us: u64,
+    full_redraws: u32,
+    full_worst_us: u64,
+    last_log_ms: u64,
+    last_value: Option<f32>,
+    /// Direction of the demo sweep, once known: `true` while rising.
+    rising: Option<bool>,
+    gauge: Option<GaugeKind>,
+}
+
+impl FrameStats {
+    fn record(
+        &mut self,
+        took: Duration,
+        full_redraw: bool,
+        now_ms: u64,
+        app: &App,
+        readings: &gauge_core::app::Readings,
+        panel: &mut impl Panel,
+    ) {
+        let us = took.as_micros();
+        if full_redraw {
+            self.full_redraws += 1;
+            self.full_worst_us = self.full_worst_us.max(us);
+        } else {
+            self.frames += 1;
+            self.total_us += us;
+            self.worst_us = self.worst_us.max(us);
+        }
+
+        let value = app.value(now_ms, readings);
+        if !app.demo() || self.gauge != Some(app.gauge()) {
+            self.gauge = Some(app.gauge());
+            self.rising = None;
+        } else if let (Some(prev), Some(v)) = (self.last_value, value)
+            && v != prev
+        {
+            let rising = v > prev;
+            if self.rising == Some(!rising) {
+                info!("demo sweep turned at {} ms (value {v:.1})", now_ms);
+            }
+            self.rising = Some(rising);
+        }
+        self.last_value = value;
+
+        if now_ms.saturating_sub(self.last_log_ms) >= 10_000 {
+            // Taken outside `info!`, whose arguments aren't evaluated when the
+            // log level hides the line: the counters must still reset.
+            let panel_stats = panel.stats_since_last();
+            info!(
+                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi, {:?} rpm, coolant {:?} °F | render avg {} us, worst {} us | {} full redraws, slowest {} us | {}",
+                app.gauge(),
+                value,
+                readings.oil_temp_f,
+                readings.boost_psi,
+                readings.rpm,
+                readings.coolant_f,
+                self.total_us / self.frames.max(1) as u64,
+                self.worst_us,
+                self.full_redraws,
+                self.full_worst_us,
+                panel_stats,
+            );
+            if self.worst_us > 1_000_000 / FPS {
+                warn!("frames are taking longer than the {FPS} fps budget");
+            }
+            *self = Self {
+                last_log_ms: now_ms,
+                last_value: self.last_value,
+                rising: self.rising,
+                gauge: self.gauge,
+                ..Default::default()
+            };
+        }
+    }
+}

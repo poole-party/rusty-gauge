@@ -1,4 +1,4 @@
-//! The RGB panel: two 480×480 RGB565 framebuffers in PSRAM, one streamed to
+//! An RGB (DPI) panel: two full-screen RGB565 framebuffers in PSRAM, one streamed to
 //! the panel continuously by the LCD_CAM peripheral in DPI mode while the CPU
 //! draws the next frame into the other.
 //!
@@ -28,7 +28,8 @@
 //! With the flash in DIO mode at 40 MHz (espflash's default) that is long
 //! enough to empty the LCD's FIFO, and about one frame in 15 came out shifted
 //! while the gauge was animating. Flashing with QIO at 80 MHz (see
-//! `.cargo/config.toml`) brought that to none in thousands of frames.
+//! `boards/lcd-2-1/.cargo/config.toml`) brought that to none in thousands of
+//! frames.
 //! Anything that keeps interrupts off for long (a flash write, a blocking log
 //! print) can delay [`vsync_handler`] into the visible part of a frame, which
 //! also spoils it. [`StreamStats`] counts late frames so all this can be
@@ -54,18 +55,11 @@ use esp_hal::{
         Preparation,
         aligned::DmaAlignedMut,
     },
-    gpio::Level,
     handler,
     interrupt::Priority,
-    lcd_cam::lcd::{
-        ClockMode,
-        Phase,
-        Polarity,
-        dpi::{Config, Dpi, DpiTransfer, Format, FrameTiming},
-    },
+    lcd_cam::lcd::dpi::{Dpi, DpiTransfer},
     peripherals::{DMA, LCD_CAM},
     ram,
-    time::Rate,
 };
 use gauge_core::{HEIGHT, WIDTH, geom::Rect};
 
@@ -76,11 +70,14 @@ const FB_BYTES: usize = ROW_BYTES * HEIGHT;
 const CHUNK: usize = 4032;
 const CHUNKS: usize = FB_BYTES.div_ceil(CHUNK);
 
-const _: () = assert!(ROW_BYTES.is_multiple_of(64), "rows must be whole cache lines for writeback");
+const _: () = assert!(
+    ROW_BYTES.is_multiple_of(64),
+    "RGB rows must be a multiple of 64 bytes (WIDTH divisible by 32): check GAUGE_PANEL_SIZE, and build from the board's folder"
+);
 
-/// The GDMA channel that feeds LCD_CAM. Must match the channel passed to
-/// `Dpi::new` in `main`.
-const DMA_CHANNEL: usize = 0;
+/// The GDMA channel that feeds LCD_CAM. The board must pass this channel
+/// (`DMA_CH0`) to `Dpi::new`.
+pub const DMA_CHANNEL: usize = 0;
 
 /// First descriptor of the front buffer's chain, which [`vsync_handler`]
 /// restarts the DMA from. Zero until the stream starts.
@@ -119,37 +116,10 @@ impl StreamStats {
     }
 }
 
-/// Panel timing from Waveshare's demo: HSYNC 8 + back porch 10 + 480 + front
-/// porch 50, VSYNC 3 + back porch 8 + 480 + front porch 8. At 16 MHz that is
-/// about 58 frames per second. Waveshare uses 18 MHz; a little slower leaves
-/// more PSRAM bandwidth for the CPU.
-pub fn dpi_config() -> Config {
-    const HSYNC: usize = 8;
-    const HBP: usize = 10;
-    const HFP: usize = 50;
-    const VSYNC: usize = 3;
-    const VBP: usize = 8;
-    const VFP: usize = 8;
-    Config::default()
-        .with_clock_mode(ClockMode { polarity: Polarity::IdleLow, phase: Phase::ShiftLow })
-        .with_frequency(Rate::from_mhz(16))
-        .with_format(Format { enable_2byte_mode: true, ..Default::default() })
-        .with_timing(FrameTiming {
-            horizontal_active_width: WIDTH,
-            horizontal_total_width: HSYNC + HBP + WIDTH + HFP,
-            // esp-hal's "front porch" is the blanking before active pixels.
-            horizontal_blank_front_porch: HSYNC + HBP,
-            vertical_active_height: HEIGHT,
-            vertical_total_height: VSYNC + VBP + HEIGHT + VFP,
-            vertical_blank_front_porch: VSYNC + VBP,
-            hsync_width: HSYNC,
-            vsync_width: VSYNC,
-            hsync_position: 0,
-        })
-        .with_vsync_idle_level(Level::High)
-        .with_hsync_idle_level(Level::High)
-        .with_de_idle_level(Level::Low)
-        .with_disable_black_region(false)
+impl core::fmt::Display for StreamStats {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{} panel frames, {} late", self.frames, self.late)
+    }
 }
 
 pub struct Display {

@@ -10,21 +10,25 @@
 extern crate alloc;
 
 mod display_size;
+mod panel_size;
 
 pub mod app;
 pub mod can;
 pub mod canvas;
 pub mod color;
+pub mod cst9217;
 pub mod demo;
 pub mod dial;
 pub mod font;
 pub mod gauges;
 pub mod geom;
 pub mod menu;
+pub mod pixel_shift;
 pub mod raster;
 pub mod render;
 pub mod sensor;
 pub mod touch;
+pub mod window;
 
 pub use display_size::{DESIGN_SIZE, HEIGHT, SCALE, WIDTH};
 

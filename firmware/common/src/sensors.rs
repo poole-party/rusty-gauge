@@ -1,13 +1,13 @@
 //! Sensor sampling.
 //!
 //! Sensors sit behind [`SensorSource`] so the ADC hardware can change without
-//! touching the rest of the firmware. The first backend is an ADS1115 16-bit
-//! I2C ADC on the board's I2C connector, because this board has no free ADC1
-//! pins.
+//! touching the rest of the firmware. There are two backends: the ADS1115
+//! 16-bit I2C ADC here, for boards without free analog pins (the 2.1"), and
+//! the ESP32-S3's own ADC2 in [`crate::esp_adc`] (the 1.75").
 //!
 //! ADS1115 wiring (VDD to 3V3, ADDR to GND so it answers at 0x48):
-//! - AIN0: oil temp thermistor divider output (thermistor to 3V3, 10 kΩ
-//!   fixed resistor to GND)
+//! - AIN0: oil temp thermistor divider output (thermistor to 3V3, 4.7 kΩ
+//!   fixed resistor to GND, matching `gauge_core::sensor::R_FIXED`)
 //! - AIN1: MAP sensor output through three 1 kΩ resistors in series to GND,
 //!   tapped after the first, so AIN1 sees 2/3 of it
 //! - AIN3: the 3V3 rail, so the thermistor reading is ratiometric
@@ -23,7 +23,7 @@ use gauge_core::{
     sensor::{self, Ema},
 };
 
-use crate::board::SharedI2c;
+use crate::i2c::SharedI2c;
 
 /// The latest filtered readings, for the UI loop. The analog sensors and the
 /// CAN bus each fill in their own fields.
@@ -53,6 +53,7 @@ pub enum Signal {
 }
 
 /// Anything that can measure the gauge's analog signals in volts.
+#[allow(async_fn_in_trait, reason = "one cooperative executor; no Send futures needed")]
 pub trait SensorSource {
     /// Measures `signal`. `None` if the ADC can't be read or doesn't wire that
     /// signal.
@@ -134,8 +135,10 @@ impl Filtered {
     }
 }
 
-#[embassy_executor::task]
-pub async fn sensor_task(mut adc: Ads1115) {
+/// Samples the sensors forever, filtering each signal and publishing the
+/// readings. Each board runs it from its own task, since embassy tasks can't
+/// be generic.
+pub async fn run(mut adc: impl SensorSource) -> ! {
     // Boost needs to be quick; oil temp changes slowly.
     let mut boost = Filtered::new(80.0);
     let mut oil = Filtered::new(1000.0);
@@ -169,10 +172,10 @@ pub async fn sensor_task(mut adc: Ads1115) {
         });
 
         if failures >= ORDER.len() as u32 {
-            // No ADC on the bus. Back off rather than hammering the I2C bus
-            // the touch controller shares.
+            // The ADC isn't answering. Back off rather than hammering it (an
+            // I2C ADC shares its bus with the touch controller).
             if failures == ORDER.len() as u32 {
-                log::warn!("sensor ADC not responding at 0x{:02x}; gauges will show no reading", adc.addr);
+                log::warn!("sensor ADC not responding; gauges will show no reading");
             }
             Timer::after_millis(1000).await;
         }

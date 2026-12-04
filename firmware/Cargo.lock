@@ -1041,6 +1041,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "gauge-firmware"
+version = "0.1.0"
+dependencies = [
+ "allocator-api2",
+ "critical-section",
+ "embassy-embedded-hal",
+ "embassy-executor",
+ "embassy-sync 0.8.0",
+ "embassy-time",
+ "embedded-hal-async",
+ "esp-alloc",
+ "esp-bootloader-esp-idf",
+ "esp-hal",
+ "esp-storage",
+ "gauge-core",
+ "log",
+]
+
+[[package]]
 name = "gcd"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1487,16 +1506,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "rusty-gauge"
+name = "rusty-gauge-amoled-1-75"
 version = "0.1.0"
 dependencies = [
- "allocator-api2",
- "critical-section",
  "embassy-embedded-hal",
  "embassy-executor",
  "embassy-sync 0.8.0",
- "embassy-time",
- "embedded-hal-async",
  "esp-alloc",
  "esp-backtrace",
  "esp-bootloader-esp-idf",
@@ -1505,6 +1520,28 @@ dependencies = [
  "esp-rtos",
  "esp-storage",
  "gauge-core",
+ "gauge-firmware",
+ "log",
+ "static_cell",
+]
+
+[[package]]
+name = "rusty-gauge-lcd-2-1"
+version = "0.1.0"
+dependencies = [
+ "embassy-embedded-hal",
+ "embassy-executor",
+ "embassy-sync 0.8.0",
+ "embassy-time",
+ "esp-alloc",
+ "esp-backtrace",
+ "esp-bootloader-esp-idf",
+ "esp-hal",
+ "esp-println",
+ "esp-rtos",
+ "esp-storage",
+ "gauge-core",
+ "gauge-firmware",
  "log",
  "static_cell",
 ]

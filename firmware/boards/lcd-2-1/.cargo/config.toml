@@ -1,0 +1,19 @@
+# The Waveshare ESP32-S3-Touch-LCD-2.1. Build and flash from this folder:
+# `cargo run --release`.
+
+[build]
+target = "xtensa-esp32s3-none-elf"
+# This board's own target folder (boards/lcd-2-1/target), so building another
+# board, at another panel size, doesn't force gauge-core to rebuild here.
+target-dir = "target"
+
+[env]
+# gauge-core sizes its layout and fonts for this. `force` wins over a
+# GAUGE_PANEL_SIZE left set in the shell (e.g. from running the simulator).
+GAUGE_PANEL_SIZE = { value = "480x480", force = true }
+
+[target.xtensa-esp32s3-none-elf]
+# QIO at 80 MHz rather than espflash's default DIO at 40 MHz: flash and PSRAM
+# share a bus, and slow flash reads starve the display DMA (see
+# common/src/rgb.rs).
+runner = "espflash flash --monitor --chip esp32s3 --flash-mode qio --flash-freq 80mhz"

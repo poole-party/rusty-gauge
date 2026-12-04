@@ -1,0 +1,121 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Round car gauges (oil temp, boost, coolant, tach) in Rust for two Waveshare ESP32-S3 boards: the
+480×480 LCD-2.1 and the 466×466 AMOLED-1.75. `README.md` has the wiring, CAN frame table, sensor
+math and per-board design notes; read it before touching hardware-facing code.
+
+## Two Cargo workspaces
+
+- **Root** (`gauge-core`, `sim`): host builds on the stable toolchain.
+- **`firmware/`** (`common`, `boards/*`): its own workspace on the `esp` (Xtensa) toolchain, set
+  by `firmware/rust-toolchain.toml`. The root workspace excludes it.
+
+## Commands
+
+Host (from the repo root):
+
+```sh
+cargo test -p gauge-core                                  # all core tests
+cargo test -p gauge-core app::tests::tap_opens_menu       # one test (name filter)
+GAUGE_PANEL_SIZE=466x466 cargo test -p gauge-core         # tests at the 1.75" panel size
+cargo run -p sim                                          # PNGs into sim/out/<w>x<h>/
+cargo run -p sim -- sweep                                 # plus every frame of a demo sweep
+```
+
+Layout tests (text collisions, scaling) depend on the panel size gauge-core is built for, so
+after layout or font changes run the tests at both 480x480 (the default) and 466x466.
+
+Firmware: always build **from a board's folder**, after sourcing the Xtensa environment:
+
+```sh
+. ~/export-esp.sh
+cd firmware/boards/amoled-1-75      # or firmware/boards/lcd-2-1
+cargo build --release               # compile check, no board needed
+cargo clippy --release
+cargo run --release                 # flash (QIO 80 MHz) and open the serial monitor
+cargo run --release --features test-pattern   # also: boot-demo, scroll-bench
+```
+
+Each board's `.cargo/config.toml` sets the target, flash flags, its own `target/` dir and
+`GAUGE_PANEL_SIZE` (with `force = true`). Building from `firmware/` or the wrong folder trips the
+board's compile-time size assert in `main.rs`. The firmware crates have `test = false`: nothing
+runs tests on the device.
+
+**Formatting:** there is no `rustfmt.toml`, and the code is not rustfmt-formatted (lines run past
+100 columns). Running `cargo fmt` rewrites hundreds of hunks, so don't run it. Match the
+surrounding style by hand.
+
+## Architecture
+
+Three layers, with logic pushed as far down as it can go so it is host-testable:
+
+1. **`gauge-core`** (`no_std` + `alloc`): everything without hardware, including sensor math
+   (`sensor.rs`), CAN frame decoding (`can.rs`), gauge specs and color zones (`gauges.rs`), the
+   SDF renderer, the menu, the `App` state machine, the pixel-shift schedule, touch gesture
+   detection, and even chip-specific frame parsing (`cst9217.rs`). Put new decode or parse logic
+   here, not in the firmware, so it gets unit tests.
+2. **`firmware/common`** (`gauge-firmware`): chip drivers, the embassy tasks, the settings store,
+   and the shared frame loop `gauge_loop::run`. Boards plug into it through three traits: `Panel`
+   (`panel.rs`), `TouchController` (`touch.rs`) and `SensorSource` (`sensors.rs`).
+3. **`firmware/boards/<board>`**: pins, power-up order, panel init tables, and small `#[task]`
+   wrappers around the shared loops (embassy tasks can't be generic). Adding a board shouldn't
+   change another board's folder; the README's "Adding a board" section has the steps.
+
+### Data flow at runtime
+
+- The sensor task (ADC) and CAN task each write their fields into `sensors::READINGS`, a
+  `critical_section::Mutex<Cell<Readings>>`. A `None` field means no valid reading, either from a
+  fault or a CAN timeout, and the gauge then shows `- -`.
+- The touch task turns controller samples into `Gesture`s on the `touch::GESTURES` channel.
+- `gauge_loop::run` ticks at 30 fps. Each tick it drains gestures into `App::press/drag/tap/release`,
+  calls `App::frame(now, &readings, &mut renderer, &mut canvas)`, which returns dirty `Rects`, and
+  hands those to `Panel::present`. A gauge switch returned by `App::tap` is persisted with
+  `Settings::save`.
+- Boost is computed, not received: `Readings::boost_psi()` = MAP − baro. Either one missing
+  means no reading.
+
+### Panel size is a compile-time constant
+
+`gauge-core/build.rs` reads `GAUGE_PANEL_SIZE` (default `480x480`) and generates `WIDTH`/`HEIGHT`.
+It also rasterizes Science Gothic into 4-bit glyph atlases at that size. All layout lengths are
+written at the 480 px design size and scaled with `px()` / `px_i()` (`gauge-core/src/lib.rs`).
+Never hard-code pixel positions. A bad `GAUGE_PANEL_SIZE` value is a build error by design. For
+rust-analyzer, open a board folder rather than `firmware/`, so gauge-core builds at that board's
+size.
+
+### Rendering invariants
+
+- `Renderer` draws each gauge's static face once into a PSRAM buffer. Each frame then rebuilds only
+  the regions whose segments, readout or demo badge changed. A test requires that incremental
+  updates produce exactly the same pixels as a full redraw. Keep that true, and call
+  `Renderer::invalidate()` whenever something else draws over the screen (the menu does).
+- The readout updates at most every `READOUT_INTERVAL_MS` (100 ms), but a fault shows immediately.
+- When the menu opens it snapshots the dimmed gauge into `App`'s `backdrop`. Scroll frames restore
+  from that snapshot only where options moved.
+
+### Things that are deliberate on the ESP32-S3
+
+- Large buffers (framebuffers, face, backdrop) live in PSRAM via `psram::alloc_pixels`. Ordinary
+  heap allocations go to internal RAM first, because atomics don't work in PSRAM.
+- Flash and PSRAM share a bus. Slow flash reads or any flash write can starve display DMA, which
+  is why the boards flash at QIO 80 MHz and settings are an append-only 4-byte record log
+  (`settings.rs`) using esp-storage's NOR calls rather than plain `write`.
+- `esp-println` is built without its `critical-section` feature (see `firmware/Cargo.toml`), so
+  logging doesn't hold interrupts off and delay the RGB panel's vsync handling. Don't re-enable it.
+- The CAN controller runs listen-only and must never transmit on the car's bus.
+
+### Adding a gauge
+
+Several places enumerate gauges together: `GaugeKind` (including `ALL` and the stable
+`to_u8`/`from_u8` codes persisted in flash; never renumber those) and its `GaugeSpec` in
+`gauges.rs`, the menu's `ITEMS` in `menu.rs`, a `Readings` field and `Readings::get` in `app.rs`,
+the task that fills that field, and the scenarios in `sim/src/main.rs`.
+
+### Implementation planning
+- When adding or modifying a gauge using CAN inputs, start by referencing the following resources,
+  then search for any other relevant CAN information you need. Try to verify the information from
+  multiple sources if possible, and ask if you are unsure about any details.
+  - https://github.com/gitgc/mx5-miata-nd2-obd-can
+  - https://github.com/berumiya/CAN_DBC_6thGenMazda

@@ -17,8 +17,7 @@ pub async fn show(panel: &mut impl Panel, brightness_pct: u8) -> ! {
     draw(panel.back_pixels());
     panel.present(&[SCREEN]).await;
     panel.set_brightness(brightness_pct).await;
-    info!("showing test pattern");
-    panel.stats_since_last();
+    info!("showing test pattern; first frame: {}", panel.stats_since_last());
     loop {
         Timer::after_secs(5).await;
         info!("last 5 s: {}", panel.stats_since_last());

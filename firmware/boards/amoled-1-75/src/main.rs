@@ -43,7 +43,9 @@ use esp_hal::{
     clock::CpuClock,
     gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull},
     i2c::master::{self as i2c, I2c},
+    peripherals::{GPIO16, GPIO17},
     psram::{Psram, PsramConfig, PsramMode, SpiRamFreq},
+    rng::Rng,
     spi::{
         Mode,
         master::{Config, Spi},
@@ -52,8 +54,7 @@ use esp_hal::{
     timer::timg::TimerGroup,
 };
 use esp_storage::FlashStorage;
-use gauge_core::gauges::GaugeKind;
-use esp_hal::peripherals::{GPIO16, GPIO17};
+use gauge_core::{gauges::GaugeKind, pixel_shift::PixelShift};
 use gauge_firmware::{
     can, co5300::Co5300Panel, esp_adc::EspAdc2, gauge_loop::Options, i2c::I2cBus, sensors, settings::Settings,
 };
@@ -121,12 +122,18 @@ async fn main(spawner: Spawner) -> ! {
         .with_dma(peripherals.DMA_CH0)
         .into_async();
     let reset = Output::new(peripherals.GPIO39, Level::High, OutputConfig::default());
-    let mut panel = Co5300Panel::new(spi, reset, panel::GAP, panel::INIT).await.expect("CO5300 init");
+    // Tearing effect: high while the panel isn't scanning out.
+    let te = Input::new(peripherals.GPIO13, InputConfig::default());
+    let mut panel = Co5300Panel::new(spi, reset, te, panel::GAP, panel::INIT).await.expect("CO5300 init");
     info!("panel ready, QSPI at {QSPI_MHZ} MHz");
 
     if cfg!(feature = "test-pattern") {
         gauge_firmware::test_pattern::show(&mut panel, BRIGHTNESS_PCT).await;
     }
+
+    // Burn-in protection: move the picture a little every 90 s, from a
+    // different starting point each boot.
+    panel.enable_pixel_shift(PixelShift::new(Rng::new().random()));
 
     // Touch: the task resets the controller while the first frame is drawn.
     let touch_reset = Output::new(peripherals.GPIO40, Level::High, OutputConfig::default());

@@ -18,16 +18,28 @@
 //!
 //! Pixels are packed (and byte-swapped) into a buffer in internal RAM, which
 //! the SPI DMA reads directly. Command parameters are staged there too: the
-//! DMA can't read flash, where constant parameters live. Syncing to the tearing-effect signal comes
-//! later; until then a large update can tear for one panel refresh.
+//! DMA can't read flash, where constant parameters live.
+//!
+//! **Tearing.** Every update starts on a rising edge of the panel's
+//! tearing-effect (TE) output, the start of its blanking. Small updates finish
+//! long before the scan reaches them. A full-screen push takes about as long as
+//! a panel refresh and can tear for one refresh, which only happens when the
+//! whole picture changes anyway (a gauge switch, the menu) or moves by a pixel.
+//! If TE doesn't arrive within [`TE_TIMEOUT`], the update goes out anyway, so
+//! a dead TE line can't freeze the screen; [`PushStats`] counts those misses.
+//!
+//! **Pixel shift.** With [`Co5300Panel::enable_pixel_shift`], the picture is
+//! moved by the [`PixelShift`] offset against burn-in. When the offset
+//! changes, the next update sends the whole frame at the new offset, with the
+//! uncovered edge strips black. The framebuffer itself never moves.
 
 use core::{alloc::Layout, fmt};
 
 use allocator_api2::alloc::Allocator;
-use embassy_time::{Instant, Timer};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::{
     Async,
-    gpio::Output,
+    gpio::{Input, Output},
     spi::{
         Error,
         master::{Address, Command, DataMode, SpiDma},
@@ -36,8 +48,10 @@ use esp_hal::{
 use gauge_core::{
     HEIGHT, WIDTH,
     geom::{Rect, SCREEN},
+    pixel_shift::PixelShift,
     window::{chunks, even_aligned, pack_be},
 };
+use log::info;
 
 use crate::{
     panel::{Panel, Step},
@@ -48,6 +62,14 @@ use crate::{
 /// single pixel transfer. Must hold at least one full row.
 pub const BOUNCE_BYTES: usize = 16384;
 const _: () = assert!(WIDTH * 2 <= BOUNCE_BYTES, "a full row must fit in the bounce buffer");
+const _: () = assert!(
+    WIDTH.is_multiple_of(2) && HEIGHT.is_multiple_of(2),
+    "CO5300 windows have even edges, so the panel size must be even"
+);
+
+/// How long to wait for the TE edge before updating anyway. The panel
+/// refreshes about every 16.7 ms.
+pub const TE_TIMEOUT: Duration = Duration::from_millis(25);
 
 const OP_COMMAND: u16 = 0x02;
 const OP_PIXELS_QUAD: u16 = 0x32;
@@ -63,11 +85,20 @@ pub struct PushStats {
     pub pushes: u32,
     pub bytes: u32,
     pub slowest_us: u32,
+    /// Updates sent without seeing the TE edge within [`TE_TIMEOUT`].
+    pub te_misses: u32,
 }
 
 impl fmt::Display for PushStats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} pushes, {} KB, slowest {} us", self.pushes, self.bytes / 1024, self.slowest_us)
+        write!(
+            f,
+            "{} pushes, {} KB, slowest {} us, {} TE misses",
+            self.pushes,
+            self.bytes / 1024,
+            self.slowest_us,
+            self.te_misses
+        )
     }
 }
 
@@ -77,11 +108,17 @@ pub struct Co5300Panel<'d> {
     /// line and reset the panel.
     #[allow(dead_code, reason = "kept only so the reset line stays driven high")]
     reset: Output<'d>,
+    /// The panel's tearing-effect output: rises when blanking starts.
+    te: Input<'d>,
     /// Where the visible area starts in the controller's memory (columns, rows).
     gap: (u16, u16),
     fb: &'static mut [u16],
     bounce: &'static mut [u8],
     stats: PushStats,
+    shift: Option<PixelShift>,
+    /// The offset the picture on the panel was sent at; `None` when unknown,
+    /// which makes the next update send the whole frame.
+    shown: Option<(i32, i32)>,
 }
 
 impl<'d> Co5300Panel<'d> {
@@ -89,7 +126,13 @@ impl<'d> Co5300Panel<'d> {
     /// `init`. The panel shows whatever its memory holds once `init` turns the
     /// display on, so `init` should leave the brightness at zero until the
     /// first frame is presented.
-    pub async fn new(spi: SpiDma<'d, Async>, mut reset: Output<'d>, gap: (u16, u16), init: &[Step]) -> Result<Self, Error> {
+    pub async fn new(
+        spi: SpiDma<'d, Async>,
+        mut reset: Output<'d>,
+        te: Input<'d>,
+        gap: (u16, u16),
+        init: &[Step],
+    ) -> Result<Self, Error> {
         reset.set_low();
         Timer::after_millis(10).await;
         reset.set_high();
@@ -100,7 +143,17 @@ impl<'d> Co5300Panel<'d> {
         // SAFETY: freshly allocated, never freed.
         let bounce = unsafe { core::slice::from_raw_parts_mut(bounce.as_ptr().cast::<u8>(), BOUNCE_BYTES) };
 
-        let mut panel = Self { spi, reset, gap, fb: psram::alloc_pixels(), bounce, stats: PushStats::default() };
+        let mut panel = Self {
+            spi,
+            reset,
+            te,
+            gap,
+            fb: psram::alloc_pixels(),
+            bounce,
+            stats: PushStats::default(),
+            shift: None,
+            shown: Some((0, 0)),
+        };
         for step in init {
             match *step {
                 Step::Cmd(cmd, params) => panel.command(cmd, params).await?,
@@ -108,6 +161,13 @@ impl<'d> Co5300Panel<'d> {
             }
         }
         Ok(panel)
+    }
+
+    /// Moves the picture along `shift`'s schedule from the next update on. The
+    /// test pattern leaves this off, so its alignment marks stay put.
+    pub fn enable_pixel_shift(&mut self, shift: PixelShift) {
+        self.shift = Some(shift);
+        self.shown = None;
     }
 
     /// Sends `cmd` with `params`. The parameters are copied into the bounce
@@ -127,8 +187,9 @@ impl<'d> Co5300Panel<'d> {
             .await
     }
 
-    /// Sends window `r` (even-aligned, inside the screen) from the framebuffer.
-    async fn push(&mut self, r: Rect) -> Result<(), Error> {
+    /// Sends panel window `r` (even-aligned, inside the screen) from the
+    /// framebuffer, moved by `offset`.
+    async fn push(&mut self, r: Rect, offset: (i32, i32)) -> Result<(), Error> {
         let span = |start: i32, end: i32, gap: u16| {
             let [a, b] = (start as u16 + gap).to_be_bytes();
             let [c, d] = ((end - 1) as u16 + gap).to_be_bytes();
@@ -139,7 +200,7 @@ impl<'d> Co5300Panel<'d> {
 
         let row_bytes = r.width() as usize * 2;
         for (i, rows) in chunks(r.y0..r.y1, row_bytes, BOUNCE_BYTES).enumerate() {
-            let n = pack_be(self.fb, (WIDTH, HEIGHT), r.x0..r.x1, rows, (0, 0), self.bounce);
+            let n = pack_be(self.fb, (WIDTH, HEIGHT), r.x0..r.x1, rows, offset, self.bounce);
             let addr = if i == 0 { RAMWR } else { RAMWRC };
             self.spi
                 .half_duplex_write_async(
@@ -154,6 +215,14 @@ impl<'d> Co5300Panel<'d> {
         }
         Ok(())
     }
+
+    /// [`Self::push`], timed and counted.
+    async fn push_timed(&mut self, r: Rect, offset: (i32, i32)) {
+        let started = Instant::now();
+        self.push(r, offset).await.expect("CO5300 pixel write");
+        self.stats.pushes += 1;
+        self.stats.slowest_us = self.stats.slowest_us.max(started.elapsed().as_micros() as u32);
+    }
 }
 
 impl Panel for Co5300Panel<'_> {
@@ -164,15 +233,30 @@ impl Panel for Co5300Panel<'_> {
     }
 
     async fn present(&mut self, dirty: &[Rect]) {
-        for r in dirty {
-            let r = even_aligned(r.intersect(&SCREEN), SCREEN);
-            if r.is_empty() {
-                continue;
+        let offset = self.shift.map_or((0, 0), |s| s.offset(Instant::now().as_millis()));
+        let moved = self.shown != Some(offset);
+        // A dirty rect in panel space: moved by the offset, rounded out to
+        // even edges and clipped to the screen.
+        let window = |r: &Rect| even_aligned(r.intersect(&SCREEN).offset(offset.0, offset.1), SCREEN);
+        if !moved && dirty.iter().all(|r| window(r).is_empty()) {
+            // Nothing to send: leave the bus (and the TE wait) alone.
+            return;
+        }
+
+        if with_timeout(TE_TIMEOUT, self.te.wait_for_rising_edge()).await.is_err() {
+            self.stats.te_misses += 1;
+        }
+        if moved {
+            self.shown = Some(offset);
+            info!("pixel shift: picture at ({}, {})", offset.0, offset.1);
+            self.push_timed(SCREEN, offset).await;
+        } else {
+            for r in dirty {
+                let w = window(r);
+                if !w.is_empty() {
+                    self.push_timed(w, offset).await;
+                }
             }
-            let started = Instant::now();
-            self.push(r).await.expect("CO5300 pixel write");
-            self.stats.pushes += 1;
-            self.stats.slowest_us = self.stats.slowest_us.max(started.elapsed().as_micros() as u32);
         }
     }
 

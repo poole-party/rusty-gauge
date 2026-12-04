@@ -5,7 +5,7 @@
 //! | QSPI CS / SCLK | 12 / 38 |
 //! | QSPI SIO0–SIO3 | 4–7 |
 //! | RESET (active low, direct, no expander) | 39 |
-//! | TE (tearing effect, not used yet) | 13 |
+//! | TE (tearing effect: each update waits for it) | 13 |
 //!
 //! Pins from `HARDWARE_REFERENCE.md`; the init sequence and the 6-column gap
 //! from the BSP's `lcd_init_cmds[]` and `esp_lcd_panel_set_gap(…, 0x06, 0)`,

@@ -23,6 +23,7 @@ pub mod font;
 pub mod gauges;
 pub mod geom;
 pub mod menu;
+pub mod pixel_shift;
 pub mod raster;
 pub mod render;
 pub mod sensor;

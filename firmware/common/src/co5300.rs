@@ -34,7 +34,7 @@ use esp_hal::{
     },
 };
 use gauge_core::{
-    WIDTH,
+    HEIGHT, WIDTH,
     geom::{Rect, SCREEN},
     window::{chunks, even_aligned, pack_be},
 };
@@ -139,7 +139,7 @@ impl<'d> Co5300Panel<'d> {
 
         let row_bytes = r.width() as usize * 2;
         for (i, rows) in chunks(r.y0..r.y1, row_bytes, BOUNCE_BYTES).enumerate() {
-            let n = pack_be(self.fb, WIDTH, r.x0..r.x1, rows, self.bounce);
+            let n = pack_be(self.fb, (WIDTH, HEIGHT), r.x0..r.x1, rows, (0, 0), self.bounce);
             let addr = if i == 0 { RAMWR } else { RAMWRC };
             self.spi
                 .half_duplex_write_async(

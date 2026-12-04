@@ -35,17 +35,44 @@ pub fn chunks(rows: Range<i32>, row_bytes: usize, max_bytes: usize) -> impl Iter
     (rows.start..end).step_by(per_chunk as usize).map(move |y| y..(y + per_chunk).min(end))
 }
 
-/// Writes the pixels in columns `xs` of `rows` of `fb` (a frame `fb_width`
-/// pixels wide) into `out`, row after row, each RGB565 value high byte first.
-/// Returns the number of bytes written.
-pub fn pack_be(fb: &[u16], fb_width: usize, xs: Range<i32>, rows: Range<i32>, out: &mut [u8]) -> usize {
+/// Writes panel pixels `xs × rows` (panel coordinates) into `out`, row after
+/// row, each RGB565 value high byte first. Panel pixel (x, y) shows frame pixel
+/// (x − shift.0, y − shift.1) of `fb`, a `fb_size.0 × fb_size.1` frame; pixels
+/// whose source is outside the frame are black. Returns the bytes written.
+pub fn pack_be(
+    fb: &[u16],
+    fb_size: (usize, usize),
+    xs: Range<i32>,
+    rows: Range<i32>,
+    shift: (i32, i32),
+    out: &mut [u8],
+) -> usize {
+    let (fb_w, fb_h) = (fb_size.0 as i32, fb_size.1 as i32);
+    let (dx, dy) = shift;
+    let row_bytes = (xs.end - xs.start).max(0) as usize * 2;
+    // The panel columns whose source is inside the frame: the same for every row.
+    let in_x0 = xs.start.max(dx).min(xs.end);
+    let in_x1 = xs.end.min(fb_w + dx).max(in_x0);
+    let lead = (in_x0 - xs.start) as usize * 2;
+    let mid = (in_x1 - in_x0) as usize * 2;
+
     let mut n = 0;
     for y in rows {
-        let row = y as usize * fb_width;
-        for &px in &fb[row + xs.start as usize..row + xs.end as usize] {
-            out[n..n + 2].copy_from_slice(&px.to_be_bytes());
-            n += 2;
+        let row_out = &mut out[n..n + row_bytes];
+        let sy = y - dy;
+        if (0..fb_h).contains(&sy) && mid > 0 {
+            row_out[..lead].fill(0);
+            let src_start = sy as usize * fb_size.0 + (in_x0 - dx) as usize;
+            let src = &fb[src_start..src_start + mid / 2];
+            let (pairs, _) = row_out[lead..lead + mid].as_chunks_mut::<2>();
+            for (o, &px) in pairs.iter_mut().zip(src) {
+                *o = px.to_be_bytes();
+            }
+            row_out[lead + mid..].fill(0);
+        } else {
+            row_out.fill(0);
         }
+        n += row_bytes;
     }
     n
 }
@@ -85,7 +112,38 @@ mod tests {
         // 4×3 frame, pixel value = 0x1000 * y + x
         let fb: Vec<u16> = (0..3).flat_map(|y| (0..4).map(move |x| 0x1000 * y + x)).collect();
         let mut out = [0u8; 8];
-        assert_eq!(pack_be(&fb, 4, 1..3, 1..3, &mut out), 8);
+        assert_eq!(pack_be(&fb, (4, 3), 1..3, 1..3, (0, 0), &mut out), 8);
         assert_eq!(out, [0x10, 0x01, 0x10, 0x02, 0x20, 0x01, 0x20, 0x02]);
+    }
+
+    #[test]
+    fn pack_be_shifts_and_blackens_edges() {
+        // 4×3 frame, pixel value = 0x1000 * y + x; picture moved right 1, up 1.
+        let fb: Vec<u16> = (0..3).flat_map(|y| (0..4).map(move |x| 0x1000 * y + x)).collect();
+        let mut out = [0xEEu8; 24];
+        assert_eq!(pack_be(&fb, (4, 3), 0..4, 0..3, (1, -1), &mut out), 24);
+        assert_eq!(
+            out,
+            [
+                0, 0, 0x10, 0x00, 0x10, 0x01, 0x10, 0x02, // panel row 0 = frame row 1, left edge black
+                0, 0, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, // panel row 1 = frame row 2
+                0, 0, 0, 0, 0, 0, 0, 0, // panel row 2 = frame row 3: outside, black
+            ]
+        );
+        let mut out = [0xEEu8; 4];
+        assert_eq!(pack_be(&fb, (4, 3), 2..4, 0..1, (-2, 0), &mut out), 4);
+        assert_eq!(out, [0, 0, 0, 0]); // sources x = 4, 5: past the right edge
+    }
+
+    #[test]
+    fn even_aligned_handles_negative_coordinates() {
+        assert_eq!(even_aligned(Rect::new(-3, -1, 5, 5), PANEL), Rect::new(0, 0, 6, 6));
+        assert!(even_aligned(Rect::new(-4, -4, -2, -2), PANEL).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "doesn't fit")]
+    fn chunks_rejects_a_row_too_big_for_the_buffer() {
+        let _ = chunks(0..1, 100, 50).count();
     }
 }

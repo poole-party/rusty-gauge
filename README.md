@@ -170,6 +170,39 @@ Both conversions take volts at the ADC input, so any ADC can feed them:
 Sensors sit behind the `SensorSource` trait in `firmware/common/src/sensors.rs`, with two
 backends: the ADS1115 and the ESP32's own ADC2 (`firmware/common/src/esp_adc.rs`).
 
+### Wiring the oil temperature probe
+
+The probe is a two-wire oil temperature sender with a **50 kΩ NTC thermistor** inside
+([the one used here](https://www.amazon.com/dp/B0D5GSK919)). The calibration curve agrees: it
+gives about 52 kΩ at 25 °C (B25/85 ≈ 3990 K), falling to about 1.2 kΩ at 285 °F. It sits on
+the high side of a divider, with the 4.7 kΩ fixed resistor at the board end:
+
+```
+3V3 ──── probe ────┬──── ADC input
+                   │
+                 4.7 kΩ
+                   │
+GND ───────────────┘
+```
+
+| | 2.1" | 1.75" |
+|---|---|---|
+| ADC input | ADS1115 **A0** | **GPIO16** on the 8-pin header |
+| Probe's 3V3 | the I2C connector's 3V3 (the same 3V3 as the ADS1115's VDD) | **3V3** on the 8-pin header |
+| 4.7 kΩ from the input to | GND | **GND** on the 8-pin header |
+| 3V3 rail measured | optional: ADS1115 **A3** to 3V3 | no; 3.30 V is assumed |
+
+- **Orientation:** the probe is a thermistor, so either of its wires can go to 3V3.
+- **Isolation:** neither wire may touch ground or the engine block, because one of them
+  carries 3V3. This only works with a two-wire probe whose wires are isolated from its
+  housing; a one-wire sender grounded through its threads doesn't fit this circuit.
+- **Fixed resistor:** use 4.7 kΩ, not the old gauge's 10 kΩ. The firmware assumes it
+  (`R_FIXED` in `gauge-core/src/sensor.rs`).
+- **Expected voltages** at the input: about 0.66 V at 120 °F, 2.65 V at 285 °F and 2.88 V at
+  320 °F, the top of the gauge.
+- **Bench test:** put a second 4.7 kΩ resistor where the probe goes. The oil gauge should read
+  about 194 °F (185–205 °F is fine). With the input left open it shows `- -`.
+
 ### Tachometer and coolant temperature (CAN bus)
 
 The tach and coolant gauges read the MX-5 ND's high-speed CAN bus (500 kbit/s), using the

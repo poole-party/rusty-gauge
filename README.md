@@ -55,12 +55,16 @@ Both conversions take volts at the ADC input, so any ADC can feed them:
   Below 0.02 V at AIN1 (about −13.5 psi, more vacuum than an engine pulls) the sensor counts
   as disconnected.
 - **Oil temp**: a Steinhart–Hart curve. The thermistor sits on the high side of a divider
-  with a 10 kΩ fixed resistor, so with `x = V_out / V_3v3`, the thermistor's resistance in
-  units of 10 kΩ is `r = (1 − x)/x`, and `1/T = A + B·ln r + C·(ln r)³`, where
-  A = 2.945005e-3, B = 2.558579e-4 and C = −2.471206e-6. The curve only holds with a 10 kΩ
-  fixed resistor. It was fitted to an 83-point calibration table for the sensor and matches
-  every point to within 0.91 °C (`cargo test` checks this). A divider ratio below 0.005 or
-  above 0.99 means an open or shorted sensor.
+  with a **4.7 kΩ** fixed resistor to ground (`R_FIXED` in `gauge-core/src/sensor.rs`; set it
+  to the resistor you use). With `x = V_out / V_3v3`, the thermistor's resistance in units of
+  10 kΩ is `r = (R_FIXED / 10 kΩ) · (1 − x)/x`, and `1/T = A + B·ln r + C·(ln r)³`, where
+  A = 2.945005e-3, B = 2.558579e-4 and C = −2.471206e-6. The curve was fitted to an 83-point
+  calibration table for the sensor and matches every point to within 0.92 °C (`cargo test`
+  checks this). A divider ratio below 0.005 or above 0.99 means an open or shorted sensor:
+  with 4.7 kΩ, colder than about 5 °F or hotter than about 461 °F.
+  - 4.7 kΩ rather than the old gauge's 10 kΩ keeps hot oil well under the ESP32 ADC's
+    ~3.1 V ceiling: about 2.65 V at 285 °F (7.6 mV per °F there), 0.66 V at 120 °F and
+    0.07 V at 32 °F.
 
 ### Wiring (ADS1115)
 
@@ -74,7 +78,7 @@ the board's 4-pin I2C connector. Sensors sit behind the `SensorSource` trait in
 | GND | GND |
 | SDA / SCL | SDA (GPIO15) / SCL (GPIO7) on the I2C connector |
 | ADDR | GND (address 0x48) |
-| AIN0 | Oil temp thermistor divider output: thermistor from 3V3 to AIN0, 10 kΩ fixed resistor from AIN0 to GND |
+| AIN0 | Oil temp thermistor divider output: thermistor from 3V3 to AIN0, 4.7 kΩ fixed resistor from AIN0 to GND |
 | AIN1 | MAP sensor output through three 1 kΩ resistors in series to GND, tapped after the first: AIN1 sees 2/3 of the sensor's output (5 V becomes 3.33 V) |
 | AIN3 | 3V3, optional; makes the thermistor reading ratiometric. Without it, 3.30 V is assumed. |
 

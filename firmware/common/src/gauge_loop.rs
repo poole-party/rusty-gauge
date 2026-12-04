@@ -145,6 +145,9 @@ impl FrameStats {
         self.last_value = value;
 
         if now_ms.saturating_sub(self.last_log_ms) >= 10_000 {
+            // Taken outside `info!`, whose arguments aren't evaluated when the
+            // log level hides the line: the counters must still reset.
+            let panel_stats = panel.stats_since_last();
             info!(
                 "{:?}: value {:?} | oil {:?} °F, boost {:?} psi, {:?} rpm, coolant {:?} °F | render avg {} us, worst {} us | {} full redraws, slowest {} us | {}",
                 app.gauge(),
@@ -157,7 +160,7 @@ impl FrameStats {
                 self.worst_us,
                 self.full_redraws,
                 self.full_worst_us,
-                panel.stats_since_last(),
+                panel_stats,
             );
             if self.worst_us > 1_000_000 / FPS {
                 warn!("frames are taking longer than the {FPS} fps budget");

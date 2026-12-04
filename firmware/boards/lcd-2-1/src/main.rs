@@ -8,7 +8,9 @@
 //!
 //! Wiring:
 //! - Sensors: an ADS1115 on the 4-pin I2C connector (SDA GPIO15, SCL GPIO7),
-//!   because this board has no free analog pins.
+//!   because this board has no free analog pins. It answers at 0x48 (ADDR to
+//!   GND). The bus also carries the touch controller (0x15), the I/O expander
+//!   (0x20), the RTC (0x51) and the IMU (0x6B).
 //! - CAN: the transceiver's RXD to GPIO44 (marked RXD on the 12-pin header).
 //!   GPIO44 is the UART0 receive pin, an input at boot, so the boot ROM never
 //!   drives it.

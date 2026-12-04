@@ -28,7 +28,8 @@
 //! With the flash in DIO mode at 40 MHz (espflash's default) that is long
 //! enough to empty the LCD's FIFO, and about one frame in 15 came out shifted
 //! while the gauge was animating. Flashing with QIO at 80 MHz (see
-//! `.cargo/config.toml`) brought that to none in thousands of frames.
+//! `boards/lcd-2-1/.cargo/config.toml`) brought that to none in thousands of
+//! frames.
 //! Anything that keeps interrupts off for long (a flash write, a blocking log
 //! print) can delay [`vsync_handler`] into the visible part of a frame, which
 //! also spoils it. [`StreamStats`] counts late frames so all this can be

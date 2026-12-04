@@ -115,6 +115,14 @@ and 0x6B (IMU).
 The 3V3 rail isn't measured; 3.30 V is assumed. The board starts by itself when 5 V appears,
 with the AXP2101 power chip at its defaults.
 
+The oil temperature probe and the CAN transceiver share the header's 3V3 and GND (more in
+[Wiring the oil temperature probe](#wiring-the-oil-temperature-probe) and
+[Tachometer and coolant temperature](#tachometer-and-coolant-temperature-can-bus)):
+
+![Oil temperature probe and 4.7 kΩ divider wired to 3V3, GPIO16 and GND on the 1.75" board's 8-pin header](docs/amoled-1-75-oil-temp-wiring.svg)
+
+![SN65HVD230 CAN transceiver wired between the OBD-II port and the 1.75" board's 8-pin header](docs/amoled-1-75-can-wiring.svg)
+
 **ADC limits.** ADC2 can't be used while Wi-Fi runs, and this firmware has no Wi-Fi. Each
 reading averages 16 conversions with eFuse calibration. Oil temp uses 11 dB attenuation, good
 to about 3.1 V; boost uses 6 dB, good to about 1.75 V (about 21 psi). A shorted oil sensor
@@ -192,6 +200,9 @@ GND ───────────────┘
 | 4.7 kΩ from the input to | GND | **GND** on the 8-pin header |
 | 3V3 rail measured | optional: ADS1115 **A3** to 3V3 | no; 3.30 V is assumed |
 
+The 1.75" board's section has [a full diagram](#waveshare-esp32-s3-touch-amoled-175) of this
+wiring.
+
 - **Orientation:** the probe is a thermistor, so either of its wires can go to 3V3.
 - **Isolation:** neither wire may touch ground or the engine block, because one of them
   carries 3V3. This only works with a two-wire probe whose wires are isolated from its
@@ -227,7 +238,10 @@ which share the MX-5's electrical architecture). The ND DBC covers 2015–2023 c
 The controller runs **listen-only**: it never transmits or acknowledges, so it can't
 disturb the car's bus. That's why only the transceiver's receive line is connected.
 
-![SN65HVD230 wiring between the OBD-II port and the ESP32-S3 board](docs/can-wiring.svg)
+![SN65HVD230 wiring between the OBD-II port and the 2.1" board](docs/can-wiring.svg)
+
+The diagram shows the 2.1"; the 1.75" is wired the same way to its 8-pin header (see
+[its diagram](#waveshare-esp32-s3-touch-amoled-175)).
 
 | Transceiver | Connect to |
 |---|---|

@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 552" width="960" height="552" font-family="Helvetica, Arial, sans-serif">
+  <title>SN65HVD230 CAN transceiver wiring: OBD-II port to the ESP32-S3-Touch-AMOLED-1.75's 8-pin header</title>
+  <style>
+    .box { fill: #f8fafc; stroke: #1f2937; stroke-width: 2; }
+    .stub { stroke: #1f2937; stroke-width: 2; }
+    .wire { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
+    .can { stroke: #b45309; }
+    .rxd { stroke: #1d4ed8; }
+    .v33 { stroke: #b91c1c; }
+    .gnd { stroke: #374151; }
+    .title { font-size: 15px; font-weight: bold; fill: #111827; text-anchor: middle; }
+    .sub { font-size: 12px; fill: #4b5563; text-anchor: middle; }
+    .pin { font-size: 13px; fill: #111827; }
+    .num { font-size: 10px; fill: #6b7280; }
+    .label { font-size: 11px; fill: #4b5563; text-anchor: middle; }
+    .note { font-size: 12.5px; fill: #1f2937; }
+  </style>
+
+  <rect width="960" height="552" rx="8" fill="#ffffff"/>
+
+  <!-- OBD-II port -->
+  <text class="title" x="125" y="62">OBD-II port</text>
+  <text class="sub" x="125" y="80">car side</text>
+  <rect class="box" x="40" y="90" width="170" height="240" rx="4"/>
+  <g class="pin" text-anchor="end">
+    <text x="200" y="124">CAN-H</text>
+    <text x="200" y="164">CAN-L</text>
+    <text x="200" y="264">Chassis GND</text>
+    <text x="200" y="304">Signal GND</text>
+  </g>
+  <g class="stub">
+    <line x1="210" y1="120" x2="230" y2="120"/>
+    <line x1="210" y1="160" x2="230" y2="160"/>
+    <line x1="210" y1="260" x2="230" y2="260"/>
+    <line x1="210" y1="300" x2="230" y2="300"/>
+  </g>
+  <g class="num" text-anchor="middle">
+    <text x="220" y="114">6</text>
+    <text x="220" y="154">14</text>
+    <text x="220" y="254">4</text>
+    <text x="220" y="294">5</text>
+  </g>
+
+  <!-- SN65HVD230 -->
+  <text class="title" x="470" y="62">U1 SN65HVD230</text>
+  <text class="sub" x="470" y="80">3.3 V CAN transceiver</text>
+  <rect class="box" x="400" y="90" width="140" height="180" rx="4"/>
+  <g class="pin">
+    <text x="408" y="124">CANH</text>
+    <text x="408" y="164">CANL</text>
+    <text x="408" y="234">Vref</text>
+    <text x="470" y="262" text-anchor="middle">GND</text>
+  </g>
+  <g class="pin" text-anchor="end">
+    <text x="532" y="124">R</text>
+    <text x="532" y="164">D</text>
+    <text x="532" y="204">VCC</text>
+    <text x="532" y="244">Rs</text>
+  </g>
+  <g class="stub">
+    <line x1="380" y1="120" x2="400" y2="120"/>
+    <line x1="380" y1="160" x2="400" y2="160"/>
+    <line x1="380" y1="230" x2="400" y2="230"/>
+    <line x1="540" y1="120" x2="560" y2="120"/>
+    <line x1="540" y1="160" x2="560" y2="160"/>
+    <line x1="540" y1="200" x2="560" y2="200"/>
+    <line x1="540" y1="240" x2="560" y2="240"/>
+    <line x1="470" y1="270" x2="470" y2="290"/>
+    <!-- Vref: not connected -->
+    <line x1="375" y1="225" x2="385" y2="235"/>
+    <line x1="375" y1="235" x2="385" y2="225"/>
+  </g>
+  <text class="label" x="358" y="234">NC</text>
+  <g class="num" text-anchor="middle">
+    <text x="390" y="114">7</text>
+    <text x="390" y="154">6</text>
+    <text x="390" y="224">5</text>
+    <text x="550" y="114">4</text>
+    <text x="550" y="154">1</text>
+    <text x="550" y="194">3</text>
+    <text x="550" y="234">8</text>
+    <text x="478" y="285" text-anchor="start">2</text>
+  </g>
+
+  <!-- ESP32-S3-Touch-AMOLED-1.75 -->
+  <text class="title" x="820" y="62">ESP32-S3-Touch-AMOLED-1.75</text>
+  <text class="sub" x="820" y="80">8-pin header</text>
+  <rect class="box" x="740" y="90" width="160" height="250" rx="4"/>
+  <g class="pin">
+    <text x="748" y="124">GPIO44 (RXD)</text>
+    <text x="748" y="204">3V3</text>
+    <text x="748" y="324">GND</text>
+  </g>
+  <g class="stub">
+    <line x1="720" y1="120" x2="740" y2="120"/>
+    <line x1="720" y1="200" x2="740" y2="200"/>
+    <line x1="720" y1="320" x2="740" y2="320"/>
+  </g>
+
+  <!-- CAN bus -->
+  <path class="wire can" d="M230 120 H380"/>
+  <path class="wire can" d="M230 160 H380"/>
+  <text class="label" x="305" y="110">twisted pair</text>
+  <text class="label" x="305" y="180">no 120 Ω termination</text>
+
+  <!-- Receive line -->
+  <path class="wire rxd" d="M560 120 H720"/>
+  <text class="label" x="640" y="112">RXD</text>
+
+  <!-- 3V3: supply and D (TXD) held high -->
+  <path class="wire v33" d="M560 160 H620 V200"/>
+  <path class="wire v33" d="M560 200 H720"/>
+  <circle cx="620" cy="200" r="4" fill="#b91c1c"/>
+  <text class="label" x="680" y="192">3V3</text>
+
+  <!-- Ground -->
+  <path class="wire gnd" d="M230 260 H290 V380 H690 V320 H720"/>
+  <path class="wire gnd" d="M230 300 H290"/>
+  <path class="wire gnd" d="M470 290 V380"/>
+  <path class="wire gnd" d="M560 240 H660 V380"/>
+  <circle cx="290" cy="300" r="4" fill="#374151"/>
+  <circle cx="470" cy="380" r="4" fill="#374151"/>
+  <circle cx="660" cy="380" r="4" fill="#374151"/>
+  <circle cx="380" cy="380" r="4" fill="#374151"/>
+  <g class="wire gnd">
+    <path d="M380 380 V396"/>
+    <path d="M368 396 H392 M372 401 H388 M376 406 H384"/>
+  </g>
+  <text class="label" x="580" y="372">GND</text>
+
+  <!-- Notes -->
+  <g class="note">
+    <text x="40" y="444">• D (TXD) is tied to 3V3, which holds the transceiver recessive: it never drives the bus.</text>
+    <text x="40" y="466">• Rs to GND selects normal high-speed mode. Vref (pin 5) is not connected.</text>
+    <text x="40" y="488">• The car's bus is already terminated: remove the 120 Ω resistor if your module has one.</text>
+    <text x="40" y="510">• Modules often label R and D as CRX and CTX. With a bare chip, add 0.1 µF from VCC to GND.</text>
+    <text x="40" y="532">• Leave the header's GPIO43 (TXD) unconnected: the gauge only listens.</text>
+  </g>
+</svg>

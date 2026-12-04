@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 510" width="960" height="510" font-family="Helvetica, Arial, sans-serif">
+  <title>Oil temperature probe wiring: 50 kΩ NTC probe and 4.7 kΩ divider to the ESP32-S3-Touch-AMOLED-1.75's 8-pin header</title>
+  <style>
+    .box { fill: #f8fafc; stroke: #1f2937; stroke-width: 2; }
+    .stub { stroke: #1f2937; stroke-width: 2; }
+    .lead { fill: none; stroke: #1f2937; stroke-width: 2; }
+    .res { fill: #ffffff; stroke: #1f2937; stroke-width: 2; }
+    .wire { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
+    .sig { stroke: #047857; }
+    .v33 { stroke: #b91c1c; }
+    .gnd { stroke: #374151; }
+    .title { font-size: 15px; font-weight: bold; fill: #111827; text-anchor: middle; }
+    .sub { font-size: 12px; fill: #4b5563; text-anchor: middle; }
+    .pin { font-size: 13px; fill: #111827; }
+    .label { font-size: 11px; fill: #4b5563; text-anchor: middle; }
+    .note { font-size: 12.5px; fill: #1f2937; }
+  </style>
+
+  <rect width="960" height="510" rx="8" fill="#ffffff"/>
+
+  <!-- Probe: a two-wire NTC thermistor, either way round -->
+  <text class="title" x="125" y="62">Oil temp probe</text>
+  <text class="sub" x="125" y="80">two-wire, 50 kΩ NTC</text>
+  <rect class="box" x="40" y="90" width="170" height="140" rx="4"/>
+  <path class="lead" d="M210 120 H125 V137"/>
+  <path class="lead" d="M125 183 V200 H210"/>
+  <rect class="res" x="115" y="137" width="20" height="46"/>
+  <path class="lead" d="M91 196 H101 L149 124" stroke-width="1.5"/>
+  <text class="pin" x="153" y="174">−t°</text>
+  <g class="stub">
+    <line x1="210" y1="120" x2="230" y2="120"/>
+    <line x1="210" y1="200" x2="230" y2="200"/>
+  </g>
+
+  <!-- ESP32-S3-Touch-AMOLED-1.75 -->
+  <text class="title" x="820" y="62">ESP32-S3-Touch-AMOLED-1.75</text>
+  <text class="sub" x="820" y="80">8-pin header</text>
+  <rect class="box" x="740" y="90" width="160" height="250" rx="4"/>
+  <g class="pin">
+    <text x="748" y="124">3V3</text>
+    <text x="748" y="204">GPIO16</text>
+    <text x="748" y="324">GND</text>
+  </g>
+  <g class="stub">
+    <line x1="720" y1="120" x2="740" y2="120"/>
+    <line x1="720" y1="200" x2="740" y2="200"/>
+    <line x1="720" y1="320" x2="740" y2="320"/>
+  </g>
+
+  <!-- Probe harness -->
+  <text class="label" x="320" y="156">probe harness: neither wire</text>
+  <text class="label" x="320" y="170">may touch ground or the block</text>
+
+  <!-- 3V3 to the probe -->
+  <path class="wire v33" d="M230 120 H720"/>
+  <text class="label" x="640" y="112">3V3</text>
+
+  <!-- Divider output to the ADC -->
+  <path class="wire sig" d="M230 200 H720"/>
+  <path class="wire sig" d="M470 200 V240"/>
+  <circle cx="470" cy="200" r="4" fill="#047857"/>
+  <text class="label" x="640" y="192">GPIO16 (ADC2)</text>
+
+  <!-- R1: the divider's fixed resistor, at the board end -->
+  <rect class="res" x="460" y="240" width="20" height="50"/>
+  <text class="pin" x="492" y="262">R1 4.7 kΩ</text>
+  <text class="label" x="492" y="278" style="text-anchor: start">at the board end</text>
+
+  <!-- Ground -->
+  <path class="wire gnd" d="M470 290 V320 H720"/>
+  <text class="label" x="640" y="312">GND</text>
+
+  <!-- Notes -->
+  <g class="note">
+    <text x="40" y="400">• The probe is a thermistor, so either of its wires can go to 3V3.</text>
+    <text x="40" y="422">• It must be a two-wire probe isolated from its housing: a one-wire sender grounded through its threads won't work.</text>
+    <text x="40" y="444">• R1 must be 4.7 kΩ: the firmware assumes it (R_FIXED in gauge-core/src/sensor.rs).</text>
+    <text x="40" y="466">• GPIO16 sees about 0.66 V at 120 °F, 2.65 V at 285 °F and 2.88 V at 320 °F, under ADC2's ~3.1 V ceiling.</text>
+    <text x="40" y="488">• Bench test: a second 4.7 kΩ resistor in place of the probe reads about 194 °F. An open input shows - -.</text>
+  </g>
+</svg>

@@ -155,7 +155,7 @@ impl Panel for Lcd21Panel<'_> {
     }
 
     async fn set_brightness(&mut self, pct: u8) {
-        self.backlight.set_duty(pct).expect("backlight");
+        self.backlight.set_duty(pct.min(100)).expect("backlight");
     }
 
     fn stats_since_last(&mut self) -> StreamStats {

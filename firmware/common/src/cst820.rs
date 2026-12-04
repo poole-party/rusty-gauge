@@ -4,7 +4,10 @@
 
 use embedded_hal_async::i2c::I2c as _;
 
-use crate::i2c::{I2cError, SharedI2c};
+use crate::{
+    i2c::{I2cError, SharedI2c},
+    touch::TouchController,
+};
 
 pub struct Cst820 {
     i2c: SharedI2c,
@@ -29,5 +32,13 @@ impl Cst820 {
         let x = (((b[1] & 0x0F) as i32) << 8) | b[2] as i32;
         let y = (((b[3] & 0x0F) as i32) << 8) | b[4] as i32;
         Ok(Some((x, y)))
+    }
+}
+
+impl TouchController for Cst820 {
+    type Error = I2cError;
+
+    async fn read(&mut self) -> Result<Option<(i32, i32)>, I2cError> {
+        Cst820::read(self).await
     }
 }

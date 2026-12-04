@@ -6,16 +6,25 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::gpio::Input;
 use gauge_core::touch::{Gesture, GestureDetector};
 
-use crate::cst820::Cst820;
-
 /// Touch gestures, in panel coordinates, for the UI loop. A drag reports a
 /// move every sample (about 66 a second) and the UI loop drains this at its
 /// frame rate, so it holds several frames' worth. When a slow frame lets it
-/// fill up anyway, [`touch_task`] folds moves together until there is room.
+/// fill up anyway, [`run`] folds moves together until there is room.
 pub static GESTURES: Channel<CriticalSectionRawMutex, Gesture, 16> = Channel::new();
 
-#[embassy_executor::task]
-pub async fn touch_task(mut touch: Cst820, mut int: Input<'static>) {
+/// A touch controller the shared loop can follow.
+#[allow(async_fn_in_trait, reason = "one cooperative executor; no Send futures needed")]
+pub trait TouchController {
+    type Error;
+    /// The first touch point in panel coordinates, or `None` when nothing is
+    /// touching. An error is a failed read: it says nothing about the finger.
+    async fn read(&mut self) -> Result<Option<(i32, i32)>, Self::Error>;
+}
+
+/// Follows the controller from its interrupt line and sends gestures to
+/// [`GESTURES`]. Each board runs it from its own task, since embassy tasks
+/// can't be generic.
+pub async fn run(mut touch: impl TouchController, mut int: Input<'static>) -> ! {
     let mut gestures = GestureDetector::new();
     // Drag distance not yet sent because the queue was full.
     let mut unsent_dy = 0;

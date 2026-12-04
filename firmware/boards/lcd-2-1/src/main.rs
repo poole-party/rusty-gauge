@@ -173,7 +173,7 @@ async fn main(spawner: Spawner) -> ! {
     // Touch controller.
     expander.pulse_low(exio::TP_RST, 10, 50).await.expect("touch reset");
     let touch_int = Input::new(peripherals.GPIO16, InputConfig::default().with_pull(Pull::Up));
-    spawner.spawn(touch::touch_task(Cst820::new(I2cDevice::new(bus)), touch_int).expect("spawn touch task"));
+    spawner.spawn(touch_task(Cst820::new(I2cDevice::new(bus)), touch_int).expect("spawn touch task"));
 
     // Sensors.
     spawner.spawn(
@@ -189,4 +189,11 @@ async fn main(spawner: Spawner) -> ! {
         scroll_bench: cfg!(feature = "scroll-bench"),
     };
     gauge_firmware::gauge_loop::run(&mut panel, settings, start_gauge, opts).await
+}
+
+/// Follows the touch controller. Embassy tasks can't be generic, so each
+/// board wraps the shared loop for its own controller.
+#[embassy_executor::task]
+async fn touch_task(touch: Cst820, int: Input<'static>) {
+    touch::run(touch, int).await
 }

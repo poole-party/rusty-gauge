@@ -36,3 +36,6 @@ esp-storage = { workspace = true, features = ["esp32s3"] }
 log = { workspace = true }
 
 embassy-executor = { workspace = true }
+embassy-sync = { workspace = true }
+embassy-embedded-hal = { workspace = true }
+static_cell = { workspace = true }

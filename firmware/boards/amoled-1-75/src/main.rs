@@ -2,12 +2,16 @@
 //! gauges for the Waveshare ESP32-S3-Touch-AMOLED-1.75 (466×466 round AMOLED,
 //! CO5300 over QSPI).
 //!
-//! Bring-up: PSRAM, the saved gauge, then the panel (reset, init with
-//! brightness at zero), the first frame, and only then brightness.
+//! Bring-up: PSRAM, the saved gauge, the I2C bus, then the panel (reset, init
+//! with brightness at zero), the first frame, and only then brightness. The
+//! touch controller (CST9217 at 0x5A: reset GPIO40, interrupt GPIO11) is reset
+//! in its own task, alongside the first frame.
 //!
-//! Not yet wired up on this board: touch (CST9217) comes next, then the
-//! sensors (the ESP32's own ADC on GPIO16/17) and CAN (GPIO44). Until then the
-//! gauge shows `- -`.
+//! The I2C bus (SDA GPIO15, SCL GPIO14) also carries the TCA9554 (0x20) and
+//! the AXP2101 (0x34), both left at their power-on defaults.
+//!
+//! Not yet wired up on this board: the sensors (the ESP32's own ADC on
+//! GPIO16/17) and CAN (GPIO44). Until then the gauge shows `- -`.
 //!
 //! Features:
 //! - `test-pattern`: show color bars and alignment marks instead of the gauge
@@ -25,12 +29,16 @@
 )]
 
 mod panel;
+mod touch;
 
+use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
 use embassy_executor::Spawner;
+use embassy_sync::mutex::Mutex;
 use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock,
-    gpio::{Level, Output, OutputConfig},
+    gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull},
+    i2c::master::{self as i2c, I2c},
     psram::{Psram, PsramConfig, PsramMode, SpiRamFreq},
     spi::{
         Mode,
@@ -41,8 +49,9 @@ use esp_hal::{
 };
 use esp_storage::FlashStorage;
 use gauge_core::gauges::GaugeKind;
-use gauge_firmware::{co5300::Co5300Panel, gauge_loop::Options, settings::Settings};
+use gauge_firmware::{co5300::Co5300Panel, gauge_loop::Options, i2c::I2cBus, settings::Settings};
 use log::info;
+use static_cell::StaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -50,6 +59,8 @@ esp_bootloader_esp_idf::esp_app_desc!();
 const BRIGHTNESS_PCT: u8 = 60;
 /// QSPI clock for the panel.
 const QSPI_MHZ: u32 = 80;
+
+static I2C_BUS: StaticCell<I2cBus> = StaticCell::new();
 
 // The panel size comes from this folder's `.cargo/config.toml`; building from
 // anywhere else could build for another panel.
@@ -59,7 +70,7 @@ const _: () = assert!(
 );
 
 #[esp_rtos::main]
-async fn main(_spawner: Spawner) -> ! {
+async fn main(spawner: Spawner) -> ! {
     esp_println::logger::init_logger_from_env();
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
 
@@ -83,6 +94,14 @@ async fn main(_spawner: Spawner) -> ! {
     let start_gauge = settings.load().unwrap_or(GaugeKind::OilTemp);
     info!("starting on {start_gauge:?}");
 
+    // The shared I2C bus, for touch. The expander and PMIC on it are left alone.
+    let i2c = I2c::new(peripherals.I2C0, i2c::Config::default().with_frequency(Rate::from_khz(400)))
+        .expect("I2C config")
+        .with_sda(peripherals.GPIO15)
+        .with_scl(peripherals.GPIO14)
+        .into_async();
+    let bus: &'static I2cBus = I2C_BUS.init(Mutex::new(i2c));
+
     // The panel on QSPI.
     let spi = Spi::new(peripherals.SPI2, Config::default().with_frequency(Rate::from_mhz(QSPI_MHZ)).with_mode(Mode::_0))
         .expect("SPI config")
@@ -101,6 +120,11 @@ async fn main(_spawner: Spawner) -> ! {
     if cfg!(feature = "test-pattern") {
         gauge_firmware::test_pattern::show(&mut panel, BRIGHTNESS_PCT).await;
     }
+
+    // Touch: the task resets the controller while the first frame is drawn.
+    let touch_reset = Output::new(peripherals.GPIO40, Level::High, OutputConfig::default());
+    let touch_int = Input::new(peripherals.GPIO11, InputConfig::default().with_pull(Pull::Up));
+    spawner.spawn(touch::touch_task(I2cDevice::new(bus), touch_reset, touch_int).expect("spawn touch task"));
 
     let opts = Options {
         brightness_pct: BRIGHTNESS_PCT,

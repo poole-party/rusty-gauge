@@ -1509,7 +1509,9 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 name = "rusty-gauge-amoled-1-75"
 version = "0.1.0"
 dependencies = [
+ "embassy-embedded-hal",
  "embassy-executor",
+ "embassy-sync 0.8.0",
  "esp-alloc",
  "esp-backtrace",
  "esp-bootloader-esp-idf",
@@ -1520,6 +1522,7 @@ dependencies = [
  "gauge-core",
  "gauge-firmware",
  "log",
+ "static_cell",
 ]
 
 [[package]]

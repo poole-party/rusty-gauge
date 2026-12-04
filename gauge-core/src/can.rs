@@ -90,8 +90,10 @@ pub fn decode_coolant_f(id: u16, data: &[u8]) -> Option<f32> {
 // offset (checked against OBD PID 0x0B); opendbc has the same byte of 0x0FD,
 // unscaled, as `GAS_CMD`. The DBC's 10–115 kPa range is the stock sensor's; a
 // 3-bar sensor with a matching tune reads past it, and the byte carries up to
-// 256 kPa (about +22 psi at sea level). If boost reads about −0.3 psi with the
-// key on and the engine off, `MAP_OFFSET_KPA` is the number to check.
+// 256 kPa (about +22 psi at sea level). With the key on and the engine off the
+// manifold is at atmosphere, so MAP should match barometric pressure. If MAP
+// reads about 2 kPa above it (boost about +0.3 psi), the offset is really 0:
+// `MAP_OFFSET_KPA` is the number to check.
 
 /// The frame carrying manifold absolute pressure (it also carries the manual
 /// gearbox's gear).
@@ -127,9 +129,9 @@ pub fn decode_map_kpa(id: u16, data: &[u8]) -> Option<f32> {
 /// vacuum).
 pub const BARO_ID: u16 = 0x166;
 /// Barometric pressure outside this range (kPa) isn't a real reading: from
-/// about 4 km of altitude to past the highest sea-level pressure recorded
-/// (about 108.5 kPa).
-pub const BARO_VALID_KPA: core::ops::RangeInclusive<f32> = 60.0..=110.0;
+/// about 5.5 km of altitude (Pikes Peak's summit, at 4.3 km, is about 59.5 kPa)
+/// to past the highest sea-level pressure recorded (about 108.5 kPa).
+pub const BARO_VALID_KPA: core::ops::RangeInclusive<f32> = 50.0..=110.0;
 
 /// With no barometric frame for this long, the reading is treated as lost. The
 /// ECU sends 0x166 about every 50 ms; the pressure changes slowly.
@@ -244,14 +246,16 @@ mod tests {
         assert_eq!(decode_baro_kpa(0x166, &[0x00, 0x34, 0xD2, 0x00, 0x0E, 0x65, 0x00, 0x00]), Some(101.5));
         // Byte 4's high nibble isn't part of the value.
         assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0xFE, 0x65, 0, 0]), Some(101.5));
-        // The valid range's ends are exact: 0xCC6 = 3270 → 60.0, 0xEBA = 3770 → 110.0.
-        assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0C, 0xC6, 0, 0]), Some(60.0));
+        // The summit of Pikes Peak (about 4.3 km): 0xCC1 = 3265 → 59.5 kPa.
+        assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0C, 0xC1, 0, 0]), Some(59.5));
+        // The valid range's ends are exact: 0xC62 = 3170 → 50.0, 0xEBA = 3770 → 110.0.
+        assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0C, 0x62, 0, 0]), Some(50.0));
         assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0E, 0xBA, 0, 0]), Some(110.0));
     }
 
     #[test]
     fn rejects_other_frames_and_implausible_baro() {
-        assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0C, 0xC5, 0, 0]), None); // 59.9
+        assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0C, 0x61, 0, 0]), None); // 49.9
         assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0E, 0xBB, 0, 0]), None); // 110.1
         assert_eq!(decode_baro_kpa(0x166, &[0; 8]), None); // −267 kPa
         assert_eq!(decode_baro_kpa(0x166, &[0, 0, 0, 0, 0x0F, 0xFF, 0, 0]), None); // 142.5 kPa
@@ -264,6 +268,14 @@ mod tests {
         assert_eq!(boost_psi(101.5, 101.5), 0.0);
         assert!((boost_psi(170.45, 101.5) - 10.0).abs() < 0.01); // 68.95 kPa = 10 psi
         assert!((boost_psi(30.0, 90.0) + 8.702).abs() < 0.01); // idle vacuum at altitude
+    }
+
+    #[test]
+    fn a_zero_map_offset_would_read_high_at_key_on() {
+        // Key on, engine off, at 100.0 kPa. If the ECU really sent MAP with no
+        // offset (raw 100), adding 2 would put it 2 kPa high: about +0.3 psi.
+        let map = decode_map_kpa(MAP_ID, &[0, 0, 0, 0, 0, 0, 100]).unwrap();
+        assert!((boost_psi(map, 100.0) - 0.29).abs() < 0.01);
     }
 
     #[test]

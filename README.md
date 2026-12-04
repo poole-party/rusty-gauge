@@ -209,7 +209,7 @@ which are dropped:
 | Engine RPM | **0x202** | 0–1, big-endian | quarter-RPM units |
 | Coolant temperature | **0x420** | 0 | °C + 40, unsigned (the standard OBD-II encoding) |
 | Manifold absolute pressure | **0x0FD** | 6 | kPa − 2, unsigned; 0xFF is invalid |
-| Barometric pressure | **0x166** | low nibble of 4, then 5 (12 bits) | (kPa + 267) × 10, unsigned; outside 60–110 kPa counts as invalid |
+| Barometric pressure | **0x166** | low nibble of 4, then 5 (12 bits) | (kPa + 267) × 10, unsigned; outside 50–110 kPa counts as invalid |
 
 **Boost** is manifold pressure less barometric pressure: `psi = (MAP − baro) × 0.145038`.
 It needs both; with either missing, the gauge shows `- -` rather than assume an atmosphere.
@@ -235,11 +235,14 @@ byte on 2020–2021 ND2s; barometric pressure has no second source. The decoding
 **Checks on the car (boost):**
 
 1. **Key on, engine off.** The manifold is at outside pressure, so boost reads 0.0 psi
-   (±0.2). This checks the MAP offset and the barometric decoding together. If it reads about
-   −0.3 psi, the MAP offset is 0, not +2 (`MAP_OFFSET_KPA` in `gauge-core/src/can.rs`).
+   (±0.2), and in the serial log's 10 s line MAP and baro agree to within about 1 kPa. This
+   checks the MAP offset and the barometric decoding together. If MAP reads about 2 kPa
+   above baro (boost about +0.3 psi), the MAP offset is 0, not +2 (`MAP_OFFSET_KPA` in
+   `gauge-core/src/can.rs`).
 2. **The serial log at startup** shows `CAN: receiving MAP (0x0fd)` and `CAN: receiving
-   barometric pressure (0x166)`. If the second never appears, this engine computer doesn't
-   send 0x166, and the boost gauge shows `- -`.
+   barometric pressure (0x166)`. If the second never appears, this engine computer either
+   doesn't send 0x166 or sends values outside 50–110 kPa (a different scaling), and the boost
+   gauge shows `- -`.
 3. **A pull above about 2 psi.** Boost keeps climbing past +2 psi. If it stops there, the
    engine computer caps the broadcast at the stock sensor's 115 kPa.
 

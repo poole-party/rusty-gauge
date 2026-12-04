@@ -176,9 +176,7 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(touch_task(Cst820::new(I2cDevice::new(bus)), touch_int).expect("spawn touch task"));
 
     // Sensors.
-    spawner.spawn(
-        sensors::sensor_task(Ads1115::new(I2cDevice::new(bus), Ads1115::DEFAULT_ADDR)).expect("spawn sensor task"),
-    );
+    spawner.spawn(sensor_task(Ads1115::new(I2cDevice::new(bus), Ads1115::DEFAULT_ADDR)).expect("spawn sensor task"));
 
     // Engine RPM and coolant temperature from the CAN bus.
     spawner.spawn(can::can_task(can::start(peripherals.TWAI0, peripherals.GPIO44)).expect("spawn CAN task"));
@@ -196,4 +194,11 @@ async fn main(spawner: Spawner) -> ! {
 #[embassy_executor::task]
 async fn touch_task(touch: Cst820, int: Input<'static>) {
     touch::run(touch, int).await
+}
+
+/// Samples the sensors through the ADS1115 (the shared loop, wrapped for the
+/// same reason as `touch_task`).
+#[embassy_executor::task]
+async fn sensor_task(adc: Ads1115) {
+    sensors::run(adc).await
 }

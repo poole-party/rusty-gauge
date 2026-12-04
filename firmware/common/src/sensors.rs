@@ -134,8 +134,10 @@ impl Filtered {
     }
 }
 
-#[embassy_executor::task]
-pub async fn sensor_task(mut adc: Ads1115) {
+/// Samples the sensors forever, filtering each signal and publishing the
+/// readings. Each board runs it from its own task, since embassy tasks can't
+/// be generic.
+pub async fn run(mut adc: impl SensorSource) -> ! {
     // Boost needs to be quick; oil temp changes slowly.
     let mut boost = Filtered::new(80.0);
     let mut oil = Filtered::new(1000.0);
@@ -169,10 +171,10 @@ pub async fn sensor_task(mut adc: Ads1115) {
         });
 
         if failures >= ORDER.len() as u32 {
-            // No ADC on the bus. Back off rather than hammering the I2C bus
-            // the touch controller shares.
+            // The ADC isn't answering. Back off rather than hammering it (an
+            // I2C ADC shares its bus with the touch controller).
             if failures == ORDER.len() as u32 {
-                log::warn!("sensor ADC not responding at 0x{:02x}; gauges will show no reading", adc.addr);
+                log::warn!("sensor ADC not responding; gauges will show no reading");
             }
             Timer::after_millis(1000).await;
         }

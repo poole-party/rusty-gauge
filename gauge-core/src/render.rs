@@ -13,7 +13,7 @@ use crate::canvas::Canvas;
 use crate::color::{self, Color};
 use crate::dial::{self, CX, CY, rad};
 use crate::font::{self, Align, Font};
-use crate::gauges::{GaugeKind, GaugeSpec, Readout};
+use crate::gauges::{GaugeKind, GaugeSpec, Readout, ReadoutValue};
 use crate::geom::{Rect, SCREEN};
 use crate::raster::{self, Mask, coverage, polar};
 use crate::{HEIGHT, WIDTH, px, px_i};
@@ -54,8 +54,8 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(spec: &GaugeSpec, segment_value: Option<f32>, readout_value: Option<f32>, demo: bool) -> Self {
-        Self { lit: spec.lit(segment_value), readout: spec.format(readout_value), demo }
+    pub fn new(spec: &GaugeSpec, segment_value: Option<f32>, readout_value: Option<ReadoutValue>, demo: bool) -> Self {
+        Self { lit: spec.lit(segment_value), readout: spec.readout_text(readout_value), demo }
     }
 
     fn is_lit(&self, i: usize) -> bool {
@@ -349,9 +349,22 @@ pub fn draw_face(cv: &mut Canvas, spec: &GaugeSpec) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gauges::GaugeKind;
+    use crate::gauges::{GaugeKind, ReadoutStyle};
+    use crate::gear::Gear;
     use alloc::boxed::Box;
     use alloc::vec;
+
+    /// Every gear, in an order that changes the readout at each step.
+    const GEARS: [Gear; 8] = [
+        Gear::Neutral,
+        Gear::Reverse,
+        Gear::Forward(1),
+        Gear::Forward(2),
+        Gear::Forward(3),
+        Gear::Forward(4),
+        Gear::Forward(5),
+        Gear::Forward(6),
+    ];
 
     fn leak_buf() -> &'static mut [Color] {
         Box::leak(vec![0u16; WIDTH * HEIGHT].into_boxed_slice())
@@ -372,7 +385,12 @@ mod tests {
                 // Up and back down, plus a few dropouts and demo toggles.
                 let t = if k <= steps { k } else { 2 * steps - k } as f32 / steps as f32;
                 let v = (k % 17 != 5).then_some(lo + (hi - lo) * t);
-                let view = View::new(spec, v, v, k % 23 < 11);
+                // A gear readout steps through every gear as the sweep goes.
+                let readout = match spec.readout {
+                    ReadoutStyle::Gear => v.map(|_| ReadoutValue::Gear(GEARS[k % GEARS.len()])),
+                    _ => v.map(ReadoutValue::Number),
+                };
+                let view = View::new(spec, v, readout, k % 23 < 11);
                 inc.draw(&mut Canvas::new(&mut fb_inc, WIDTH, HEIGHT), spec, view.clone());
                 full.invalidate();
                 full.draw(&mut Canvas::new(&mut fb_full, WIDTH, HEIGHT), spec, view);
@@ -492,7 +510,7 @@ mod tests {
             if spec.lit(Some(full)) != (0, dial::SEGMENTS) {
                 continue;
             }
-            r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), spec, View::new(spec, Some(full), Some(full), false));
+            r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), spec, View::new(spec, Some(full), Some(ReadoutValue::Number(full)), false));
             let name: Vec<Rect> = font::GAUGE_NAME
                 .glyph_rects(spec.bottom_label, C_X, NAME_BASELINE, Align::Center)
                 .map(|g| g.expand(1))

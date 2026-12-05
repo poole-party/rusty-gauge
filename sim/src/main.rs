@@ -16,7 +16,8 @@ use gauge_core::{
     app::{App, Readings},
     canvas::Canvas,
     color,
-    gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, OIL_TEMP, TACH},
+    gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, OIL_TEMP, ReadoutValue, TACH},
+    gear::Gear,
     menu::MenuItem,
     render::{Renderer, View},
 };
@@ -58,14 +59,14 @@ fn main() {
     for (spec, name, value, demo) in gauge_shots {
         renderer.invalidate();
         let mut cv = Canvas::new(&mut fb, WIDTH, HEIGHT);
-        renderer.draw(&mut cv, spec, View::new(spec, value, value, demo));
+        renderer.draw(&mut cv, spec, View::new(spec, value, value.map(ReadoutValue::Number), demo));
         shots.push((name.to_string(), fb.clone()));
     }
 
     // The menu, drawn by the real app state machine. It opens with the active
     // gauge's option in view: on oil temp the list is at the top, and on
     // coolant it is scrolled to the middle, fading out at both limits.
-    let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0) };
+    let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), gear: Some(Gear::Forward(3)) };
     for (gauge, name) in [(GaugeKind::OilTemp, "menu"), (GaugeKind::Coolant, "menu_scrolled")] {
         let mut app = App::new(gauge, leak_pixels());
         renderer.invalidate();

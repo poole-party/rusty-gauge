@@ -9,7 +9,8 @@ use crate::can;
 use crate::canvas::Canvas;
 use crate::color::Color;
 use crate::demo;
-use crate::gauges::GaugeKind;
+use crate::gauges::{GaugeKind, ReadoutStyle, ReadoutValue};
+use crate::gear::{self, Gear};
 use crate::geom::{Rect, Rects, SCREEN};
 use crate::menu::{self, Menu, MenuItem};
 use crate::render::{Renderer, View};
@@ -29,6 +30,8 @@ pub struct Readings {
     pub baro_kpa: Option<f32>,
     pub rpm: Option<f32>,
     pub coolant_f: Option<f32>,
+    /// The manual gearbox's gear, for the center of the tach.
+    pub gear: Option<Gear>,
 }
 
 impl Readings {
@@ -77,7 +80,7 @@ pub struct App {
     menu_drawn: bool,
     /// A finger is on the screen. The menu doesn't time out meanwhile.
     pressed: bool,
-    readout_value: Option<f32>,
+    readout_value: Option<ReadoutValue>,
     readout_updated_ms: Option<u64>,
 }
 
@@ -202,6 +205,20 @@ impl App {
         }
     }
 
+    /// What the readout shows at `now_ms`: the gear on the tach (stepping
+    /// through the gears with the demo sweep), the gauge's value elsewhere.
+    pub fn readout(&self, now_ms: u64, readings: &Readings) -> Option<ReadoutValue> {
+        if self.gauge.spec().readout != ReadoutStyle::Gear {
+            return self.value(now_ms, readings).map(ReadoutValue::Number);
+        }
+        let gear = if self.demo {
+            Some(gear::demo_gear(demo::triangle(now_ms.saturating_sub(self.demo_start_ms))))
+        } else {
+            readings.gear
+        };
+        gear.map(ReadoutValue::Gear)
+    }
+
     /// Advances one frame and draws it. Returns the area of `cv` that changed.
     pub fn frame(&mut self, now_ms: u64, readings: &Readings, r: &mut Renderer, cv: &mut Canvas) -> Rects {
         if let Screen::Menu { touched_ms, .. } = self.screen
@@ -249,10 +266,11 @@ impl App {
     fn draw_gauge(&mut self, now_ms: u64, readings: &Readings, r: &mut Renderer, cv: &mut Canvas) -> Rect {
         let spec = self.gauge.spec();
         let value = self.value(now_ms, readings);
+        let readout = self.readout(now_ms, readings);
         let due = self.readout_updated_ms.is_none_or(|t| now_ms.saturating_sub(t) >= READOUT_INTERVAL_MS);
         // A fault shows immediately rather than waiting for the next readout tick.
-        if due || value.is_none() != self.readout_value.is_none() {
-            self.readout_value = value;
+        if due || readout.is_none() != self.readout_value.is_none() {
+            self.readout_value = readout;
             self.readout_updated_ms = Some(now_ms);
         }
         r.draw(cv, spec, View::new(spec, value, self.readout_value, self.demo))
@@ -268,15 +286,23 @@ mod tests {
     use alloc::vec;
 
     fn setup() -> (App, Renderer, alloc::vec::Vec<Color>) {
+        setup_on(GaugeKind::OilTemp)
+    }
+
+    fn tach_app() -> (App, Renderer, alloc::vec::Vec<Color>) {
+        setup_on(GaugeKind::Tach)
+    }
+
+    fn setup_on(kind: GaugeKind) -> (App, Renderer, alloc::vec::Vec<Color>) {
         let face = Box::leak(vec![0u16; WIDTH * HEIGHT].into_boxed_slice());
         let backdrop = Box::leak(vec![0u16; WIDTH * HEIGHT].into_boxed_slice());
-        (App::new(GaugeKind::OilTemp, backdrop), Renderer::new(face), vec![0u16; WIDTH * HEIGHT])
+        (App::new(kind, backdrop), Renderer::new(face), vec![0u16; WIDTH * HEIGHT])
     }
 
     #[test]
     fn tap_opens_menu_and_buttons_act() {
         let (mut app, mut r, mut fb) = setup();
-        let rd = Readings { oil_temp_f: Some(180.0), map_kpa: Some(122.0), baro_kpa: Some(101.3), rpm: Some(2500.0), coolant_f: Some(195.0) };
+        let rd = Readings { oil_temp_f: Some(180.0), map_kpa: Some(122.0), baro_kpa: Some(101.3), rpm: Some(2500.0), coolant_f: Some(195.0), gear: Some(Gear::Forward(3)) };
         let mut frame = |app: &mut App, t| app.frame(t, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT)).bounds();
 
         assert_eq!(frame(&mut app, 0), SCREEN);
@@ -410,7 +436,7 @@ mod tests {
             MenuItem::Gauge(GaugeKind::OilTemp),
             MenuItem::Gauge(GaugeKind::Tach),
         ];
-        let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(201.0) };
+        let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(201.0), gear: Some(Gear::Forward(3)) };
         let open = || {
             let (mut app, mut r, mut fb) = setup();
             app.menu_items = &LONG;
@@ -501,9 +527,64 @@ mod tests {
             app.frame(t, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
             app.readout_value
         };
-        assert_eq!(cv_frame(&mut app, 0, 150.0), Some(150.0));
-        assert_eq!(cv_frame(&mut app, 33, 151.0), Some(150.0));
-        assert_eq!(cv_frame(&mut app, 100, 152.0), Some(152.0));
+        let n = |v| Some(ReadoutValue::Number(v));
+        assert_eq!(cv_frame(&mut app, 0, 150.0), n(150.0));
+        assert_eq!(cv_frame(&mut app, 33, 151.0), n(150.0));
+        assert_eq!(cv_frame(&mut app, 100, 152.0), n(152.0));
+    }
+
+    #[test]
+    fn tach_readout_shows_the_gear() {
+        let (app, _, _) = tach_app();
+        let rd = Readings { rpm: Some(3000.0), gear: Some(Gear::Forward(3)), ..Default::default() };
+        assert_eq!(app.readout(0, &rd), Some(ReadoutValue::Gear(Gear::Forward(3))));
+        assert_eq!(app.value(0, &rd), Some(3000.0)); // the bar is still RPM
+        let rd = Readings { rpm: Some(3000.0), gear: None, ..Default::default() };
+        assert_eq!((app.readout(0, &rd), app.value(0, &rd)), (None, Some(3000.0)));
+        let rd = Readings { rpm: None, gear: Some(Gear::Neutral), ..Default::default() };
+        assert_eq!((app.readout(0, &rd), app.value(0, &rd)), (Some(ReadoutValue::Gear(Gear::Neutral)), None));
+    }
+
+    #[test]
+    fn losing_and_regaining_the_gear_shows_at_once() {
+        let (mut app, mut r, mut fb) = tach_app();
+        let mut shown = |app: &mut App, t, gear| {
+            let rd = Readings { rpm: Some(2000.0), gear, ..Default::default() };
+            app.frame(t, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
+            app.readout_value
+        };
+        let g = |n| Some(ReadoutValue::Gear(Gear::Forward(n)));
+        assert_eq!(shown(&mut app, 0, Some(Gear::Forward(3))), g(3));
+        assert_eq!(shown(&mut app, 33, None), None);
+        assert_eq!(shown(&mut app, 66, Some(Gear::Forward(4))), g(4));
+        assert_eq!(shown(&mut app, 80, Some(Gear::Forward(5))), g(4)); // throttled
+        assert_eq!(shown(&mut app, 166, Some(Gear::Forward(5))), g(5));
+    }
+
+    #[test]
+    fn switching_to_the_tach_shows_the_gear_at_once() {
+        let (mut app, mut r, mut fb) = setup(); // starts on oil temp
+        let rd = Readings { oil_temp_f: Some(200.0), rpm: Some(2500.0), gear: Some(Gear::Forward(2)), ..Default::default() };
+        app.frame(0, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
+        app.tap(1, 1, 10);
+        app.frame(20, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
+        let (x, y) = app.menu_button(MenuItem::Gauge(GaugeKind::Tach)).expect("TACH in view");
+        app.tap(x, y, 30);
+        app.frame(40, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
+        assert_eq!(app.readout_value, Some(ReadoutValue::Gear(Gear::Forward(2))));
+    }
+
+    #[test]
+    fn demo_steps_the_gear_with_the_sweep() {
+        let (mut app, _, _) = tach_app();
+        app.set_demo(true, 1_000);
+        let rd = Readings { gear: Some(Gear::Reverse), ..Default::default() }; // ignored in demo
+        let g = |n| Some(ReadoutValue::Gear(Gear::Forward(n)));
+        assert_eq!(app.readout(1_000, &rd), g(1));
+        assert_eq!(app.readout(8_500, &rd), g(4));
+        assert_eq!(app.readout(16_000, &rd), g(6));
+        assert_eq!(app.readout(23_500, &rd), g(4));
+        assert_eq!(app.value(16_000, &rd), Some(8000.0));
     }
 
     #[test]

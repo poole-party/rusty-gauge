@@ -7,6 +7,7 @@ use alloc::string::String;
 
 use crate::color::{self, Color};
 use crate::dial::{self, Scale};
+use crate::gear::Gear;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GaugeKind {
@@ -69,6 +70,16 @@ pub enum ReadoutStyle {
     Integer,
     /// One decimal, with the decimal part in a smaller font: `−12` `.4`.
     Decimal,
+    /// The current gear, one character: `1`–`6`, `N` or `R`.
+    Gear,
+}
+
+/// What a readout shows, before it is formatted: a number, or the gear for a
+/// [`ReadoutStyle::Gear`] gauge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ReadoutValue {
+    Number(f32),
+    Gear(Gear),
 }
 
 /// Readout text: the main part and, for [`ReadoutStyle::Decimal`], the
@@ -81,6 +92,8 @@ pub struct Readout {
 
 /// Shown when the sensor reading is missing or out of range.
 pub const NO_READING: &str = "- -";
+/// Shown on the tach when there's no gear reading.
+pub const NO_GEAR: &str = "\u{2212}";
 const MINUS: char = '\u{2212}';
 
 pub struct GaugeSpec {
@@ -135,7 +148,9 @@ impl GaugeSpec {
             return Readout { major: String::from(NO_READING), minor: None };
         };
         match self.readout {
-            ReadoutStyle::Integer => {
+            // A gear readout's number form, should anything format one, is
+            // its whole number.
+            ReadoutStyle::Integer | ReadoutStyle::Gear => {
                 let n = libm::roundf(v) as i32;
                 let major = if n < 0 { format!("{MINUS}{}", -n) } else { format!("{n}") };
                 Readout { major, minor: None }
@@ -146,6 +161,18 @@ impl GaugeSpec {
                 let sign = if neg { "\u{2212}" } else { "" };
                 Readout { major: format!("{sign}{}", abs / 10), minor: Some(format!(".{}", abs % 10)) }
             }
+        }
+    }
+
+    /// The readout text for `value`: the gear's character on a
+    /// [`ReadoutStyle::Gear`] gauge (anything else there shows [`NO_GEAR`]),
+    /// and the formatted number on the others.
+    pub fn readout_text(&self, value: Option<ReadoutValue>) -> Readout {
+        match (self.readout, value) {
+            (ReadoutStyle::Gear, Some(ReadoutValue::Gear(g))) => Readout { major: g.symbol().into(), minor: None },
+            (ReadoutStyle::Gear, _) => Readout { major: String::from(NO_GEAR), minor: None },
+            (_, Some(ReadoutValue::Number(v))) => self.format(Some(v)),
+            (_, _) => self.format(None),
         }
     }
 }
@@ -271,7 +298,8 @@ pub static BOOST: GaugeSpec = GaugeSpec {
 // ---------------------------------------------------------------------------
 // Tachometer: 0–8000 RPM from the CAN bus, numbered in thousands. The MX-5 ND
 // redline is 7500 RPM (6800 on the early 2.0 L), so the bar turns gold from
-// 6200 and red from 6800; adjust these for another engine.
+// 6200 and red from 6800; adjust these for another engine. The center shows
+// the current gear rather than the RPM (see `crate::gear`).
 
 pub const TACH_MAX_RPM: f32 = 8000.0;
 pub const TACH_SHIFT_RPM: f32 = 6200.0;
@@ -322,7 +350,7 @@ pub static TACH: GaugeSpec = GaugeSpec {
     ticks: &TACH_TICKS,
     bottom_label: "TACH",
     units: "RPM",
-    readout: ReadoutStyle::Integer,
+    readout: ReadoutStyle::Gear,
     zone_color: tach_zone,
 };
 
@@ -497,6 +525,18 @@ mod tests {
         assert_eq!((r.major.as_str(), r.minor.as_deref()), ("\u{2212}0", Some(".1")));
         let r = BOOST.format(Some(9.96));
         assert_eq!((r.major.as_str(), r.minor.as_deref()), ("10", Some(".0")));
+    }
+
+    #[test]
+    fn gear_readout_text() {
+        let text = |v| TACH.readout_text(v).major;
+        assert_eq!(text(Some(ReadoutValue::Gear(Gear::Forward(3)))), "3");
+        assert_eq!(text(Some(ReadoutValue::Gear(Gear::Neutral))), "N");
+        assert_eq!(text(Some(ReadoutValue::Gear(Gear::Reverse))), "R");
+        assert_eq!(text(None), NO_GEAR);
+        assert_eq!(TACH.readout_text(Some(ReadoutValue::Gear(Gear::Forward(6)))).minor, None);
+        assert_eq!(OIL_TEMP.readout_text(Some(ReadoutValue::Number(167.4))).major, "167");
+        assert_eq!(OIL_TEMP.readout_text(None).major, NO_READING);
     }
 
     #[test]

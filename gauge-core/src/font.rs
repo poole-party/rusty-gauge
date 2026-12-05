@@ -145,6 +145,9 @@ mod tests {
         for c in "OIL TEMP BOOST".chars() {
             assert!(GAUGE_NAME.glyph(c).is_some(), "GAUGE_NAME missing {c:?}");
         }
+        for c in "123456NR\u{2212}".chars() {
+            assert!(GEAR.glyph(c).is_some(), "GEAR missing {c:?}");
+        }
     }
 
     #[test]

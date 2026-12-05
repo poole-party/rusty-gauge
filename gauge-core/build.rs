@@ -64,6 +64,16 @@ const SPECS: &[FontSpec] = &[
         chars: "0123456789-\u{2212}. ",
         tabular_digits: true,
     },
+    // The tach's gear: one character, as large as the center has room for.
+    FontSpec {
+        name: "GEAR",
+        cap_px: 165.0,
+        cap_ref: '1',
+        wght: 700.0,
+        wdth: 76.0,
+        chars: "123456NR\u{2212}",
+        tabular_digits: false,
+    },
     FontSpec {
         name: "READOUT_SMALL",
         cap_px: 40.0,

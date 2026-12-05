@@ -18,7 +18,9 @@ pins, power-up order and panel size.
 
 - One gauge at a time, full screen: **oil temp** (120–320 °F), **boost** (−15 to +10 psi),
   **coolant** temperature (120–270 °F) or **tach** (0–8000 RPM). Oil temp comes from an analog
-  sensor through an ADC; boost, coolant and RPM are read from the car's CAN bus.
+  sensor through an ADC; boost, coolant, RPM and the gear are read from the car's CAN bus.
+- The center shows the reading as a number, except on the tach: there the arc carries the
+  RPM, and the center shows the current gear in large type: `1`–`6`, `N` or `R`.
 - A 270° arc of 30 segments lights up over a grey track:
   - **Oil temp**: azure below 160 °F, green from 160, gold from 260, red from 285.
   - **Boost** grows out from 0 psi in both directions: red for vacuum, azure for boost.
@@ -34,13 +36,15 @@ pins, power-up order and panel size.
   menu. Tapping anywhere else, or 8 s without touching it, just closes it. Four options fit
   at a time, so drag the list up or down to reach the rest. The menu opens with the active
   gauge in view, and options fade out at the top or bottom while more are hidden beyond.
-- **Demo mode** sweeps the active gauge from minimum to maximum and back every 30 s. A gold
-  `DEMO` badge shows while it is on. Demo always starts off at power-up.
+- **Demo mode** sweeps the active gauge from minimum to maximum and back every 30 s (on the
+  tach, the gear steps from 1 to 6 and back with it). A gold `DEMO` badge shows while it is on.
+  Demo always starts off at power-up.
 - The last selected gauge is remembered across power cycles.
 - With no reading (ADC missing, open or shorted sensor, or no valid frame on the CAN bus for
   500 ms for RPM or MAP, or 2 s for coolant or barometric pressure) the readout shows `- -` and
   the segments go dark. On the 1.75" a shorted oil sensor reads as very hot instead (see its
-  section).
+  section). The tach's gear has its own check: with no gear frame for 500 ms, or a gear the
+  car doesn't name, its center shows a single `−`, whether or not the RPM bar is lit.
 - On the AMOLED board the picture moves by up to 2 px every 90 s against burn-in.
 
 ## Repository layout

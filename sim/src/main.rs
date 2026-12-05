@@ -35,7 +35,7 @@ fn main() {
     let mut fb = vec![0u16; WIDTH * HEIGHT];
     let mut shots: Vec<(String, Vec<u16>)> = Vec::new();
 
-    let gauge_shots: [(&GaugeSpec, &str, Option<f32>, bool); 19] = [
+    let gauge_shots: [(&GaugeSpec, &str, Option<f32>, bool); 15] = [
         (&OIL_TEMP, "oil_120", Some(120.0), false),
         (&OIL_TEMP, "oil_167", Some(167.0), false),
         (&OIL_TEMP, "oil_265", Some(265.0), false),
@@ -47,10 +47,6 @@ fn main() {
         (&BOOST, "boost_4.5", Some(4.5), false),
         (&BOOST, "boost_10", Some(10.0), false),
         (&BOOST, "boost_demo", Some(-12.4), true),
-        (&TACH, "tach_850", Some(850.0), false),
-        (&TACH, "tach_4200", Some(4200.0), false),
-        (&TACH, "tach_7300", Some(7300.0), false),
-        (&TACH, "tach_fault", None, false),
         (&COOLANT, "coolant_95", Some(95.0), false),
         (&COOLANT, "coolant_197", Some(197.0), false),
         (&COOLANT, "coolant_228", Some(228.0), false),
@@ -60,6 +56,22 @@ fn main() {
         renderer.invalidate();
         let mut cv = Canvas::new(&mut fb, WIDTH, HEIGHT);
         renderer.draw(&mut cv, spec, View::new(spec, value, value.map(ReadoutValue::Number), demo));
+        shots.push((name.to_string(), fb.clone()));
+    }
+
+    // The tach: RPM on the bar, the gear in the center.
+    let tach_shots: [(&str, Option<f32>, Option<Gear>, bool); 6] = [
+        ("tach_850_n", Some(850.0), Some(Gear::Neutral), false),
+        ("tach_1500_r", Some(1500.0), Some(Gear::Reverse), false),
+        ("tach_4200_3", Some(4200.0), Some(Gear::Forward(3)), false),
+        ("tach_7300_6", Some(7300.0), Some(Gear::Forward(6)), false),
+        ("tach_demo", Some(4200.0), Some(Gear::Forward(4)), true),
+        ("tach_fault", None, None, false),
+    ];
+    for (name, rpm, gear, demo) in tach_shots {
+        renderer.invalidate();
+        let mut cv = Canvas::new(&mut fb, WIDTH, HEIGHT);
+        renderer.draw(&mut cv, &TACH, View::new(&TACH, rpm, gear.map(ReadoutValue::Gear), demo));
         shots.push((name.to_string(), fb.clone()));
     }
 
@@ -96,7 +108,7 @@ fn leak_pixels() -> &'static mut [u16] {
 
 /// Prints text widths that the layout constants in `render.rs` depend on.
 fn print_metrics() {
-    use gauge_core::font::{GAUGE_NAME, LABEL, READOUT, READOUT_SMALL};
+    use gauge_core::font::{GAUGE_NAME, GEAR, LABEL, READOUT, READOUT_SMALL};
     println!(
         "READOUT: cap {} | '0' adv {} | '\u{2212}' adv {} | \"167\" w {} | \"\u{2212}12\" w {}",
         READOUT.cap_height,
@@ -107,6 +119,7 @@ fn print_metrics() {
     );
     println!("READOUT_SMALL: cap {} | \".4\" w {}", READOUT_SMALL.cap_height, READOUT_SMALL.width(".4"));
     println!("LABEL: \"PSI\" w {} | GAUGE_NAME: \"OIL TEMP\" w {}", LABEL.width("PSI"), GAUGE_NAME.width("OIL TEMP"));
+    println!("GEAR: cap {} | 'N' adv {}", GEAR.cap_height, GEAR.width("N"));
 }
 
 /// Runs the app in demo mode for one 30 s period at 30 fps, writing frames.

@@ -13,13 +13,15 @@ use crate::canvas::Canvas;
 use crate::color::{self, Color};
 use crate::dial::{self, CX, CY, rad};
 use crate::font::{self, Align, Font};
-use crate::gauges::{GaugeKind, GaugeSpec, Readout, ReadoutValue};
+use crate::gauges::{GaugeKind, GaugeSpec, Readout, ReadoutStyle, ReadoutValue};
 use crate::geom::{Rect, SCREEN};
 use crate::raster::{self, Mask, coverage, polar};
 use crate::{HEIGHT, WIDTH, px, px_i};
 
 // Layout of the center area, relative to the dial center. From the top: the
 // readout, the DEMO badge (in demo mode), the units, then the gauge's name.
+// The tach's readout is its gear, a single character in a much larger font that
+// sits just above the badge and fills the space up to the tick numbers.
 // Lengths are given at the 480 px design size and scaled with `px`/`px_i`.
 // `cargo run -p sim` prints the text widths these depend on, and the tests
 // check that nothing collides with the tick numbers.
@@ -42,6 +44,10 @@ const BADGE_CY: f32 = (READOUT_BASELINE + UNITS_TOP) as f32 / 2.0;
 const BADGE_HALF_W: f32 = px(52.0);
 const BADGE_HALF_H: f32 = px(17.0);
 const BADGE_OUTLINE: f32 = px(2.0);
+/// The top of the DEMO badge's outline.
+const BADGE_TOP: i32 = (BADGE_CY - BADGE_HALF_H) as i32;
+/// The gear's baseline, far enough above the badge that the two never touch.
+const GEAR_BASELINE: i32 = BADGE_TOP - px_i(12.0);
 
 /// Everything dynamic on a gauge screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,7 +149,7 @@ impl Renderer {
                     }
                 }
                 if old.readout != view.readout {
-                    let r = readout_rect(&old.readout).union(&readout_rect(&view.readout));
+                    let r = readout_rect(spec, &old.readout).union(&readout_rect(spec, &view.readout));
                     self.compose(cv, spec, &view, r);
                     dirty = dirty.union(&r);
                 }
@@ -192,8 +198,8 @@ impl Renderer {
             }
         }
 
-        if readout_rect(&view.readout).intersects(&clip) {
-            draw_readout(cv, &view.readout, clip);
+        if readout_rect(spec, &view.readout).intersects(&clip) {
+            draw_readout(cv, spec, &view.readout, clip);
         }
         if view.demo && badge_rect().intersects(&clip) {
             draw_badge(cv, clip);
@@ -223,23 +229,26 @@ struct Piece {
     font: &'static Font,
     text_minor: bool,
     x: i32,
+    baseline: i32,
     align: Align,
 }
 
 /// The readout is centered as a whole: for "−12.4" the large "−12" and the
 /// small ".4" together. Centering uses advance widths rather than ink, so a
-/// number keeps its place while its digits change (digits are tabular).
-fn readout_pieces(r: &Readout) -> [Option<Piece>; 2] {
+/// number keeps its place while its digits change (digits are tabular). The
+/// tach's gear is a single character in its own font and place.
+fn readout_pieces(spec: &GaugeSpec, r: &Readout) -> [Option<Piece>; 2] {
+    let piece = |font, text_minor, x, align| Piece { font, text_minor, x, baseline: READOUT_BASELINE, align };
+    if spec.readout == ReadoutStyle::Gear {
+        return [Some(Piece { font: &font::GEAR, text_minor: false, x: C_X, baseline: GEAR_BASELINE, align: Align::Center }), None];
+    }
     match &r.minor {
-        None => [Some(Piece { font: &font::READOUT, text_minor: false, x: C_X, align: Align::Center }), None],
+        None => [Some(piece(&font::READOUT, false, C_X, Align::Center)), None],
         Some(minor) => {
             let major_w = font::READOUT.width(&r.major);
             let total = major_w + font::READOUT_SMALL.width(minor);
             let split = C_X - total / 2 + major_w;
-            [
-                Some(Piece { font: &font::READOUT, text_minor: false, x: split, align: Align::Right }),
-                Some(Piece { font: &font::READOUT_SMALL, text_minor: true, x: split, align: Align::Left }),
-            ]
+            [Some(piece(&font::READOUT, false, split, Align::Right)), Some(piece(&font::READOUT_SMALL, true, split, Align::Left))]
         }
     }
 }
@@ -248,17 +257,17 @@ fn piece_text<'a>(p: &Piece, r: &'a Readout) -> &'a str {
     if p.text_minor { r.minor.as_deref().unwrap_or("") } else { &r.major }
 }
 
-fn readout_rect(r: &Readout) -> Rect {
-    readout_pieces(r)
+fn readout_rect(spec: &GaugeSpec, r: &Readout) -> Rect {
+    readout_pieces(spec, r)
         .iter()
         .flatten()
-        .map(|p| p.font.ink_rect(piece_text(p, r), p.x, READOUT_BASELINE, p.align))
+        .map(|p| p.font.ink_rect(piece_text(p, r), p.x, p.baseline, p.align))
         .fold(Rect::EMPTY, |a, b| a.union(&b))
 }
 
-fn draw_readout(cv: &mut Canvas, r: &Readout, clip: Rect) {
-    for p in readout_pieces(r).iter().flatten() {
-        p.font.draw(cv, piece_text(p, r), p.x, READOUT_BASELINE, p.align, color::WHITE, clip);
+fn draw_readout(cv: &mut Canvas, spec: &GaugeSpec, r: &Readout, clip: Rect) {
+    for p in readout_pieces(spec, r).iter().flatten() {
+        p.font.draw(cv, piece_text(p, r), p.x, p.baseline, p.align, color::WHITE, clip);
     }
 }
 
@@ -349,7 +358,7 @@ pub fn draw_face(cv: &mut Canvas, spec: &GaugeSpec) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gauges::{GaugeKind, ReadoutStyle};
+    use crate::gauges::GaugeKind;
     use crate::gear::Gear;
     use alloc::boxed::Box;
     use alloc::vec;
@@ -406,7 +415,7 @@ mod tests {
     /// not touch: each tick number, the readout at `values`, the badge, the
     /// units and the name. Glyph by glyph, because a whole string's box is
     /// misleading: the minus sign of "−15.0" sits at mid-height.
-    fn center_items(spec: &GaugeSpec, values: impl Iterator<Item = Option<f32>>) -> Vec<(String, Vec<Rect>)> {
+    fn center_items(spec: &GaugeSpec, values: impl Iterator<Item = Option<ReadoutValue>>) -> Vec<(String, Vec<Rect>)> {
         let solid = |v: Vec<Rect>| v.into_iter().filter(|r| !r.is_empty()).collect::<Vec<_>>();
         let mut items = Vec::new();
         for t in spec.ticks {
@@ -422,15 +431,21 @@ mod tests {
         ));
         items.push(("badge".into(), vec![badge_rect()]));
         for v in values {
-            let r = spec.format(v);
-            let glyphs = readout_pieces(&r)
+            let r = spec.readout_text(v);
+            let glyphs = readout_pieces(spec, &r)
                 .iter()
                 .flatten()
-                .flat_map(|p| p.font.glyph_rects(piece_text(p, &r), p.x, READOUT_BASELINE, p.align).collect::<Vec<_>>())
+                .flat_map(|p| p.font.glyph_rects(piece_text(p, &r), p.x, p.baseline, p.align).collect::<Vec<_>>())
                 .collect();
             items.push((format!("readout {:?}{}", r.major, r.minor.as_deref().unwrap_or("")), solid(glyphs)));
         }
         items
+    }
+
+    #[test]
+    fn the_gear_is_much_larger_than_the_number_readouts() {
+        let g = font::GEAR.glyph('3').unwrap();
+        assert!(g.h as f32 >= 2.5 * font::READOUT.cap_height as f32, "gear {} px vs readout {} px", g.h, font::READOUT.cap_height);
     }
 
     /// Distance in pixels between two boxes (0 if they overlap).
@@ -470,12 +485,17 @@ mod tests {
     fn center_layout_clears_tick_numbers() {
         const MIN_GAP: f32 = px(8.0);
         for spec in GaugeKind::ALL.map(GaugeKind::spec) {
-            // Every 0.1 unit (every 10 for the tachometer), a little past both ends.
-            let step = if spec.max() - spec.min() > 1000.0 { 10.0 } else { 0.1 };
-            let steps = ((spec.max() - spec.min()) / step) as usize + 20;
-            let sweep = (0..=steps).map(|i| Some(spec.min() - 10.0 * step + i as f32 * step));
-            let values = sweep.chain(off_scale_readings(spec.kind)).chain([None]);
-            let items = center_items(spec, values);
+            let values: Vec<Option<ReadoutValue>> = if spec.readout == ReadoutStyle::Gear {
+                // Every gear, and no reading.
+                GEARS.iter().map(|&g| Some(ReadoutValue::Gear(g))).chain([None]).collect()
+            } else {
+                // Every 0.1 unit, a little past both ends.
+                let step = 0.1;
+                let steps = ((spec.max() - spec.min()) / step) as usize + 20;
+                let sweep = (0..=steps).map(|i| Some(spec.min() - 10.0 * step + i as f32 * step));
+                sweep.chain(off_scale_readings(spec.kind)).chain([None]).map(|v| v.map(ReadoutValue::Number)).collect()
+            };
+            let items = center_items(spec, values.into_iter());
             let mut closest = f32::MAX;
             for (i, (a, ga)) in items.iter().enumerate() {
                 for (b, gb) in &items[i + 1..] {

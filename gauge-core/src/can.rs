@@ -12,6 +12,10 @@
 //!   MX-5s (ND1 and ND2). Its author decoded the pressures on a bench ECU,
 //!   comparing each frame with the ECU's own reading in FORScan: MAP in issue
 //!   #8, barometric pressure in issue #22;
+//! - "the ND1 DBC": `MAZDA_MX-5_2015_1.5L_MT_JP.dbc` from
+//!   <https://github.com/takakka/CAN_DBC_MAZDA_MX-5_2015>, the ND DBC adapted
+//!   by comparing its signals with logs from a 2015 Japanese MX-5 (1.5 L, six-speed
+//!   manual);
 //! - "the ND2 repo": <https://github.com/gitgc/mx5-miata-nd2-obd-can>, logged
 //!   on 2020–2021 US ND2s (2.0 L) and checked against OBD-II PIDs;
 //! - "opendbc": comma.ai's `mazda_2017.dbc` (<https://github.com/commaai/opendbc>)
@@ -96,7 +100,7 @@ pub fn decode_coolant_f(id: u16, data: &[u8]) -> Option<f32> {
 // `MAP_OFFSET_KPA` is the number to check.
 
 /// The frame carrying manifold absolute pressure (it also carries the manual
-/// gearbox's gear).
+/// gearbox's gear: see [`decode_gear_number`]).
 pub const MAP_ID: u16 = 0x0FD;
 pub const MAP_OFFSET_KPA: f32 = 2.0;
 /// Mazda's fill for a field that isn't valid, as with the sensor unplugged.
@@ -114,6 +118,82 @@ pub fn decode_map_kpa(id: u16, data: &[u8]) -> Option<f32> {
     }
     let &[_, _, _, _, _, _, raw, ..] = data else { return None };
     (raw != MAP_INVALID).then(|| raw as f32 + MAP_OFFSET_KPA)
+}
+
+// ---------------------------------------------------------------------------
+// The manual gearbox's gear, from two frames.
+//
+// The gear itself: 0x0FD (the MAP frame), byte 2, bits 3–1, the engine
+// computer's own gear number, 1–6. The ND DBC's author saw it follow every
+// gear, 6th included, on a 2022 Japanese ND2 on the road (its issue #15), and
+// the ND1 DBC confirms it on a 2015 Japanese ND1: "Actual forward gear 1..6;
+// updates may lag a shift". Neither says what 0 and 7 mean, and one other
+// contributor saw no 6th in it on their car. The high nibble is a counter
+// (opendbc's `CTR`), and bit 0 is something else.
+//
+// Neutral and reverse: 0x165. Byte 4, bits 4–3, is 1 in gear and 2 in neutral
+// (the ND DBC's `MT_Gear_Select`, kept by the ND1 DBC; a contributor to the ND
+// DBC saw byte 4 = 0x10 in neutral, in its PR #32). Reverse is byte 3, bit 0,
+// per the ND1 DBC, where bit 1 matched it in every log. PR #32 instead saw byte
+// 4 = 0xC8 in reverse, which reads here as "in gear", so the gear number then
+// decides.
+//
+// Two more 0x165 fields are decoded only for the serial log, to check on the
+// car: byte 2, which the sheet gives as 22 in neutral, 25 with the clutch in
+// and 23 with it out; and bytes 6–7, a ratio of engine speed to road speed
+// that the ND2 repo buckets into gears (above 4000 → 1st or neutral, 2500 →
+// 2nd, 1800 → 3rd, 1400 → 4th, 1100 → 5th, 800 → 6th). The sheet's byte 6
+// alone reads 19, 11, 7, 6 and 5 for 1st to 5th. If 0x0FD's gear doesn't work
+// on this car, the ratio is the fallback.
+
+/// The frame carrying the neutral and reverse flags (and the gear ratio).
+pub const SHIFT_ID: u16 = 0x165;
+
+/// With no gear frame (0x0FD or 0x165) for this long, its part of the gear is
+/// treated as lost. The ECU sends 0x0FD every 20 ms and 0x165 every 10 ms.
+pub const GEAR_TIMEOUT_MS: u64 = 500;
+
+/// The raw gear number from 0x0FD, 0–7 (1–6 are gears; 0 and 7 are
+/// undocumented), if `id` is that frame and it is long enough.
+pub fn decode_gear_number(id: u16, data: &[u8]) -> Option<u8> {
+    if id != MAP_ID {
+        return None;
+    }
+    let &[_, _, b2, ..] = data else { return None };
+    Some((b2 >> 1) & 0x07)
+}
+
+/// The fields of 0x165 the gear readout uses or logs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShiftStatus {
+    /// Byte 2: neutral 22, clutch in 25, clutch out 23 (per the sheet).
+    pub clutch: u8,
+    /// Byte 3, bits 1–0: bit 0 is set in reverse.
+    pub reverse_bits: u8,
+    /// Byte 4, bits 4–3: 1 in gear, 2 in neutral.
+    pub select: u8,
+    /// Bytes 6–7: engine speed over road speed, higher in lower gears.
+    pub ratio: u16,
+}
+
+impl ShiftStatus {
+    pub fn neutral(&self) -> bool {
+        self.select == 2
+    }
+
+    pub fn reverse(&self) -> bool {
+        self.reverse_bits & 0x01 != 0
+    }
+}
+
+/// The neutral and reverse flags (and logged fields) from a frame, if `id` is
+/// 0x165 and the frame is complete.
+pub fn decode_shift_status(id: u16, data: &[u8]) -> Option<ShiftStatus> {
+    if id != SHIFT_ID {
+        return None;
+    }
+    let &[_, _, b2, b3, b4, _, b6, b7, ..] = data else { return None };
+    Some(ShiftStatus { clutch: b2, reverse_bits: b3 & 0x03, select: (b4 >> 3) & 0x03, ratio: u16::from_be_bytes([b6, b7]) })
 }
 
 // ---------------------------------------------------------------------------
@@ -279,8 +359,50 @@ mod tests {
     }
 
     #[test]
+    fn decodes_gear_number_from_byte_2_bits_3_to_1() {
+        let frame = |b2| [0x21, 0x05, b2, 0x00, 0x1E, 0x00, 0x61, 0x10];
+        assert_eq!(decode_gear_number(0x0FD, &frame(0x02)), Some(1));
+        assert_eq!(decode_gear_number(0x0FD, &frame(0x06)), Some(3));
+        assert_eq!(decode_gear_number(0x0FD, &frame(0x0C)), Some(6));
+        assert_eq!(decode_gear_number(0x0FD, &frame(0x00)), Some(0));
+        assert_eq!(decode_gear_number(0x0FD, &frame(0x0E)), Some(7));
+        // The counter in the high nibble and bit 0 aren't part of it.
+        assert_eq!(decode_gear_number(0x0FD, &frame(0xF6)), Some(3));
+        assert_eq!(decode_gear_number(0x0FD, &frame(0x07)), Some(3));
+        // The same frame still carries MAP.
+        assert_eq!(decode_map_kpa(0x0FD, &frame(0x06)), Some(99.0));
+    }
+
+    #[test]
+    fn rejects_other_frames_and_short_gear_data() {
+        assert_eq!(decode_gear_number(0x0FC, &[0, 0, 0x06, 0, 0, 0, 0, 0]), None);
+        assert_eq!(decode_gear_number(0x0FD, &[0, 0]), None);
+        assert_eq!(decode_gear_number(0x0FD, &[]), None);
+    }
+
+    #[test]
+    fn decodes_shift_status_from_0x165() {
+        let s = decode_shift_status(0x165, &[0, 0, 23, 0x00, 0x08, 0, 0x0B, 0x20]).unwrap();
+        assert_eq!(s, ShiftStatus { clutch: 23, reverse_bits: 0, select: 1, ratio: 0x0B20 });
+        assert!(!s.neutral() && !s.reverse());
+        // Neutral: byte 4 = 0x10 (select 2).
+        assert!(decode_shift_status(0x165, &[0, 0, 22, 0, 0x10, 0, 0x13, 0]).unwrap().neutral());
+        // Reverse: byte 3 bit 0; bit 1 alone doesn't count.
+        assert!(decode_shift_status(0x165, &[0, 0, 0, 0x03, 0x08, 0, 0, 0]).unwrap().reverse());
+        assert!(!decode_shift_status(0x165, &[0, 0, 0, 0x02, 0x08, 0, 0, 0]).unwrap().reverse());
+        // PR #32's reverse byte 4 = 0xC8 reads as "in gear", not neutral.
+        assert!(!decode_shift_status(0x165, &[0, 0, 0, 0, 0xC8, 0, 0, 0]).unwrap().neutral());
+    }
+
+    #[test]
+    fn rejects_other_frames_and_short_shift_data() {
+        assert_eq!(decode_shift_status(0x166, &[0; 8]), None);
+        assert_eq!(decode_shift_status(0x165, &[0; 7]), None);
+    }
+
+    #[test]
     fn hardware_filter_passes_every_decoded_frame() {
-        for id in [RPM_ID, COOLANT_ID, MAP_ID, BARO_ID] {
+        for id in [RPM_ID, COOLANT_ID, MAP_ID, BARO_ID, SHIFT_ID] {
             let passes = FILTER_PAIRS.iter().any(|&(a, b)| {
                 let (code, mask) = pair_filter(a, b);
                 id & mask == code

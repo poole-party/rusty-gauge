@@ -133,10 +133,12 @@ pub fn decode_map_kpa(id: u16, data: &[u8]) -> Option<f32> {
 //
 // Neutral and reverse: 0x165. Byte 4, bits 4–3, is 1 in gear and 2 in neutral
 // (the ND DBC's `MT_Gear_Select`, kept by the ND1 DBC; a contributor to the ND
-// DBC saw byte 4 = 0x10 in neutral, in its PR #32). Reverse is byte 3, bit 0,
-// per the ND1 DBC, where bit 1 matched it in every log. PR #32 instead saw byte
-// 4 = 0xC8 in reverse, which reads here as "in gear", so the gear number then
-// decides.
+// DBC saw byte 4 = 0x10 in neutral, in its PR #32). Reverse is byte 3, bits 0
+// and 1, per the ND1 DBC, which saw both set in reverse. Both DBCs also make all
+// of byte 3 a cruise-control field with 1 = on, so bit 0 alone isn't reverse:
+// both bits must be set, or cruise control would show `R`. PR #32 instead saw
+// byte 4 = 0xC8 in reverse, its bits 7–6 (`MT_Reverse_Select`, 3 = applied);
+// that is decoded only for the log, so the car can settle which one is right.
 //
 // Two more 0x165 fields are decoded only for the serial log, to check on the
 // car: byte 2, which the sheet gives as 22 in neutral, 25 with the clutch in
@@ -168,10 +170,12 @@ pub fn decode_gear_number(id: u16, data: &[u8]) -> Option<u8> {
 pub struct ShiftStatus {
     /// Byte 2: neutral 22, clutch in 25, clutch out 23 (per the sheet).
     pub clutch: u8,
-    /// Byte 3, bits 1–0: bit 0 is set in reverse.
+    /// Byte 3, bits 1–0: both set in reverse (bit 0 alone is cruise control).
     pub reverse_bits: u8,
     /// Byte 4, bits 4–3: 1 in gear, 2 in neutral.
     pub select: u8,
+    /// Byte 4, bits 7–6: 3 with reverse applied, per PR #32. Logged only.
+    pub reverse_select: u8,
     /// Bytes 6–7: engine speed over road speed, higher in lower gears.
     pub ratio: u16,
 }
@@ -182,7 +186,7 @@ impl ShiftStatus {
     }
 
     pub fn reverse(&self) -> bool {
-        self.reverse_bits & 0x01 != 0
+        self.reverse_bits == 0b11
     }
 }
 
@@ -193,7 +197,13 @@ pub fn decode_shift_status(id: u16, data: &[u8]) -> Option<ShiftStatus> {
         return None;
     }
     let &[_, _, b2, b3, b4, _, b6, b7, ..] = data else { return None };
-    Some(ShiftStatus { clutch: b2, reverse_bits: b3 & 0x03, select: (b4 >> 3) & 0x03, ratio: u16::from_be_bytes([b6, b7]) })
+    Some(ShiftStatus {
+        clutch: b2,
+        reverse_bits: b3 & 0x03,
+        select: (b4 >> 3) & 0x03,
+        reverse_select: (b4 >> 6) & 0x03,
+        ratio: u16::from_be_bytes([b6, b7]),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -383,15 +393,30 @@ mod tests {
     #[test]
     fn decodes_shift_status_from_0x165() {
         let s = decode_shift_status(0x165, &[0, 0, 23, 0x00, 0x08, 0, 0x0B, 0x20]).unwrap();
-        assert_eq!(s, ShiftStatus { clutch: 23, reverse_bits: 0, select: 1, ratio: 0x0B20 });
+        assert_eq!(s, ShiftStatus { clutch: 23, reverse_bits: 0, select: 1, reverse_select: 0, ratio: 0x0B20 });
         assert!(!s.neutral() && !s.reverse());
         // Neutral: byte 4 = 0x10 (select 2).
         assert!(decode_shift_status(0x165, &[0, 0, 22, 0, 0x10, 0, 0x13, 0]).unwrap().neutral());
-        // Reverse: byte 3 bit 0; bit 1 alone doesn't count.
+        // Reverse: byte 3 bits 0 and 1 together; bit 1 alone doesn't count.
         assert!(decode_shift_status(0x165, &[0, 0, 0, 0x03, 0x08, 0, 0, 0]).unwrap().reverse());
         assert!(!decode_shift_status(0x165, &[0, 0, 0, 0x02, 0x08, 0, 0, 0]).unwrap().reverse());
         // PR #32's reverse byte 4 = 0xC8 reads as "in gear", not neutral.
         assert!(!decode_shift_status(0x165, &[0, 0, 0, 0, 0xC8, 0, 0, 0]).unwrap().neutral());
+    }
+
+    #[test]
+    fn cruise_control_on_is_not_reverse() {
+        // Both ND DBCs make all of byte 3 a cruise-control field, 1 = on.
+        assert!(!decode_shift_status(0x165, &[0, 0, 23, 0x01, 0x08, 0, 0x05, 0]).unwrap().reverse());
+        // The ND1 DBC saw bits 0 and 1 both set in reverse.
+        assert!(decode_shift_status(0x165, &[0, 0, 23, 0x03, 0x08, 0, 0, 0]).unwrap().reverse());
+    }
+
+    #[test]
+    fn decodes_pr_32s_reverse_select_bits() {
+        // Byte 4, bits 7–6: 3 with reverse applied (0xC8), 0 in gear (0x08).
+        assert_eq!(decode_shift_status(0x165, &[0, 0, 0, 0, 0xC8, 0, 0, 0]).unwrap().reverse_select, 3);
+        assert_eq!(decode_shift_status(0x165, &[0, 0, 0, 0, 0x08, 0, 0, 0]).unwrap().reverse_select, 0);
     }
 
     #[test]

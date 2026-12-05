@@ -225,11 +225,12 @@ fn receive_gear(gear: &mut GearTracker, id: u16, data: &[u8], now: Instant) {
     }
     let shift = gear.shift();
     info!(
-        "CAN gear: {:?} | 0x0fd gear bits {:?} | 0x165 select {:?}, reverse bits {:?}, clutch {:?}, ratio {:?}",
+        "CAN gear: {:?} | 0x0fd gear bits {:?} | 0x165 select {:?}, reverse bits {:?}, reverse select {:?}, clutch {:?}, ratio {:?}",
         gear.gear(),
         gear.number(),
         shift.map(|s| s.select),
         shift.map(|s| s.reverse_bits),
+        shift.map(|s| s.reverse_select),
         shift.map(|s| s.clutch),
         shift.map(|s| s.ratio),
     );

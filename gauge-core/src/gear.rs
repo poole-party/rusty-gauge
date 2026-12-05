@@ -58,14 +58,15 @@ impl GearTracker {
 
     /// Takes in a frame that arrived at `now_ms`. Returns whether a field
     /// worth logging changed: the gear number, or 0x165's clutch, reverse or
-    /// neutral fields (the ratio changes all the time, so it doesn't count).
+    /// neutral fields, PR #32's reverse bits included (the ratio changes all
+    /// the time, so it doesn't count).
     pub fn receive(&mut self, id: u16, data: &[u8], now_ms: u64) -> bool {
         if let Some(n) = decode_gear_number(id, data) {
             let changed = self.number() != Some(n);
             self.number = Some((n, now_ms));
             changed
         } else if let Some(s) = decode_shift_status(id, data) {
-            let logged = |s: ShiftStatus| (s.clutch, s.reverse_bits, s.select);
+            let logged = |s: ShiftStatus| (s.clutch, s.reverse_bits, s.select, s.reverse_select);
             let changed = self.shift().map(logged) != Some(logged(s));
             self.shift = Some((s, now_ms));
             changed
@@ -132,9 +133,9 @@ mod tests {
         [0, 0, b2, b3, b4, 0, 0, 0]
     }
 
-    const IN_GEAR: ShiftStatus = ShiftStatus { clutch: 23, reverse_bits: 0, select: 1, ratio: 0 };
+    const IN_GEAR: ShiftStatus = ShiftStatus { clutch: 23, reverse_bits: 0, select: 1, reverse_select: 0, ratio: 0 };
     const NEUTRAL: ShiftStatus = ShiftStatus { select: 2, ..IN_GEAR };
-    const REVERSE: ShiftStatus = ShiftStatus { reverse_bits: 1, ..IN_GEAR };
+    const REVERSE: ShiftStatus = ShiftStatus { reverse_bits: 0b11, ..IN_GEAR };
 
     #[test]
     fn reverse_beats_neutral_beats_the_gear_number() {
@@ -154,6 +155,12 @@ mod tests {
         assert_eq!(Gear::from_parts(None, Some(NEUTRAL)), Some(Gear::Neutral));
         assert_eq!(Gear::from_parts(Some(4), None), Some(Gear::Forward(4)));
         assert_eq!(Gear::from_parts(Some(6), None), Some(Gear::Forward(6)));
+    }
+
+    #[test]
+    fn cruise_control_on_shows_the_gear() {
+        // Byte 3 = 1 is cruise control on, not reverse.
+        assert_eq!(Gear::from_parts(Some(5), Some(ShiftStatus { reverse_bits: 0b01, ..IN_GEAR })), Some(Gear::Forward(5)));
     }
 
     #[test]
@@ -206,6 +213,14 @@ mod tests {
         assert!(t.receive(0x165, &f, 20));
         assert!(!t.receive(0x202, &[0x0D, 0xAC, 0, 0, 0, 0, 0, 0], 30));
         assert_eq!(t.number(), None);
+    }
+
+    #[test]
+    fn tracker_logs_a_change_in_pr_32s_reverse_bits() {
+        let mut t = GearTracker::new();
+        assert!(t.receive(0x165, &shift_frame(23, 0, 0x08), 0));
+        // Only byte 4's bits 7–6 change: PR #32's reverse.
+        assert!(t.receive(0x165, &shift_frame(23, 0, 0xC8), 10));
     }
 
     #[test]

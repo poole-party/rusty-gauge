@@ -1,6 +1,7 @@
-//! Engine RPM, coolant temperature, and manifold and barometric pressure (for
-//! boost) from the car's CAN bus, through the ESP32-S3's built-in CAN
-//! controller (TWAI) and an external 3.3 V CAN transceiver.
+//! Engine RPM, coolant temperature, manifold and barometric pressure (for
+//! boost), and the manual gearbox's gear from the car's CAN bus, through the
+//! ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN
+//! transceiver.
 //!
 //! The controller runs in listen-only mode: it never transmits, not even the
 //! acknowledge bit, so it can't disturb the car's bus. The other nodes on the
@@ -13,7 +14,7 @@
 //! - transceiver CAN-H / CAN-L: OBD-II pins 6 / 14. No termination resistor; the
 //!   car's bus is already terminated.
 //!
-//! The decoding is in [`gauge_core::can`].
+//! The decoding is in [`gauge_core::can`], and the gear's in [`gauge_core::gear`].
 
 use embassy_time::{Duration, Instant, Timer, with_deadline};
 use esp_hal::{
@@ -22,7 +23,7 @@ use esp_hal::{
     peripherals::TWAI0,
     twai::{self, BaudRate, StandardId, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
 };
-use gauge_core::{app::Readings, can, sensor::Ema};
+use gauge_core::{app::Readings, can, gear::GearTracker, sensor::Ema};
 use log::{info, warn};
 
 use crate::sensors;
@@ -47,6 +48,8 @@ const BARO_TAU_MS: f32 = 1000.0;
 /// barometric frames. The filter's masks also let through other IDs that
 /// differ from a pair only where the pair differs (16 for RPM and coolant, 64
 /// for MAP and barometric pressure, some of them busy); the decoders drop them.
+/// One of those is 0x165, which carries the gear's neutral and reverse flags
+/// (the gear number itself rides in the MAP frame).
 pub fn start(twai0: TWAI0<'static>, rx: impl InputPin + 'static) -> twai::Twai<'static, Async> {
     // `new_no_transceiver` only differs from `new` in the pin setup: it puts a
     // pull-up on RX (so the bus reads idle, not noise, when nothing is plugged
@@ -164,6 +167,7 @@ pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
             BARO_TAU_MS,
         ),
     ];
+    let mut gear = GearTracker::new();
 
     loop {
         // Wait until the first live reading would go stale. Frames without a
@@ -175,6 +179,7 @@ pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
         let deadline = signals
             .iter()
             .filter_map(Signal::stale_at)
+            .chain(gear.stale_at().map(Instant::from_millis))
             .min()
             .unwrap_or_else(|| Instant::now() + IDLE_CHECK);
         let received = with_deadline(deadline, twai.receive_async()).await;
@@ -185,16 +190,17 @@ pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
                     for signal in &mut signals {
                         signal.receive(id.as_raw(), frame.data(), now);
                     }
+                    receive_gear(&mut gear, id.as_raw(), frame.data(), now);
                 }
             }
             // Bus-off, reported by the driver or found once the deadline passed.
             Ok(Err(twai::EspTwaiError::BusOff)) => {
-                recover_from_bus_off(&mut twai, &mut signals).await;
+                recover_from_bus_off(&mut twai, &mut signals, &mut gear).await;
                 // Start over: the readings were cleared while recovering.
                 continue;
             }
             Err(_) if twai.is_bus_off() => {
-                recover_from_bus_off(&mut twai, &mut signals).await;
+                recover_from_bus_off(&mut twai, &mut signals, &mut gear).await;
                 continue;
             }
             // A garbled or overrun frame, or the deadline passed.
@@ -203,18 +209,44 @@ pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
         for signal in &mut signals {
             signal.expire(now);
         }
+        if gear.expire(now.as_millis()) {
+            warn!("CAN: gear frames (0x0fd/0x165) stopped; gear now {:?}", gear.gear());
+            sensors::update(|r| r.gear = gear.gear());
+        }
     }
+}
+
+/// Feeds a frame that arrived at `now` to the gear tracker and publishes the
+/// gear. Whenever one of the raw gear fields changes, logs them all, so a
+/// drive through the gears shows which signals follow the gearbox on this car.
+fn receive_gear(gear: &mut GearTracker, id: u16, data: &[u8], now: Instant) {
+    if !gear.receive(id, data, now.as_millis()) {
+        return;
+    }
+    let shift = gear.shift();
+    info!(
+        "CAN gear: {:?} | 0x0fd gear bits {:?} | 0x165 select {:?}, reverse bits {:?}, clutch {:?}, ratio {:?}",
+        gear.gear(),
+        gear.number(),
+        shift.map(|s| s.select),
+        shift.map(|s| s.reverse_bits),
+        shift.map(|s| s.clutch),
+        shift.map(|s| s.ratio),
+    );
+    sensors::update(|r| r.gear = gear.gear());
 }
 
 /// Clears the readings, starts bus-off recovery once and waits for it to
 /// finish, yielding to the other tasks meanwhile. Listen-only mode never
 /// transmits, so this shouldn't happen, but `receive_async` fails immediately
 /// for as long as it lasts.
-async fn recover_from_bus_off(twai: &mut twai::Twai<'static, Async>, signals: &mut [Signal]) {
+async fn recover_from_bus_off(twai: &mut twai::Twai<'static, Async>, signals: &mut [Signal], gear: &mut GearTracker) {
     warn!("CAN bus-off; recovering");
     for signal in signals {
         signal.clear();
     }
+    gear.clear();
+    sensors::update(|r| r.gear = None);
     twai.initiate_recovery();
     while twai.is_bus_off() {
         Timer::after(BUS_OFF_POLL).await;

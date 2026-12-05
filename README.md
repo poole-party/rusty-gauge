@@ -121,7 +121,7 @@ with the AXP2101 power chip at its defaults.
 
 The oil temperature probe and the CAN transceiver share the header's 3V3 and GND (more in
 [Wiring the oil temperature probe](#wiring-the-oil-temperature-probe) and
-[Tachometer and coolant temperature](#tachometer-and-coolant-temperature-can-bus)):
+[Tachometer, gear, coolant temperature and boost](#tachometer-gear-coolant-temperature-and-boost-can-bus)):
 
 ![Oil temperature probe and 4.7 kΩ divider wired to 3V3, GPIO16 and GND on the 1.75" board's 8-pin header](docs/amoled-1-75-oil-temp-wiring.svg)
 
@@ -213,13 +213,15 @@ wiring.
 - **Bench test:** put a second 4.7 kΩ resistor where the probe goes. The oil gauge should read
   about 194 °F (185–205 °F is fine). With the input left open it shows `- -`.
 
-### Tachometer, coolant temperature and boost (CAN bus)
+### Tachometer, gear, coolant temperature and boost (CAN bus)
 
-The tach, coolant and boost gauges read the MX-5 ND's high-speed CAN bus (500 kbit/s), using
-the ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN transceiver. The
-controller's hardware filter passes these four frames. Its two halves each match a pair of
-them under a mask, so they also pass other IDs that differ from a pair only where the pair
-differs (80 of the 2048 IDs in all, some of them busy); the decoders drop those:
+The tach (with the gear in its center), coolant and boost gauges read the MX-5 ND's
+high-speed CAN bus (500 kbit/s), using the ESP32-S3's built-in CAN controller (TWAI) and an
+external 3.3 V CAN transceiver. The controller's hardware filter passes the four frames
+0x202, 0x420, 0x0FD and 0x166. Its two halves each match a pair of them under a mask, so they
+also pass other IDs that differ from a pair only where the pair differs (80 of the 2048 IDs in
+all, some of them busy). One of those is 0x165, which the gear uses; the decoders drop the
+rest:
 
 | Signal | Frame | Bytes | Encoding |
 |---|---|---|---|
@@ -227,6 +229,22 @@ differs (80 of the 2048 IDs in all, some of them busy); the decoders drop those:
 | Coolant temperature | **0x420** | 0 | °C + 40, unsigned (the standard OBD-II encoding) |
 | Manifold absolute pressure | **0x0FD** | 6 | kPa − 2, unsigned; 0xFF is invalid |
 | Barometric pressure | **0x166** | low nibble of 4, then 5 (12 bits) | (kPa + 267) × 10, unsigned; outside 50–110 kPa counts as invalid |
+| Gear | **0x0FD** | bits 3–1 of 2 | 1–6 is that gear; 0 and 7 are unknown |
+| Neutral | **0x165** | bits 4–3 of 4 | 1 in gear, 2 in neutral |
+| Reverse | **0x165** | bit 0 of 3 | 1 in reverse |
+
+**The gear** shows reverse first, then neutral, then the gear number; anything else (or no
+gear frame for 500 ms) shows `−`. The gear number is the engine computer's own, confirmed
+on a 2022 Japanese ND2 by the ND DBC's author
+([issue #15](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/15)) and on a 2015
+Japanese ND1 (1.5 L, six-speed) in
+[takakka/CAN_DBC_MAZDA_MX-5_2015](https://github.com/takakka/CAN_DBC_MAZDA_MX-5_2015), which
+notes it may lag a shift. The neutral bits come from the ND DBC and that ND1 DBC, and the
+reverse bit from the ND1 DBC; a contributor to the ND DBC saw byte 4 = 0xC8 in reverse
+instead ([PR #32](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/32)). None of these
+have been checked on a US 2.0 L yet, so the CAN task logs a `CAN gear:` line whenever a raw
+gear field changes, with 0x165's clutch byte (2) and its engine-to-road-speed ratio (bytes
+6–7) alongside.
 
 **Boost** is manifold pressure less barometric pressure: `psi = (MAP − baro) × 0.145038`.
 It needs both; with either missing, the gauge shows `- -` rather than assume an atmosphere.
@@ -262,6 +280,20 @@ byte on 2020–2021 ND2s; barometric pressure has no second source. The decoding
    gauge shows `- -`.
 3. **A pull above about 2 psi.** Boost keeps climbing past +2 psi. If it stops there, the
    engine computer caps the broadcast at the stock sensor's 115 kPa.
+
+**Checks on the car (gear):**
+
+1. **Key on, engine off.** In neutral the tach shows `N`. With the clutch in, move through
+   the gears: if the digit follows the lever, so do the `0x0fd gear bits` in the `CAN gear:`
+   lines. If they stay at 0 until the car moves, the engine computer works the gear out
+   while driving, and check 3 is the real test.
+2. **Reverse** shows `R`. If it doesn't, the `CAN gear:` lines show which field moves when
+   reverse goes in: `reverse bits`, or `select` (byte 4 = 0xC8 would read as select 1).
+3. **A drive through all six gears.** The digit follows each shift, perhaps a little late.
+   If `0x0fd gear bits` stays at 0 or never reaches 6, the `ratio` in the same lines is the
+   fallback: [gitgc's thresholds](https://github.com/gitgc/mx5-miata-nd2-obd-can) bucket it
+   into gears (above 4000 is 1st or neutral, then 2500, 1800, 1400, 1100 and 800 for 2nd
+   to 6th).
 
 The controller runs **listen-only**: it never transmits or acknowledges, so it can't
 disturb the car's bus. That's why only the transceiver's receive line is connected.

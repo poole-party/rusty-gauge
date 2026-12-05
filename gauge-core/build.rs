@@ -101,6 +101,16 @@ const SPECS: &[FontSpec] = &[
         chars: "", // UPPER + extras, filled in below
         tabular_digits: false,
     },
+    // The demo tag: a small "D", the height of the tick numbers.
+    FontSpec {
+        name: "DEMO",
+        cap_px: 14.0,
+        cap_ref: 'H',
+        wght: 600.0,
+        wdth: 100.0,
+        chars: "D",
+        tabular_digits: false,
+    },
     FontSpec {
         name: "GAUGE_NAME",
         cap_px: 21.0,

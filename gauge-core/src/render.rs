@@ -4,7 +4,7 @@
 //! into a *face* buffer when the gauge is selected. Each frame only the regions
 //! whose dynamic content changed are recomposed: copy the face, cut the lit part
 //! of the track to black, blend the lit blocks, then draw the readout and the
-//! demo badge. Every region is rebuilt from scratch, so incremental updates
+//! demo tag. Every region is rebuilt from scratch, so incremental updates
 //! give exactly the same pixels as a full redraw.
 
 use alloc::vec::Vec;
@@ -16,12 +16,12 @@ use crate::font::{self, Align, Font};
 use crate::gauges::{GaugeKind, GaugeSpec, Readout, ReadoutStyle, ReadoutValue};
 use crate::geom::{Rect, SCREEN};
 use crate::raster::{self, Mask, coverage, polar};
-use crate::{HEIGHT, WIDTH, px, px_i};
+use crate::{HEIGHT, WIDTH, px_i};
 
 // Layout of the center area, relative to the dial center. From the top: the
-// readout, the DEMO badge (in demo mode), the units, then the gauge's name.
-// The tach's readout is its gear, a single character in a much larger font that
-// sits just above the badge and fills the space up to the tick numbers.
+// readout, the units, then the gauge's name. The tach's readout is its gear, a
+// single character in a much larger font, centered in the ring. In demo mode a
+// small gold "D" sits on the units' baseline, at the lower-left end of the ring.
 // Lengths are given at the 480 px design size and scaled with `px`/`px_i`.
 // `cargo run -p sim` prints the text widths these depend on, and the tests
 // check that nothing collides with the tick numbers.
@@ -39,15 +39,9 @@ const NAME_BASELINE: i32 = C_Y + px_i(190.0);
 const UNITS_GAP: i32 = px_i(25.0);
 const UNITS_BASELINE: i32 = NAME_BASELINE - font::GAUGE_NAME.cap_height - UNITS_GAP;
 const UNITS_TOP: i32 = UNITS_BASELINE - font::LABEL.cap_height;
-/// Midway between the readout's baseline and the top of the units.
-const BADGE_CY: f32 = (READOUT_BASELINE + UNITS_TOP) as f32 / 2.0;
-const BADGE_HALF_W: f32 = px(52.0);
-const BADGE_HALF_H: f32 = px(17.0);
-const BADGE_OUTLINE: f32 = px(2.0);
-/// The top of the DEMO badge's outline.
-const BADGE_TOP: i32 = (BADGE_CY - BADGE_HALF_H) as i32;
-/// The gear's baseline, far enough above the badge that the two never touch.
-const GEAR_BASELINE: i32 = BADGE_TOP - px_i(12.0);
+/// The center of the demo tag's "D": as close to the ring's lower-left end as
+/// it goes while clearing the lowest tick number. Its baseline is the units'.
+const DEMO_X: i32 = C_X - px_i(93.0);
 
 /// Everything dynamic on a gauge screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +49,7 @@ pub struct View {
     /// Lit segments, as a half-open index range.
     pub lit: (usize, usize),
     pub readout: Readout,
-    /// Show the DEMO badge.
+    /// Show the demo tag.
     pub demo: bool,
 }
 
@@ -236,11 +230,15 @@ struct Piece {
 /// The readout is centered as a whole: for "−12.4" the large "−12" and the
 /// small ".4" together. Centering uses advance widths rather than ink, so a
 /// number keeps its place while its digits change (digits are tabular). The
-/// tach's gear is a single character in its own font and place.
+/// tach's gear is a single character in its own font, centered in the ring by
+/// its ink.
 fn readout_pieces(spec: &GaugeSpec, r: &Readout) -> [Option<Piece>; 2] {
     let piece = |font, text_minor, x, align| Piece { font, text_minor, x, baseline: READOUT_BASELINE, align };
     if spec.readout == ReadoutStyle::Gear {
-        return [Some(Piece { font: &font::GEAR, text_minor: false, x: C_X, baseline: GEAR_BASELINE, align: Align::Center }), None];
+        let ink = font::GEAR.ink_rect(&r.major, 0, 0, Align::Left);
+        let x = (2 * C_X - ink.x0 - ink.x1).div_euclid(2);
+        let baseline = (2 * C_Y - ink.y0 - ink.y1).div_euclid(2);
+        return [Some(Piece { font: &font::GEAR, text_minor: false, x, baseline, align: Align::Left }), None];
     }
     match &r.minor {
         None => [Some(piece(&font::READOUT, false, C_X, Align::Center)), None],
@@ -271,19 +269,13 @@ fn draw_readout(cv: &mut Canvas, spec: &GaugeSpec, r: &Readout, clip: Rect) {
     }
 }
 
+/// The demo tag's ink box.
 fn badge_rect() -> Rect {
-    Rect::bounding(CX - BADGE_HALF_W, BADGE_CY - BADGE_HALF_H, CX + BADGE_HALF_W, BADGE_CY + BADGE_HALF_H).expand(1)
+    font::DEMO.ink_rect("D", DEMO_X, UNITS_BASELINE, Align::Center)
 }
 
 fn draw_badge(cv: &mut Canvas, clip: Rect) {
-    cv.shade(badge_rect(), clip, |x, y| {
-        let outer = raster::sdf_round_rect(x, y, CX, BADGE_CY, BADGE_HALF_W, BADGE_HALF_H, BADGE_HALF_H);
-        // Ring = inside the outer shape and outside the inner one.
-        let ring = outer.max(-(outer + BADGE_OUTLINE));
-        Some((color::GOLD, coverage(ring)))
-    });
-    let baseline = BADGE_CY as i32 + font::LABEL.cap_height / 2;
-    font::LABEL.draw(cv, "DEMO", C_X, baseline, Align::Center, color::GOLD, clip);
+    font::DEMO.draw(cv, "D", DEMO_X, UNITS_BASELINE, Align::Center, color::GOLD, clip);
 }
 
 /// Where a tick number goes: its center x and baseline. The number's box is
@@ -360,6 +352,7 @@ mod tests {
     use super::*;
     use crate::gauges::GaugeKind;
     use crate::gear::Gear;
+    use crate::px;
     use alloc::boxed::Box;
     use alloc::vec;
 
@@ -446,6 +439,80 @@ mod tests {
     fn the_gear_is_much_larger_than_the_number_readouts() {
         let g = font::GEAR.glyph('3').unwrap();
         assert!(g.h as f32 >= 2.5 * font::READOUT.cap_height as f32, "gear {} px vs readout {} px", g.h, font::READOUT.cap_height);
+    }
+
+    /// The bounding box of the pixels that differ between two frames.
+    fn changed_box(a: &[Color], b: &[Color]) -> Rect {
+        a.iter().zip(b).enumerate().filter(|(_, (p, q))| p != q).fold(Rect::EMPTY, |r, (i, _)| {
+            r.union(&Rect::from_xywh((i % WIDTH) as i32, (i / WIDTH) as i32, 1, 1))
+        })
+    }
+
+    /// The gear, and the dash for no reading, sit in the middle of the ring.
+    #[test]
+    fn the_gear_is_centered_in_the_ring() {
+        let spec = GaugeKind::Tach.spec();
+        let mut r = Renderer::new(leak_buf());
+        let mut fb = vec![0u16; WIDTH * HEIGHT];
+        for g in GEARS.map(Some).into_iter().chain([None]) {
+            r.invalidate();
+            r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), spec, View::new(spec, None, g.map(ReadoutValue::Gear), false));
+            let ink = changed_box(&fb, r.face);
+            let (cx, cy) = ((ink.x0 + ink.x1) as f32 / 2.0, (ink.y0 + ink.y1) as f32 / 2.0);
+            let off = libm::fabsf(cx - CX).max(libm::fabsf(cy - CY));
+            assert!(off <= 1.0, "{g:?}: ink {ink:?} centered at ({cx}, {cy}), dial center ({CX}, {CY})");
+        }
+    }
+
+    /// Demo mode adds only a small letter, on the units' baseline, to their
+    /// left, tucked into the lower end of the ring.
+    #[test]
+    fn demo_tag_is_a_small_d_beside_the_units() {
+        let mut r = Renderer::new(leak_buf());
+        let (mut off, mut on) = (vec![0u16; WIDTH * HEIGHT], vec![0u16; WIDTH * HEIGHT]);
+        let start = rad(dial::SWEEP_START_DEG);
+        let ring_end = (CX + dial::BLOCK_R_IN * libm::sinf(start), CY - dial::BLOCK_R_IN * libm::cosf(start));
+        for spec in GaugeKind::ALL.map(GaugeKind::spec) {
+            for (fb, demo) in [(&mut off, false), (&mut on, true)] {
+                r.invalidate();
+                r.draw(&mut Canvas::new(fb, WIDTH, HEIGHT), spec, View::new(spec, None, None, demo));
+            }
+            let tag = changed_box(&on, &off);
+            let units = font::LABEL.ink_rect(spec.units, C_X, UNITS_BASELINE, Align::Center);
+            let k = spec.kind;
+            assert!(tag.height() < font::LABEL.cap_height, "{k:?}: tag {tag:?} isn't smaller than the units' letters");
+            assert!(2 * tag.width() < 3 * tag.height(), "{k:?}: tag {tag:?} is wider than one letter");
+            assert!((tag.y1 - UNITS_BASELINE).abs() <= 1, "{k:?}: tag {tag:?} isn't on the units' baseline {UNITS_BASELINE}");
+            assert!(tag.x1 < units.x0, "{k:?}: tag {tag:?} isn't left of the units {units:?}");
+            let (dx, dy) = ((tag.x0 + tag.x1) as f32 / 2.0 - ring_end.0, (tag.y0 + tag.y1) as f32 / 2.0 - ring_end.1);
+            let d = libm::sqrtf(dx * dx + dy * dy);
+            assert!(d <= px(60.0), "{k:?}: tag {tag:?} is {d:.1} px from the ring's lower end {ring_end:?}");
+        }
+    }
+
+    /// Nothing on the dial comes within the layout's clearance of the demo
+    /// tag (measured as in `center_layout_clears_tick_numbers`): tick marks and
+    /// numbers, the units, or the ring with either end lit.
+    #[test]
+    fn demo_tag_keeps_clear_of_the_dial() {
+        const MIN_GAP: f32 = px(8.0);
+        let mut r = Renderer::new(leak_buf());
+        let mut fb = vec![0u16; WIDTH * HEIGHT];
+        let tag = badge_rect();
+        let zone = tag.expand(MIN_GAP as i32 + 1).intersect(&SCREEN);
+        for spec in GaugeKind::ALL.map(GaugeKind::spec) {
+            for v in [spec.min() - 1.0, spec.max() + 1.0] {
+                r.invalidate();
+                r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), spec, View::new(spec, Some(v), None, false));
+                for y in zone.y0..zone.y1 {
+                    for x in zone.x0..zone.x1 {
+                        let d = gap(&Rect::from_xywh(x, y, 1, 1), &tag);
+                        let inked = fb[y as usize * WIDTH + x as usize] != color::BLACK;
+                        assert!(!inked || d >= MIN_GAP, "{:?} at {v}: ({x}, {y}) is inked {d:.1} px from the tag {tag:?}", spec.kind);
+                    }
+                }
+            }
+        }
     }
 
     /// Distance in pixels between two boxes (0 if they overlap).

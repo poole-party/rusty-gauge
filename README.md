@@ -37,8 +37,9 @@ pins, power-up order and panel size.
   at a time, so drag the list up or down to reach the rest. The menu opens with the active
   gauge in view, and options fade out at the top or bottom while more are hidden beyond.
 - **Demo mode** sweeps the active gauge from minimum to maximum and back every 30 s (on the
-  tach, the gear steps from 1 to 6 and back with it). A gold `DEMO` badge shows while it is on.
-  Demo always starts off at power-up.
+  tach, the gear steps from 1 to 6 and back with it). While it is on, a small gold `D` shows
+  in line with the units, at the lower-left end of the ring. Demo always starts off at
+  power-up.
 - The last selected gauge is remembered across power cycles.
 - With no reading (ADC missing, open or shorted sensor, or no valid frame on the CAN bus for
   500 ms for RPM or MAP, or 2 s for coolant or barometric pressure) the readout shows `- -` and
@@ -388,7 +389,7 @@ check shows as an error.
   rectangular panel the dial fills the height.
 - **Rendering**: each gauge's static face (track, ticks, numbers, labels) is drawn once into
   a PSRAM buffer.
-  - Each frame recomposes only the regions whose segments, readout or badge changed. A demo
+  - Each frame recomposes only the regions whose segments, readout or demo `D` changed. A demo
     sweep touches about 2% of the screen per frame.
   - Shapes are anti-aliased with signed distance functions.
   - A test checks that incremental updates produce exactly the same pixels as a full redraw.

@@ -230,12 +230,13 @@ rest:
 | Coolant temperature | **0x420** | 0 | °C + 40, unsigned (the standard OBD-II encoding) |
 | Manifold absolute pressure | **0x0FD** | 6 | kPa − 2, unsigned; 0xFF is invalid |
 | Barometric pressure | **0x166** | low nibble of 4, then 5 (12 bits) | (kPa + 267) × 10, unsigned; outside 50–110 kPa counts as invalid |
-| Gear | **0x0FD** | bits 3–1 of 2 | 1–6 is that gear; 0 and 7 are unknown |
+| Gear | **0x0FD** | bits 3–1 of 2 | 1–6 is that gear; 0 and 7 are unknown (the last gear stays) |
 | Neutral | **0x165** | bits 4–3 of 4 | 1 in gear, 2 in neutral |
 | Reverse | **0x165** | bits 1–0 of 3 | both set in reverse (bit 0 alone is cruise control on) |
 
-**The gear** shows reverse first, then neutral, then the gear number; anything else (or no
-gear frame for 500 ms) shows `−`. The gear number is the engine computer's own, confirmed
+**The gear** shows reverse first, then neutral, then the gear number. An unknown number (0
+or 7), which the engine computer may send mid-shift, keeps the last gear on screen rather
+than flash `−`. With no gear known yet, or no gear frame for 500 ms, it shows `−`. The gear number is the engine computer's own, confirmed
 on a 2022 Japanese ND2 by the ND DBC's author
 ([issue #15](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/15)) and on a 2015
 Japanese ND1 (1.5 L, six-speed) in
@@ -247,7 +248,9 @@ contributor to the ND DBC saw byte 4 = 0xC8 in reverse instead
 ([PR #32](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/32)): bits 7–6 of byte 4 =
 3. That field is logged but not shown. None of these have been checked on a US 2.0 L yet,
 so the CAN task logs a `CAN gear:` line whenever a raw gear field changes, with 0x165's
-clutch byte (2) and its engine-to-road-speed ratio (bytes 6–7) alongside.
+clutch byte (2) and its engine-to-road-speed ratio (bytes 6–7) alongside. It logs at most
+one line every 100 ms, always ending on the latest state, so a field that changes in every
+frame can't hold up the CAN task.
 
 **Boost** is manifold pressure less barometric pressure: `psi = (MAP − baro) × 0.145038`.
 It needs both; with either missing, the gauge shows `- -` rather than assume an atmosphere.
@@ -294,11 +297,11 @@ byte on 2020–2021 ND2s; barometric pressure has no second source. The decoding
    those lines show which field moves when reverse goes in: `reverse bits` (1 alone
    wouldn't count), or `reverse select` (3 is PR #32's reverse; byte 4 = 0xC8 also reads as
    select 1).
-3. **A drive through all six gears.** The digit follows each shift, perhaps a little late.
-   If `0x0fd gear bits` stays at 0 or never reaches 6, the `ratio` in the same lines is the
-   fallback: [gitgc's thresholds](https://github.com/gitgc/mx5-miata-nd2-obd-can) bucket it
-   into gears (above 4000 is 1st or neutral, then 2500, 1800, 1400, 1100 and 800 for 2nd
-   to 6th).
+3. **A drive through all six gears.** The digit follows each shift, perhaps a little late,
+   with no `−` in between. If `0x0fd gear bits` stays at 0 or never reaches 6, the `ratio`
+   in the same lines is the fallback:
+   [gitgc's thresholds](https://github.com/gitgc/mx5-miata-nd2-obd-can) bucket it into gears
+   (above 4000 is 1st or neutral, then 2500, 1800, 1400, 1100 and 800 for 2nd to 6th).
 4. **Cruise control on** in 5th or 6th still shows the digit, not `R`, with `reverse bits
    1` in the log.
 

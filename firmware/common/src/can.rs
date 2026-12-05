@@ -23,7 +23,7 @@ use esp_hal::{
     peripherals::TWAI0,
     twai::{self, BaudRate, StandardId, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
 };
-use gauge_core::{app::Readings, can, gear::GearTracker, sensor::Ema};
+use gauge_core::{app::Readings, can, gear::{GearTracker, LogThrottle}, sensor::Ema};
 use log::{info, warn};
 
 use crate::sensors;
@@ -168,6 +168,7 @@ pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
         ),
     ];
     let mut gear = GearTracker::new();
+    let mut gear_log = LogThrottle::new();
 
     loop {
         // Wait until the first live reading would go stale. Frames without a
@@ -190,7 +191,7 @@ pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
                     for signal in &mut signals {
                         signal.receive(id.as_raw(), frame.data(), now);
                     }
-                    receive_gear(&mut gear, id.as_raw(), frame.data(), now);
+                    receive_gear(&mut gear, &mut gear_log, id.as_raw(), frame.data(), now);
                 }
             }
             // Bus-off, reported by the driver or found once the deadline passed.
@@ -217,10 +218,15 @@ pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
 }
 
 /// Feeds a frame that arrived at `now` to the gear tracker and publishes the
-/// gear. Whenever one of the raw gear fields changes, logs them all, so a
-/// drive through the gears shows which signals follow the gearbox on this car.
-fn receive_gear(gear: &mut GearTracker, id: u16, data: &[u8], now: Instant) {
-    if !gear.receive(id, data, now.as_millis()) {
+/// gear. Whenever one of the raw gear fields changes, logs them all (at most
+/// one line every `GEAR_LOG_INTERVAL_MS`, see [`LogThrottle`]), so a drive
+/// through the gears shows which signals follow the gearbox on this car.
+fn receive_gear(gear: &mut GearTracker, log: &mut LogThrottle, id: u16, data: &[u8], now: Instant) {
+    let changed = gear.receive(id, data, now.as_millis());
+    if changed {
+        sensors::update(|r| r.gear = gear.gear());
+    }
+    if !log.due(changed, now.as_millis()) {
         return;
     }
     let shift = gear.shift();
@@ -234,7 +240,6 @@ fn receive_gear(gear: &mut GearTracker, id: u16, data: &[u8], now: Instant) {
         shift.map(|s| s.clutch),
         shift.map(|s| s.ratio),
     );
-    sensors::update(|r| r.gear = gear.gear());
 }
 
 /// Clears the readings, starts bus-off recovery once and waits for it to

@@ -49,11 +49,15 @@ pub fn demo_gear(fraction: f32) -> Gear {
 pub struct GearTracker {
     number: Option<(u8, u64)>,
     shift: Option<(ShiftStatus, u64)>,
+    /// The last gear 0x0FD named (1–6), kept while its frames keep coming.
+    /// The engine computer may not know the gear mid-shift (0 or 7), and the
+    /// gear shouldn't flash `−` then.
+    held: Option<u8>,
 }
 
 impl GearTracker {
     pub const fn new() -> Self {
-        Self { number: None, shift: None }
+        Self { number: None, shift: None, held: None }
     }
 
     /// Takes in a frame that arrived at `now_ms`. Returns whether a field
@@ -64,6 +68,9 @@ impl GearTracker {
         if let Some(n) = decode_gear_number(id, data) {
             let changed = self.number() != Some(n);
             self.number = Some((n, now_ms));
+            if (1..=6).contains(&n) {
+                self.held = Some(n);
+            }
             changed
         } else if let Some(s) = decode_shift_status(id, data) {
             let logged = |s: ShiftStatus| (s.clutch, s.reverse_bits, s.select, s.reverse_select);
@@ -82,6 +89,7 @@ impl GearTracker {
         let mut dropped = false;
         if self.number.is_some_and(|(_, t)| stale(t)) {
             self.number = None;
+            self.held = None;
             dropped = true;
         }
         if self.shift.is_some_and(|(_, t)| stale(t)) {
@@ -102,9 +110,12 @@ impl GearTracker {
         *self = Self::new();
     }
 
-    /// The gear to show, if there is a reading.
+    /// The gear to show, if there is a reading. An unknown gear number (0 or
+    /// 7) shows the last gear 0x0FD named, if it has named one since its
+    /// frames last stopped.
     pub fn gear(&self) -> Option<Gear> {
-        Gear::from_parts(self.number(), self.shift())
+        let number = self.number().map(|n| if (1..=6).contains(&n) { n } else { self.held.unwrap_or(n) });
+        Gear::from_parts(number, self.shift())
     }
 
     /// The raw gear number from 0x0FD (0–7), while live.
@@ -115,6 +126,39 @@ impl GearTracker {
     /// 0x165's fields, while live.
     pub fn shift(&self) -> Option<ShiftStatus> {
         self.shift.map(|(s, _)| s)
+    }
+}
+
+/// The shortest time between two `CAN gear:` log lines. 0x165 arrives every
+/// 10 ms, and a line takes about 17 ms to send over a 115200-baud UART, so a
+/// field that changed in every frame would otherwise hold up the CAN task.
+pub const GEAR_LOG_INTERVAL_MS: u64 = 100;
+
+/// Spaces out the `CAN gear:` log lines. A change logs at once if the last
+/// line is at least [`GEAR_LOG_INTERVAL_MS`] old, and otherwise waits for the
+/// first frame after that, so a burst of changes still ends with a line
+/// showing the latest state.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LogThrottle {
+    pending: bool,
+    last_ms: Option<u64>,
+}
+
+impl LogThrottle {
+    pub const fn new() -> Self {
+        Self { pending: false, last_ms: None }
+    }
+
+    /// Whether to log now, at `now_ms`, given whether a logged field has just
+    /// changed.
+    pub fn due(&mut self, changed: bool, now_ms: u64) -> bool {
+        self.pending |= changed;
+        if !self.pending || self.last_ms.is_some_and(|t| now_ms < t + GEAR_LOG_INTERVAL_MS) {
+            return false;
+        }
+        self.pending = false;
+        self.last_ms = Some(now_ms);
+        true
     }
 }
 
@@ -221,6 +265,81 @@ mod tests {
         assert!(t.receive(0x165, &shift_frame(23, 0, 0x08), 0));
         // Only byte 4's bits 7–6 change: PR #32's reverse.
         assert!(t.receive(0x165, &shift_frame(23, 0, 0xC8), 10));
+    }
+
+    #[test]
+    fn tracker_holds_the_last_gear_through_unknown_numbers() {
+        let mut t = GearTracker::new();
+        t.receive(0x0FD, &gear_frame(3), 0);
+        // Mid-shift the engine computer may not know the gear.
+        t.receive(0x0FD, &gear_frame(0), 20);
+        assert_eq!(t.gear(), Some(Gear::Forward(3)));
+        t.receive(0x0FD, &gear_frame(7), 40);
+        assert_eq!(t.gear(), Some(Gear::Forward(3)));
+        t.receive(0x0FD, &gear_frame(4), 60);
+        assert_eq!(t.gear(), Some(Gear::Forward(4)));
+        assert_eq!(t.number(), Some(4)); // the log still gets the raw number
+    }
+
+    #[test]
+    fn neutral_and_reverse_beat_a_held_gear() {
+        let mut t = GearTracker::new();
+        t.receive(0x0FD, &gear_frame(3), 0);
+        t.receive(0x0FD, &gear_frame(0), 10);
+        t.receive(0x165, &shift_frame(23, 0, 0x10), 20);
+        assert_eq!(t.gear(), Some(Gear::Neutral));
+        t.receive(0x165, &shift_frame(23, 0x03, 0x08), 30);
+        assert_eq!(t.gear(), Some(Gear::Reverse));
+        t.receive(0x165, &shift_frame(23, 0, 0x08), 40);
+        assert_eq!(t.gear(), Some(Gear::Forward(3)));
+    }
+
+    #[test]
+    fn a_held_gear_goes_when_the_gear_frame_stops() {
+        let mut t = GearTracker::new();
+        t.receive(0x0FD, &gear_frame(3), 0);
+        t.receive(0x0FD, &gear_frame(0), 100);
+        assert!(t.expire(600));
+        assert_eq!(t.gear(), None);
+        // Back, but still unknown: nothing left to hold.
+        t.receive(0x0FD, &gear_frame(0), 700);
+        assert_eq!(t.gear(), None);
+    }
+
+    #[test]
+    fn an_unknown_number_with_nothing_to_hold_is_no_reading() {
+        let mut t = GearTracker::new();
+        t.receive(0x0FD, &gear_frame(0), 0);
+        t.receive(0x165, &shift_frame(23, 0, 0x08), 0);
+        assert_eq!(t.gear(), None);
+    }
+
+    #[test]
+    fn log_throttle_logs_a_first_change_at_once_and_nothing_without_changes() {
+        let mut l = LogThrottle::new();
+        assert!(!l.due(false, 0));
+        assert!(l.due(true, 5));
+        assert!(!l.due(false, 500));
+    }
+
+    #[test]
+    fn log_throttle_holds_a_change_until_the_interval_passes() {
+        let mut l = LogThrottle::new();
+        assert!(l.due(true, 0));
+        assert!(!l.due(true, 30));
+        assert!(!l.due(false, 99));
+        // Still pending: logs the state as it is now, then nothing is left.
+        assert!(l.due(false, GEAR_LOG_INTERVAL_MS));
+        assert!(!l.due(false, 150));
+        assert!(l.due(true, 2 * GEAR_LOG_INTERVAL_MS));
+    }
+
+    #[test]
+    fn log_throttle_caps_a_field_that_changes_every_frame() {
+        let mut l = LogThrottle::new();
+        // 0x165 every 10 ms for a second, a field changing in every one.
+        let lines = (0..100).filter(|k| l.due(true, k * 10)).count() as u64;
+        assert_eq!(lines, 1000 / GEAR_LOG_INTERVAL_MS);
     }
 
     #[test]

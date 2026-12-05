@@ -114,8 +114,13 @@ Several places enumerate gauges together: `GaugeKind` (including `ALL` and the s
 the task that fills that field, and the scenarios in `sim/src/main.rs`.
 
 ### Implementation planning
+- These gauges are designed for use in a USDM 2016 Mazda MX-5 Miata, commonly known as an ND1,
+  with a six speed manual transmission. The ND series (4th generation Miata) are all very
+  similar, so some CAN data will overlap between ND1, ND2, and ND3 cars.
 - When adding or modifying a gauge using CAN inputs, start by referencing the following resources,
   then search for any other relevant CAN information you need. Try to verify the information from
-  multiple sources if possible, and ask if you are unsure about any details.
+  multiple sources if possible, and ask if unsure about any details.
+  - https://github.com/takakka/CAN_DBC_MAZDA_MX-5_2015
   - https://github.com/gitgc/mx5-miata-nd2-obd-can
   - https://github.com/berumiya/CAN_DBC_6thGenMazda
+  - https://github.com/Ban-Hammer/MazdaESP-eedometer

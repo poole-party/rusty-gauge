@@ -20,6 +20,7 @@ pub mod cst9217;
 pub mod demo;
 pub mod dial;
 pub mod font;
+pub mod gear;
 pub mod gauges;
 pub mod geom;
 pub mod menu;

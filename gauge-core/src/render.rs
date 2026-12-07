@@ -19,7 +19,7 @@ use crate::raster::{self, Mask, coverage, polar};
 use crate::{HEIGHT, WIDTH, px, px_i};
 
 // Layout of the center area, relative to the dial center. From the top: the
-// readout, the DEMO badge (in demo mode), the units, then the gauge's name.
+// readout, the units, the gauge's name, then the demo badge (in demo mode).
 // Lengths are given at the 480 px design size and scaled with `px`/`px_i`.
 // `cargo run -p sim` prints the text widths these depend on, and the tests
 // check that nothing collides with the tick numbers.
@@ -37,11 +37,11 @@ const NAME_BASELINE: i32 = C_Y + px_i(190.0);
 const UNITS_GAP: i32 = px_i(25.0);
 const UNITS_BASELINE: i32 = NAME_BASELINE - font::GAUGE_NAME.cap_height - UNITS_GAP;
 const UNITS_TOP: i32 = UNITS_BASELINE - font::LABEL.cap_height;
-/// Midway between the readout's baseline and the top of the units.
-const BADGE_CY: f32 = (READOUT_BASELINE + UNITS_TOP) as f32 / 2.0;
-const BADGE_HALF_W: f32 = px(52.0);
-const BADGE_HALF_H: f32 = px(17.0);
-const BADGE_OUTLINE: f32 = px(2.0);
+/// The demo badge, a gold disc with a "D" cut out of it, sits centered below
+/// the name, separated from its baseline by this gap.
+const BADGE_GAP: f32 = px(11.0);
+const BADGE_R: f32 = px(15.0);
+const BADGE_CY: f32 = NAME_BASELINE as f32 + BADGE_GAP + BADGE_R;
 
 /// Everything dynamic on a gauge screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,7 +49,7 @@ pub struct View {
     /// Lit segments, as a half-open index range.
     pub lit: (usize, usize),
     pub readout: Readout,
-    /// Show the DEMO badge.
+    /// Show the demo badge.
     pub demo: bool,
 }
 
@@ -263,18 +263,20 @@ fn draw_readout(cv: &mut Canvas, r: &Readout, clip: Rect) {
 }
 
 fn badge_rect() -> Rect {
-    Rect::bounding(CX - BADGE_HALF_W, BADGE_CY - BADGE_HALF_H, CX + BADGE_HALF_W, BADGE_CY + BADGE_HALF_H).expand(1)
+    Rect::bounding(CX - BADGE_R, BADGE_CY - BADGE_R, CX + BADGE_R, BADGE_CY + BADGE_R).expand(1)
 }
 
 fn draw_badge(cv: &mut Canvas, clip: Rect) {
     cv.shade(badge_rect(), clip, |x, y| {
-        let outer = raster::sdf_round_rect(x, y, CX, BADGE_CY, BADGE_HALF_W, BADGE_HALF_H, BADGE_HALF_H);
-        // Ring = inside the outer shape and outside the inner one.
-        let ring = outer.max(-(outer + BADGE_OUTLINE));
-        Some((color::GOLD, coverage(ring)))
+        let (dx, dy) = (x - CX, y - BADGE_CY);
+        Some((color::GOLD, coverage(libm::sqrtf(dx * dx + dy * dy) - BADGE_R)))
     });
-    let baseline = BADGE_CY as i32 + font::LABEL.cap_height / 2;
-    font::LABEL.draw(cv, "DEMO", C_X, baseline, Align::Center, color::GOLD, clip);
+    // Center the letter's ink rather than its advance, which has more room on
+    // one side than the other.
+    let ink = font::LABEL.ink_rect("D", 0, 0, Align::Left);
+    let x = libm::roundf(CX - (ink.x0 + ink.x1) as f32 / 2.0) as i32;
+    let baseline = libm::roundf(BADGE_CY - (ink.y0 + ink.y1) as f32 / 2.0) as i32;
+    font::LABEL.draw(cv, "D", x, baseline, Align::Left, color::BLACK, clip);
 }
 
 /// Where a tick number goes: its center x and baseline. The number's box is
@@ -477,6 +479,42 @@ mod tests {
             }
             std::println!("{:?}: closest gap {closest:.1} px", spec.kind);
         }
+    }
+
+    /// The badge sits low on the screen, close to the round panel's edge and
+    /// between the ends of the track. It must stay on screen wherever the
+    /// pixel shift moves it, and keep clear of every segment's slice of track
+    /// and lit block.
+    #[test]
+    fn badge_stays_on_screen_and_clear_of_segments() {
+        const MIN_GAP: f32 = px(8.0);
+        // The panel shows only the circle inscribed in it, and the pixel shift
+        // can move the badge anywhere within this box. Both are convex, so the
+        // box is inside the circle if its corners are.
+        let reach = badge_rect().expand(crate::pixel_shift::MAX_OFFSET);
+        let visible_r = CX.min(CY);
+        let mut edge_room = f32::MAX;
+        for (x, y) in [(reach.x0, reach.y0), (reach.x1, reach.y0), (reach.x0, reach.y1), (reach.x1, reach.y1)] {
+            let (dx, dy) = (x as f32 - CX, y as f32 - CY);
+            let room = visible_r - libm::sqrtf(dx * dx + dy * dy);
+            edge_room = edge_room.min(room);
+            assert!(room >= 0.0, "shifted badge {reach:?} reaches {:.1} px past the panel's edge at ({x},{y})", -room);
+        }
+
+        let r = Renderer::new(leak_buf());
+        let mut closest = f32::MAX;
+        for (what, masks) in [("slice", &r.slices), ("block", &r.blocks)] {
+            for (i, m) in masks.iter().enumerate() {
+                let w = m.rect.width();
+                for (k, _) in m.data.iter().enumerate().filter(|&(_, &c)| c > 0) {
+                    let p = Rect::from_xywh(m.rect.x0 + k as i32 % w, m.rect.y0 + k as i32 / w, 1, 1);
+                    let d = gap(&badge_rect(), &p);
+                    closest = closest.min(d);
+                    assert!(d >= MIN_GAP, "badge {:?} is {d:.1} px from {what} {i} at {p:?}", badge_rect());
+                }
+            }
+        }
+        std::println!("badge: {edge_room:.1} px from the panel's edge at full shift, {closest:.1} px from the nearest segment");
     }
 
     #[test]

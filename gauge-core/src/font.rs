@@ -139,7 +139,7 @@ mod tests {
         for c in "0123456789.".chars() {
             assert!(READOUT_SMALL.glyph(c).is_some());
         }
-        for c in "PSI DEMO \u{b0}F".chars() {
+        for c in "PSI D \u{b0}F".chars() {
             assert!(LABEL.glyph(c).is_some(), "LABEL missing {c:?}");
         }
         for c in "OIL TEMP BOOST".chars() {

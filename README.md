@@ -35,7 +35,7 @@ pins, power-up order and panel size.
   at a time, so drag the list up or down to reach the rest. The menu opens with the active
   gauge in view, and options fade out at the top or bottom while more are hidden beyond.
 - **Demo mode** sweeps the active gauge from minimum to maximum and back every 30 s. A gold
-  `DEMO` badge shows while it is on. Demo always starts off at power-up.
+  disc with a `D` shows below the gauge's name while it is on. Demo always starts off at power-up.
 - The last selected gauge is remembered across power cycles.
 - With no reading (ADC missing, open or shorted sensor, or no valid frame on the CAN bus for
   500 ms for RPM or MAP, or 2 s for coolant or barometric pressure) the readout shows `- -` and

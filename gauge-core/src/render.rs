@@ -481,6 +481,42 @@ mod tests {
         }
     }
 
+    /// The badge sits low on the screen, close to the round panel's edge and
+    /// between the ends of the track. It must stay on screen wherever the
+    /// pixel shift moves it, and keep clear of every segment's slice of track
+    /// and lit block.
+    #[test]
+    fn badge_stays_on_screen_and_clear_of_segments() {
+        const MIN_GAP: f32 = px(8.0);
+        // The panel shows only the circle inscribed in it, and the pixel shift
+        // can move the badge anywhere within this box. Both are convex, so the
+        // box is inside the circle if its corners are.
+        let reach = badge_rect().expand(crate::pixel_shift::MAX_OFFSET);
+        let visible_r = CX.min(CY);
+        let mut edge_room = f32::MAX;
+        for (x, y) in [(reach.x0, reach.y0), (reach.x1, reach.y0), (reach.x0, reach.y1), (reach.x1, reach.y1)] {
+            let (dx, dy) = (x as f32 - CX, y as f32 - CY);
+            let room = visible_r - libm::sqrtf(dx * dx + dy * dy);
+            edge_room = edge_room.min(room);
+            assert!(room >= 0.0, "shifted badge {reach:?} reaches {:.1} px past the panel's edge at ({x},{y})", -room);
+        }
+
+        let r = Renderer::new(leak_buf());
+        let mut closest = f32::MAX;
+        for (what, masks) in [("slice", &r.slices), ("block", &r.blocks)] {
+            for (i, m) in masks.iter().enumerate() {
+                let w = m.rect.width();
+                for (k, _) in m.data.iter().enumerate().filter(|&(_, &c)| c > 0) {
+                    let p = Rect::from_xywh(m.rect.x0 + k as i32 % w, m.rect.y0 + k as i32 / w, 1, 1);
+                    let d = gap(&badge_rect(), &p);
+                    closest = closest.min(d);
+                    assert!(d >= MIN_GAP, "badge {:?} is {d:.1} px from {what} {i} at {p:?}", badge_rect());
+                }
+            }
+        }
+        std::println!("badge: {edge_room:.1} px from the panel's edge at full shift, {closest:.1} px from the nearest segment");
+    }
+
     #[test]
     fn lit_track_is_fully_hidden() {
         // With every segment lit, no grey track pixel may survive anywhere in

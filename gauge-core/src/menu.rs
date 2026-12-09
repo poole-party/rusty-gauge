@@ -3,7 +3,9 @@
 //!
 //! A page's options pick a gauge, toggle a setting, or open another page.
 //! Pages opened from another one show a fixed BACK header at the top and start
-//! their list one row lower.
+//! their list one row lower. A setting's row shows its value at the right,
+//! following the panel's curved right edge but never starting left of the
+//! middle; a value too long for that fades out towards the edge.
 //!
 //! The options sit between a top and a bottom limit. When there are more than
 //! fit, dragging scrolls them, stopping hard when the first or last option
@@ -28,6 +30,9 @@ pub enum MenuItem {
     Gauge(GaugeKind),
     /// Turns demo mode on or off.
     Demo,
+    /// Makes this the hot swap gauge (or none) and goes back to the page
+    /// underneath.
+    HotSwap(Option<GaugeKind>),
     /// Opens a page over this one.
     Open(&'static Page),
     /// The fixed header's button, back to the page underneath. Pages don't
@@ -58,6 +63,16 @@ impl core::fmt::Debug for Page {
     }
 }
 
+/// What the menu shows lit, and the values its rows show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct State {
+    /// The active gauge, lit on the main page.
+    pub active: GaugeKind,
+    /// The gauge a double tap swaps to, if one is chosen.
+    pub hot_swap: Option<GaugeKind>,
+    pub demo: bool,
+}
+
 /// The page the menu opens on.
 pub static MAIN: Page = Page {
     label: "MENU",
@@ -70,7 +85,19 @@ pub static MAIN: Page = Page {
     ],
 };
 
-pub static SETTINGS: Page = Page { label: "SETTINGS", rows: &[MenuItem::Demo] };
+pub static SETTINGS: Page = Page { label: "SETTINGS", rows: &[MenuItem::Demo, MenuItem::Open(&HOT_SWAP)] };
+
+/// The choices for the gauge a double tap swaps to.
+pub static HOT_SWAP: Page = Page {
+    label: "HOT SWAP",
+    rows: &[
+        MenuItem::HotSwap(None),
+        MenuItem::HotSwap(Some(GaugeKind::Boost)),
+        MenuItem::HotSwap(Some(GaugeKind::OilTemp)),
+        MenuItem::HotSwap(Some(GaugeKind::Coolant)),
+        MenuItem::HotSwap(Some(GaugeKind::Tach)),
+    ],
+};
 
 // Sizes at the 480 px design size, scaled to the panel.
 // Each option is a stadium-shaped pill running from near the panel's left edge
@@ -99,6 +126,9 @@ const LEFT_EDGE_R: f32 = dial::BLOCK_R_OUT;
 const LABEL_INSET: f32 = px(18.0);
 /// How much of the gauge shows through behind the menu (0–255).
 const BACKDROP_KEEP: u8 = 56;
+/// A selected option's pill, and a chosen gauge's name: darker than the
+/// dial's warning red, which stays the brightest red on screen.
+const SELECTED: Color = color::rgb(0xC7, 0x17, 0x17);
 /// Half the stroke of the BACK header's chevron, to match the MENU letters.
 const CHEVRON_HALF_W: f32 = px(2.75);
 /// Space between the chevron and BACK.
@@ -122,14 +152,18 @@ struct Pill {
     baseline: i32,
 }
 
+/// The left end of an option's pill centered at height `cy`: its left end cap
+/// (a half circle of radius PILL_HALF_H) pushed as far left as it goes while
+/// staying inside LEFT_EDGE_R. Past the curve's reach, which only options
+/// scrolled mostly out of view get to, it keeps to its end.
+fn left_end(cy: f32) -> f32 {
+    let (r, dy) = (LEFT_EDGE_R - PILL_HALF_H, cy - CY);
+    CX - libm::sqrtf((r * r - dy * dy).max(0.0)) - PILL_HALF_H
+}
+
 impl Pill {
     fn new(cy: f32, label: &str) -> Self {
-        // Push the left end cap (a half circle of radius PILL_HALF_H) as far
-        // left as it goes while staying inside LEFT_EDGE_R. Past the curve's
-        // reach, which only options scrolled mostly out of view get to, keep
-        // to its end.
-        let (r, dy) = (LEFT_EDGE_R - PILL_HALF_H, cy - CY);
-        let x0 = CX - libm::sqrtf((r * r - dy * dy).max(0.0)) - PILL_HALF_H;
+        let x0 = left_end(cy);
         let text_x = libm::roundf(x0 + LABEL_INSET) as i32;
         let baseline = cy as i32 + font::MENU.cap_height / 2;
         // End as far past the last letter as the first letter is from the left
@@ -156,6 +190,46 @@ impl Pill {
     }
 }
 
+/// Where a row centered at height `cy` shows its value: right-aligned to
+/// `right`, which mirrors where labels start on the left, but never starting
+/// left of the middle of the panel. A value too long for that starts at the
+/// middle and fades out towards `right`, where it is cut off.
+struct Value {
+    /// Where the text is drawn from.
+    text_x: i32,
+    baseline: i32,
+    /// The right limit.
+    right: f32,
+    /// How far the text would run past `right`; 0 when it fits.
+    overflow: f32,
+    /// Every pixel the value draws on: its ink, cut off at `right`.
+    rect: Rect,
+}
+
+impl Value {
+    fn new(cy: f32, text: &str) -> Self {
+        let right = 2.0 * CX - (left_end(cy) + LABEL_INSET);
+        let baseline = cy as i32 + font::MENU.cap_height / 2;
+        let ink = font::MENU.ink_rect(text, 0, baseline, Align::Left);
+        let (start, end) = (libm::roundf(CX) as i32, libm::roundf(right) as i32);
+        let (text_x, overflow) = if end - ink.width() >= start {
+            (end - ink.x1, 0.0)
+        } else {
+            let text_x = start - ink.x0;
+            (text_x, (text_x + ink.x1) as f32 - right)
+        };
+        let ink = ink.offset(text_x, 0);
+        let rect = Rect::new(ink.x0, ink.y0, ink.x1.min(end), ink.y1);
+        Value { text_x, baseline, right, overflow, rect }
+    }
+
+    /// How opaque the value is at `x`, from 0 to 1: the list's fade towards a
+    /// limit, here the right one, deepening with the overflow.
+    fn opacity(&self, x: f32) -> f32 {
+        edge_opacity(self.overflow, self.right - x)
+    }
+}
+
 /// The BACK header: a left-pointing chevron, then `BACK`, centered on the
 /// panel in the top row's place. It doesn't scroll or fade.
 struct Header {
@@ -179,7 +253,7 @@ impl Header {
         let mid_y = baseline as f32 - cap as f32 / 2.0;
         let reach = cap as f32 / 2.0 - CHEVRON_HALF_W;
         let chevron_w = reach + 2.0 * CHEVRON_HALF_W;
-        let text = font::MENU.ink_rect(label(MenuItem::Back, false), 0, baseline, Align::Left);
+        let text = font::MENU.ink_rect(label(MenuItem::Back), 0, baseline, Align::Left);
         let left = CX - (chevron_w + CHEVRON_GAP + text.width() as f32) / 2.0;
         let tip_x = left + CHEVRON_HALF_W;
         let text_x = libm::roundf(left + chevron_w + CHEVRON_GAP) as i32 - text.x0;
@@ -201,22 +275,52 @@ impl Header {
 
     /// Every pixel the header draws on.
     fn rect(&self) -> Rect {
-        let text = font::MENU.ink_rect(label(MenuItem::Back, false), self.text_x, self.baseline, Align::Left);
+        let text = font::MENU.ink_rect(label(MenuItem::Back), self.text_x, self.baseline, Align::Left);
         self.chevron_rect().union(&text)
     }
 }
 
+/// A gauge's name, as the menu writes it.
+fn gauge_name(kind: GaugeKind) -> &'static str {
+    match kind {
+        GaugeKind::Boost => "BOOST",
+        GaugeKind::OilTemp => "OIL TEMP",
+        GaugeKind::Tach => "TACH",
+        GaugeKind::Coolant => "COOLANT",
+    }
+}
+
 /// The text on `item`'s pill.
-fn label(item: MenuItem, demo: bool) -> &'static str {
+fn label(item: MenuItem) -> &'static str {
     match item {
-        MenuItem::Gauge(GaugeKind::Boost) => "BOOST",
-        MenuItem::Gauge(GaugeKind::OilTemp) => "OIL TEMP",
-        MenuItem::Gauge(GaugeKind::Tach) => "TACH",
-        MenuItem::Gauge(GaugeKind::Coolant) => "COOLANT",
-        MenuItem::Demo if demo => "DEMO: ON",
-        MenuItem::Demo => "DEMO: OFF",
+        MenuItem::Gauge(kind) | MenuItem::HotSwap(Some(kind)) => gauge_name(kind),
+        MenuItem::HotSwap(None) => "NONE",
+        MenuItem::Demo => "DEMO",
         MenuItem::Open(page) => page.label,
         MenuItem::Back => "BACK",
+    }
+}
+
+/// The value `item`'s row shows at the right, and its color, if it shows
+/// one: a setting that is on or chosen is colored, one that isn't is white.
+fn value(item: MenuItem, state: &State) -> Option<(&'static str, Color)> {
+    match item {
+        MenuItem::Demo if state.demo => Some(("ON", color::GOLD)),
+        MenuItem::Demo => Some(("OFF", color::WHITE)),
+        MenuItem::Open(page) if *page == HOT_SWAP => Some(match state.hot_swap {
+            Some(kind) => (gauge_name(kind), SELECTED),
+            None => ("NONE", color::WHITE),
+        }),
+        _ => None,
+    }
+}
+
+/// Whether `item` is lit (drawn as a filled pill) in `state`.
+fn lit(item: MenuItem, state: &State) -> bool {
+    match item {
+        MenuItem::Gauge(kind) => kind == state.active,
+        MenuItem::HotSwap(kind) => kind == state.hot_swap,
+        MenuItem::Demo | MenuItem::Open(_) | MenuItem::Back => false,
     }
 }
 
@@ -268,20 +372,20 @@ pub struct Menu {
 
 impl Menu {
     /// `page` as the first the menu shows: no BACK header.
-    pub fn root(page: &'static Page, active: GaugeKind) -> Self {
-        Self::new(page, active, false)
+    pub fn root(page: &'static Page, state: &State) -> Self {
+        Self::new(page, state, false)
     }
 
     /// `page` opened from another: the BACK header, and the list below it.
-    pub fn child(page: &'static Page, active: GaugeKind) -> Self {
-        Self::new(page, active, true)
+    pub fn child(page: &'static Page, state: &State) -> Self {
+        Self::new(page, state, true)
     }
 
-    /// Scrolled to bring the `active` gauge's option, if the page has one, as
+    /// Scrolled to bring the option lit in `state`, if the page has one, as
     /// near the middle as the limits allow; otherwise at the top.
-    fn new(page: &'static Page, active: GaugeKind, back: bool) -> Self {
+    fn new(page: &'static Page, state: &State, back: bool) -> Self {
         let mut menu = Self { page, back, scroll: 0.0 };
-        if let Some(i) = page.rows.iter().position(|&it| it == MenuItem::Gauge(active)) {
+        if let Some(i) = page.rows.iter().position(|&it| lit(it, state)) {
             menu.center_on(i);
         }
         menu
@@ -337,8 +441,8 @@ impl Menu {
         })
     }
 
-    fn pill(&self, i: usize, demo: bool) -> Pill {
-        Pill::new(self.row_y(i), label(self.page.rows[i], demo))
+    fn pill(&self, i: usize) -> Pill {
+        Pill::new(self.row_y(i), label(self.page.rows[i]))
     }
 
     /// How opaque the list is at height `y`, from 0 to 1.
@@ -347,22 +451,23 @@ impl Menu {
         edge_opacity(self.scroll, y - self.top()) * edge_opacity(below, VIEW_BOTTOM - y)
     }
 
-    /// The pixel at the center of `item`'s pill (or of the BACK header), as
-    /// drawn with demo mode `demo`, or `None` if that is not on screen.
-    pub fn button_center(&self, item: MenuItem, demo: bool) -> Option<(i32, i32)> {
+    /// The pixel at the center of `item`'s pill (or of the BACK header), or
+    /// `None` if that is not on screen.
+    pub fn button_center(&self, item: MenuItem) -> Option<(i32, i32)> {
         if item == MenuItem::Back {
             return self.back.then_some((CX as i32, HEADER_Y as i32));
         }
         let i = self.page.rows.iter().position(|&it| it == item)?;
-        let (x, y) = self.pill(i, demo).center();
+        let (x, y) = self.pill(i).center();
         (self.top()..VIEW_BOTTOM).contains(&y).then_some((x as i32, y as i32))
     }
 
-    /// The option tapped at `(x, y)`, if any, on the menu as drawn with demo
-    /// mode `demo`: the one whose row (its full height, between the limits)
-    /// holds `y`, if `x` is left of the right end of its pill. On a page with
-    /// the BACK header, everything above the list is BACK.
-    pub fn hit_test(&self, x: i32, y: i32, demo: bool) -> Option<MenuItem> {
+    /// The option tapped at `(x, y)`, if any, on the menu as drawn in
+    /// `state`: the one whose row (its full height, between the limits)
+    /// holds `y`, if `x` is left of the right end of its pill or the row
+    /// shows a value (then the whole row's width is its). On a page with the
+    /// BACK header, everything above the list is BACK.
+    pub fn hit_test(&self, x: i32, y: i32, state: &State) -> Option<MenuItem> {
         let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
         if self.back && y < self.top() {
             return Some(MenuItem::Back);
@@ -372,76 +477,99 @@ impl Menu {
         }
         let i = libm::floorf((y - self.top() + self.scroll) / PITCH) as usize;
         let rows = self.page.rows;
-        (i < rows.len() && x <= self.pill(i, demo).x1).then(|| rows[i])
+        (i < rows.len() && (x <= self.pill(i).x1 || value(rows[i], state).is_some())).then(|| rows[i])
     }
 
-    /// Whether option `i` is lit, with the `active` gauge and demo mode
-    /// `demo`, and the color it lights in.
-    fn style(&self, i: usize, active: GaugeKind, demo: bool) -> (bool, Color) {
-        match self.page.rows[i] {
-            MenuItem::Gauge(kind) => (kind == active, color::AZURE),
-            MenuItem::Demo => (demo, color::GOLD),
-            MenuItem::Open(_) | MenuItem::Back => (false, color::WHITE),
-        }
+    /// Whether option `i` is lit in `state`, and the color it lights in.
+    fn style(&self, i: usize, state: &State) -> (bool, Color) {
+        let item = self.page.rows[i];
+        let accent = match item {
+            MenuItem::Gauge(_) | MenuItem::HotSwap(_) => SELECTED,
+            MenuItem::Demo | MenuItem::Open(_) | MenuItem::Back => color::WHITE,
+        };
+        (lit(item, state), accent)
     }
 
-    /// Every pixel option `i` draws on: its pill when lit, else its label.
-    fn ink_bounds(&self, i: usize, active: GaugeKind, demo: bool) -> Rect {
-        let p = self.pill(i, demo);
-        let r = match self.style(i, active, demo) {
+    /// Every pixel option `i` draws on, but for its value: its pill when lit,
+    /// else its label.
+    fn ink_bounds(&self, i: usize, state: &State) -> Rect {
+        let p = self.pill(i);
+        let r = match self.style(i, state) {
             (true, _) => p.bounds(),
-            (false, _) => font::MENU.ink_rect(label(self.page.rows[i], demo), p.text_x, p.baseline, Align::Left),
+            (false, _) => font::MENU.ink_rect(label(self.page.rows[i]), p.text_x, p.baseline, Align::Left),
         };
         r.intersect(&self.view_rect())
     }
 
-    /// What to redraw to turn `old`, on screen as drawn with demo mode
-    /// `old_demo`, into this menu with demo mode `demo` (both with the
-    /// `active` gauge): where each option was and where it now is. Everywhere
-    /// else shows the dimmed gauge either way. The BACK header is the same
-    /// on every page that has it, so it counts only when it comes or goes.
-    pub fn changes(&self, old: &Menu, old_demo: bool, active: GaugeKind, demo: bool) -> Rects {
+    /// Option `i`'s value as placed, and its text and color, if its row shows
+    /// one in `state`.
+    fn placed_value(&self, i: usize, state: &State) -> Option<(Value, &'static str, Color)> {
+        let (text, color) = value(self.page.rows[i], state)?;
+        Some((Value::new(self.row_y(i), text), text, color))
+    }
+
+    /// Every pixel option `i`'s value draws on in `state`; nothing if its row
+    /// shows none.
+    fn value_bounds(&self, i: usize, state: &State) -> Rect {
+        self.placed_value(i, state).map_or(Rect::EMPTY, |(v, ..)| v.rect.intersect(&self.view_rect()))
+    }
+
+    /// What to redraw to turn `old`, on screen as drawn in `old_state`, into
+    /// this menu in `state`: where each option and value was and where it now
+    /// is. Everywhere else shows the dimmed gauge either way. The BACK header
+    /// is the same on every page that has it, so it counts only when it comes
+    /// or goes.
+    pub fn changes(&self, old: &Menu, old_state: &State, state: &State) -> Rects {
         let mut rects = Rects::EMPTY;
         if old.back != self.back {
             rects.add(old.header_rect());
             rects.add(self.header_rect());
         }
-        for (m, demo) in [(old, old_demo), (self, demo)] {
+        for (m, state) in [(old, old_state), (self, state)] {
             for i in m.in_view() {
-                rects.add(m.ink_bounds(i, active, demo));
+                rects.add(m.ink_bounds(i, state));
+                rects.add(m.value_bounds(i, state));
             }
         }
         rects
     }
 
     /// Draws the options over what is on screen (the dimmed gauge), clipped
-    /// to `clips`, with the `active` gauge's option (and DEMO, when on) lit.
+    /// to `clips`, as `state` lights them and with the values it gives.
     /// `labels` keeps their text from one frame to the next.
-    pub fn draw(&self, cv: &mut Canvas, labels: &mut Labels, active: GaugeKind, demo: bool, clips: &[Rect]) {
+    pub fn draw(&self, cv: &mut Canvas, labels: &mut Labels, state: &State, clips: &[Rect]) {
         if self.back {
             let header = Header::new();
             let bounds = header.rect();
             if clips.iter().any(|c| c.intersects(&bounds)) {
-                let text = Placed { mask: labels.get(label(MenuItem::Back, demo)), x: header.text_x, y: header.baseline };
+                let text = Placed { mask: labels.get(label(MenuItem::Back)), x: header.text_x, y: header.baseline };
                 for clip in clips {
                     Self::draw_header(cv, &header, &text, clip.intersect(&bounds));
                 }
             }
         }
         for i in self.in_view() {
-            let bounds = self.ink_bounds(i, active, demo);
-            if !clips.iter().any(|c| c.intersects(&bounds)) {
-                continue;
+            let bounds = self.ink_bounds(i, state);
+            if clips.iter().any(|c| c.intersects(&bounds)) {
+                let (lit, accent) = self.style(i, state);
+                let p = self.pill(i);
+                let text = Placed { mask: labels.get(label(self.page.rows[i])), x: p.text_x, y: p.baseline };
+                for clip in clips {
+                    let clip = clip.intersect(&bounds);
+                    if lit {
+                        self.draw_pill(cv, &p, &text, accent, clip);
+                    } else {
+                        self.draw_label(cv, &text, clip);
+                    }
+                }
             }
-            let (lit, accent) = self.style(i, active, demo);
-            let p = self.pill(i, demo);
-            let text = Placed { mask: labels.get(label(self.page.rows[i], demo)), x: p.text_x, y: p.baseline };
-            for clip in clips {
-                let clip = clip.intersect(&bounds);
-                if lit {
-                    self.draw_pill(cv, &p, &text, accent, clip);
-                } else {
-                    self.draw_label(cv, &text, clip);
+            let bounds = self.value_bounds(i, state);
+            if let Some((v, text, color)) = self.placed_value(i, state)
+                && clips.iter().any(|c| c.intersects(&bounds))
+            {
+                let text = Placed { mask: labels.get(text), x: v.text_x, y: v.baseline };
+                for clip in clips {
+                    self.draw_value(cv, &v, &text, color, clip.intersect(&bounds));
                 }
             }
         }
@@ -477,6 +605,19 @@ impl Menu {
         cv.shade(text.rect(), clip, |x, y| {
             let a = text.at(x, y) as u32;
             (a != 0).then(|| (color::WHITE, ((a * fade(y)) >> 8) as u8))
+        });
+    }
+
+    /// A row's value, in `color`, faded towards the list's limits like the
+    /// labels and towards the right limit when it overflows.
+    fn draw_value(&self, cv: &mut Canvas, v: &Value, text: &Placed, color: Color, clip: Rect) {
+        let mut fade = self.row_fade();
+        cv.shade(text.rect(), clip, |x, y| {
+            let a = text.at(x, y) as u32;
+            (a != 0).then(|| {
+                let a = (a * fade(y)) >> 8;
+                (color, ((a * (v.opacity(x) * 256.0 + 0.5) as u32) >> 8) as u8)
+            })
         });
     }
 
@@ -554,13 +695,17 @@ mod tests {
         rows: &[MenuItem::Gauge(GaugeKind::Boost), MenuItem::Gauge(GaugeKind::OilTemp), MenuItem::Gauge(GaugeKind::Tach), MenuItem::Demo],
     };
 
+    fn st(active: GaugeKind) -> State {
+        State { active, hot_swap: None, demo: false }
+    }
+
     fn long() -> Menu {
-        Menu::root(&LONG, GaugeKind::Boost)
+        Menu::root(&LONG, &st(GaugeKind::Boost))
     }
 
     /// The main page, scrolled to bring option `i` to the middle.
     fn showing(i: usize) -> Menu {
-        let mut m = Menu::root(&MAIN, GaugeKind::Boost);
+        let mut m = Menu::root(&MAIN, &st(GaugeKind::Boost));
         m.center_on(i);
         m
     }
@@ -568,40 +713,34 @@ mod tests {
     #[test]
     fn hit_testing() {
         for demo in [false, true] {
+            let s = State { demo, ..st(GaugeKind::Boost) };
             for (i, &item) in MAIN.rows.iter().enumerate() {
                 let m = showing(i);
-                let (x, y) = m.button_center(item, demo).expect("in view");
-                assert_eq!(m.hit_test(x, y, demo), Some(item));
+                let (x, y) = m.button_center(item).expect("in view");
+                assert_eq!(m.hit_test(x, y, &s), Some(item));
                 // The tap area runs from the screen's left edge to the pill's
                 // right end: just inside that hits, just outside misses.
-                let p = m.pill(i, demo);
+                let p = m.pill(i);
                 let (y, x1) = (p.cy as i32, p.x1 as i32);
-                assert_eq!(m.hit_test(0, y, demo), Some(item), "{item:?} at the left edge");
-                assert_eq!(m.hit_test(x1 - 2, y, demo), Some(item), "{item:?} right end");
-                assert_eq!(m.hit_test(x1 + 2, y, demo), None, "{item:?} past right end");
+                assert_eq!(m.hit_test(0, y, &s), Some(item), "{item:?} at the left edge");
+                assert_eq!(m.hit_test(x1 - 2, y, &s), Some(item), "{item:?} right end");
+                assert_eq!(m.hit_test(x1 + 2, y, &s), None, "{item:?} past right end");
                 // It fills the row's height: either side of the boundary with
                 // the next option is this one, then the next.
                 let edge = p.cy + PITCH / 2.0;
-                assert_eq!(m.hit_test(x, (edge - 1.0) as i32, demo), Some(item), "{item:?} bottom");
-                assert_eq!(m.hit_test(x, (edge + 0.5) as i32, demo), MAIN.rows.get(i + 1).copied(), "{item:?} below");
+                assert_eq!(m.hit_test(x, (edge - 1.0) as i32, &s), Some(item), "{item:?} bottom");
+                assert_eq!(m.hit_test(x, (edge + 0.5) as i32, &s), MAIN.rows.get(i + 1).copied(), "{item:?} below");
             }
         }
-        // On Settings, the longer DEMO: OFF pill ends beyond DEMO: ON's.
-        let m = Menu::child(&SETTINGS, GaugeKind::Boost);
-        let demo = SETTINGS.rows.iter().position(|&it| it == MenuItem::Demo).unwrap();
-        let (on, off) = (m.pill(demo, true), m.pill(demo, false));
-        assert!(off.x1 > on.x1 + 4.0);
-        assert_eq!(m.hit_test(off.x1 as i32 - 2, off.cy as i32, false), Some(MenuItem::Demo));
-        assert_eq!(m.hit_test(off.x1 as i32 - 2, off.cy as i32, true), None);
         // Above the main page's options, and to their right.
         let m = showing(0);
-        assert_eq!(m.hit_test(CX as i32, crate::px_i(30.0), false), None);
-        assert_eq!(m.hit_test(crate::px_i(460.0), CY as i32, false), None);
+        assert_eq!(m.hit_test(CX as i32, crate::px_i(30.0), &st(GaugeKind::Boost)), None);
+        assert_eq!(m.hit_test(crate::px_i(460.0), CY as i32, &st(GaugeKind::Boost)), None);
     }
 
     #[test]
     fn a_menu_that_fits_does_not_scroll() {
-        let mut m = Menu::root(&SHORT, GaugeKind::Tach);
+        let mut m = Menu::root(&SHORT, &st(GaugeKind::Tach));
         assert_eq!(m.max_scroll(), 0.0);
         m.drag(-200);
         assert_eq!(m.scroll, 0.0);
@@ -609,7 +748,7 @@ mod tests {
         assert_eq!(m.opacity(VIEW_TOP + 0.5), 1.0);
         assert_eq!(m.opacity(VIEW_BOTTOM - 0.5), 1.0);
         for i in 0..SHORT.rows.len() {
-            let p = m.pill(i, false);
+            let p = m.pill(i);
             assert!(p.cy - PILL_HALF_H >= VIEW_TOP && p.cy + PILL_HALF_H <= VIEW_BOTTOM, "option {i}");
         }
     }
@@ -617,10 +756,10 @@ mod tests {
     #[test]
     fn standard_menu_fits_without_scrolling() {
         for kind in GaugeKind::ALL {
-            let m = Menu::root(&MAIN, kind);
+            let m = Menu::root(&MAIN, &st(kind));
             assert_eq!(m.max_scroll(), 0.0, "{kind:?}");
             for &item in MAIN.rows {
-                let (_, y) = m.button_center(item, false).expect("every option in view");
+                let (_, y) = m.button_center(item).expect("every option in view");
                 assert_eq!(m.opacity(y as f32), 1.0, "{kind:?} {item:?}");
             }
         }
@@ -629,12 +768,12 @@ mod tests {
     #[test]
     fn tap_areas_meet_with_no_gap() {
         for kind in GaugeKind::ALL {
-            let m = Menu::root(&MAIN, kind);
+            let m = Menu::root(&MAIN, &st(kind));
             // Down a column inside every row, each pixel between the limits hits a
             // row, and the rows come in list order with no gap.
             let x = crate::px_i(120.0);
             let hits: Vec<MenuItem> = (libm::ceilf(VIEW_TOP) as i32..VIEW_BOTTOM as i32)
-                .map(|y| m.hit_test(x, y, false).unwrap_or_else(|| panic!("{kind:?}: no row at y = {y}")))
+                .map(|y| m.hit_test(x, y, &st(kind)).unwrap_or_else(|| panic!("{kind:?}: no row at y = {y}")))
                 .collect();
             let mut order = hits.clone();
             order.dedup();
@@ -687,13 +826,14 @@ mod tests {
         // Scrolled so the first option is mostly above the top limit.
         let mut m = long();
         m.drag(-(PITCH / 2.0 + 10.0) as i32);
-        let p = m.pill(0, false);
+        let p = m.pill(0);
         assert!(p.cy < VIEW_TOP && p.cy + PILL_HALF_H > VIEW_TOP);
         let x = ((p.x0 + p.x1) / 2.0) as i32;
-        assert_eq!(m.hit_test(x, VIEW_TOP as i32 + 3, false), Some(LONG.rows[0]));
-        assert_eq!(m.hit_test(x, VIEW_TOP as i32 - 3, false), None);
+        let s = st(GaugeKind::Boost);
+        assert_eq!(m.hit_test(x, VIEW_TOP as i32 + 3, &s), Some(LONG.rows[0]));
+        assert_eq!(m.hit_test(x, VIEW_TOP as i32 - 3, &s), None);
         // And it isn't drawn above the limit either.
-        assert!(m.changes(&m, false, GaugeKind::Boost, false).bounds().y0 >= VIEW_TOP as i32);
+        assert!(m.changes(&m, &s, &s).bounds().y0 >= VIEW_TOP as i32);
     }
 
     #[test]
@@ -713,13 +853,13 @@ mod tests {
         };
         for (i, &item) in DEEP.rows.iter().enumerate().skip(4) {
             let MenuItem::Gauge(kind) = item else { unreachable!() };
-            let m = Menu::root(&DEEP, kind);
+            let m = Menu::root(&DEEP, &st(kind));
             let y = m.row_y(i);
             assert!(y - PILL_HALF_H >= VIEW_TOP && y + PILL_HALF_H <= VIEW_BOTTOM, "{kind:?} at {y}");
             assert_eq!(m.opacity(y), 1.0, "{kind:?}");
         }
         // Boost can be scrolled to the middle.
-        assert_eq!(Menu::root(&DEEP, GaugeKind::Boost).row_y(4), CY);
+        assert_eq!(Menu::root(&DEEP, &st(GaugeKind::Boost)).row_y(4), CY);
     }
 
     #[test]
@@ -728,20 +868,18 @@ mod tests {
         // position, stays well inside the panel.
         let r = crate::WIDTH.min(crate::HEIGHT) as f32 / 2.0;
         let steps = 24;
-        for mut m in [long(), Menu::child(&LONG, GaugeKind::Boost)] {
+        for mut m in [long(), Menu::child(&LONG, &st(GaugeKind::Boost)), Menu::child(&HOT_SWAP, &st(GaugeKind::Boost))] {
             for step in 0..=steps {
                 m.scroll = m.max_scroll() * step as f32 / steps as f32;
-                for demo in [false, true] {
-                    for i in m.in_view() {
-                        let p = m.pill(i, demo);
-                        let b = p.bounds().intersect(&m.view_rect());
-                        for y in b.y0..b.y1 {
-                            for x in b.x0..b.x1 {
-                                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                                if p.sdf(fx, fy) <= 0.5 {
-                                    let d = libm::sqrtf((fx - CX) * (fx - CX) + (fy - CY) * (fy - CY));
-                                    assert!(d < r - px(4.0), "option {i} at scroll {} reaches {d:.1} px", m.scroll);
-                                }
+                for i in m.in_view() {
+                    let p = m.pill(i);
+                    let b = p.bounds().intersect(&m.view_rect());
+                    for y in b.y0..b.y1 {
+                        for x in b.x0..b.x1 {
+                            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                            if p.sdf(fx, fy) <= 0.5 {
+                                let d = libm::sqrtf((fx - CX) * (fx - CX) + (fy - CY) * (fy - CY));
+                                assert!(d < r - px(4.0), "option {i} at scroll {} reaches {d:.1} px", m.scroll);
                             }
                         }
                     }
@@ -752,16 +890,14 @@ mod tests {
 
     #[test]
     fn pills_hug_their_labels() {
-        let settings = Menu::child(&SETTINGS, GaugeKind::Boost);
+        let settings = Menu::child(&SETTINGS, &st(GaugeKind::Boost));
         let pills = MAIN.rows.iter().enumerate().map(|(i, &item)| (item, showing(i), i)).chain(SETTINGS.rows.iter().enumerate().map(|(i, &item)| (item, settings, i)));
         for (item, m, i) in pills {
-            for demo in [false, true] {
-                let p = m.pill(i, demo);
-                let ink = font::MENU.ink_rect(label(item, demo), p.text_x, p.baseline, Align::Left);
-                // Same gap either side of the text.
-                let (before, after) = (ink.x0 as f32 - p.x0, p.x1 - ink.x1 as f32);
-                assert!((before - after).abs() < 0.01, "{item:?}: {before} before, {after} after");
-            }
+            let p = m.pill(i);
+            let ink = font::MENU.ink_rect(label(item), p.text_x, p.baseline, Align::Left);
+            // Same gap either side of the text.
+            let (before, after) = (ink.x0 as f32 - p.x0, p.x1 - ink.x1 as f32);
+            assert!((before - after).abs() < 0.01, "{item:?}: {before} before, {after} after");
         }
     }
 
@@ -774,7 +910,7 @@ mod tests {
         let mut m = long();
         m.drag(-(PITCH * 1.5) as i32);
         dim(&mut cv);
-        m.draw(&mut cv, &mut Labels::new(), GaugeKind::OilTemp, false, &[SCREEN]);
+        m.draw(&mut cv, &mut Labels::new(), &st(GaugeKind::OilTemp), &[SCREEN]);
         let dimmed = color::darken(color::WHITE, BACKDROP_KEEP);
         let view = m.view_rect();
         for y in (0..crate::HEIGHT as i32).filter(|&y| y < view.y0 || y >= view.y1) {
@@ -791,29 +927,39 @@ mod tests {
     fn cached_labels_land_where_the_font_draws_them() {
         let (w, h) = (crate::WIDTH, crate::HEIGHT);
         let mut checked = Vec::new();
-        // The main page as it opens on each gauge, and Settings. Between
-        // them, these show every option's label unlit and clear of the fades.
+        // The main page and Settings as they open on each gauge, and the hot
+        // swap page as it opens on each choice. Between them, these show
+        // every option's label unlit and clear of the fades.
+        let mut cases = Vec::new();
         for active in GaugeKind::ALL {
-            for m in [Menu::root(&MAIN, active), Menu::child(&SETTINGS, active)] {
+            let s = st(active);
+            cases.extend([(Menu::root(&MAIN, &s), s), (Menu::child(&SETTINGS, &s), s)]);
+        }
+        for hot_swap in core::iter::once(None).chain(GaugeKind::ALL.map(Some)) {
+            let s = State { hot_swap, ..st(GaugeKind::Boost) };
+            cases.push((Menu::child(&HOT_SWAP, &s), s));
+        }
+        for (m, s) in cases {
+            {
                 let view = m.view_rect();
                 let draw = |labels: &mut Labels| {
                     let mut fb = alloc::vec![color::BLACK; w * h];
-                    m.draw(&mut Canvas::new(&mut fb, w, h), labels, active, false, &[SCREEN]);
+                    m.draw(&mut Canvas::new(&mut fb, w, h), labels, &s, &[SCREEN]);
                     fb
                 };
                 // Drawing from a warm cache gives the same as from a cold one.
                 let mut labels = Labels::new();
                 let cold = draw(&mut labels);
                 let warm = draw(&mut labels);
-                assert!(cold == warm, "{active:?}");
+                assert!(cold == warm, "{s:?}");
                 // And each unlit label clear of the fades is exactly what the
                 // font draws at that spot.
                 for i in m.in_view() {
-                    let (item, p) = (m.page.rows[i], m.pill(i, false));
-                    let text = label(item, false);
+                    let (item, p) = (m.page.rows[i], m.pill(i));
+                    let text = label(item);
                     let ink = font::MENU.ink_rect(text, p.text_x, p.baseline, Align::Left);
                     let opaque = (ink.y0..ink.y1).all(|y| m.opacity(y as f32 + 0.5) == 1.0);
-                    if m.style(i, active, false).0 || ink.y0 < view.y0 || ink.y1 > view.y1 || !opaque {
+                    if m.style(i, &s).0 || ink.y0 < view.y0 || ink.y1 > view.y1 || !opaque {
                         continue;
                     }
                     let mut fb = alloc::vec![color::BLACK; w * h];
@@ -822,14 +968,14 @@ mod tests {
                     for y in ink.y0..ink.y1 {
                         for x in ink.x0..ink.x1 {
                             let got = warm[y as usize * w + x as usize];
-                            assert_eq!(got, cv.get(x, y), "{item:?} at ({x}, {y}), opened on {active:?}");
+                            assert_eq!(got, cv.get(x, y), "{item:?} at ({x}, {y}), opened in {s:?}");
                         }
                     }
                     checked.push(item);
                 }
             }
         }
-        for &item in MAIN.rows.iter().chain(SETTINGS.rows) {
+        for &item in MAIN.rows.iter().chain(SETTINGS.rows).chain(HOT_SWAP.rows) {
             assert!(checked.contains(&item), "{item:?}'s label was never checked");
         }
     }
@@ -838,38 +984,44 @@ mod tests {
     fn the_pages() {
         use GaugeKind::*;
         assert_eq!(MAIN.rows, [MenuItem::Gauge(Boost), MenuItem::Gauge(OilTemp), MenuItem::Gauge(Coolant), MenuItem::Gauge(Tach), MenuItem::Open(&SETTINGS)]);
-        assert_eq!(SETTINGS.rows, [MenuItem::Demo]);
-        assert_eq!(label(MenuItem::Open(&SETTINGS), false), "SETTINGS");
-        assert_eq!(label(MenuItem::Back, false), "BACK");
+        assert_eq!(SETTINGS.rows, [MenuItem::Demo, MenuItem::Open(&HOT_SWAP)]);
+        assert_eq!(HOT_SWAP.rows, [MenuItem::HotSwap(None), MenuItem::HotSwap(Some(Boost)), MenuItem::HotSwap(Some(OilTemp)), MenuItem::HotSwap(Some(Coolant)), MenuItem::HotSwap(Some(Tach))]);
+        assert_eq!(label(MenuItem::Open(&SETTINGS)), "SETTINGS");
+        assert_eq!(label(MenuItem::Open(&HOT_SWAP)), "HOT SWAP");
+        assert_eq!(label(MenuItem::HotSwap(None)), "NONE");
+        assert_eq!(label(MenuItem::HotSwap(Some(Coolant))), "COOLANT");
+        assert_eq!(label(MenuItem::Back), "BACK");
     }
 
     #[test]
     fn child_pages_leave_the_top_row_to_back() {
-        let (root, child) = (Menu::root(&MAIN, GaugeKind::Boost), Menu::child(&SETTINGS, GaugeKind::Boost));
+        let s = st(GaugeKind::Boost);
+        let (root, child) = (Menu::root(&MAIN, &s), Menu::child(&SETTINGS, &s));
         // DEMO sits directly under the header.
-        let (_, y) = child.button_center(MenuItem::Demo, false).unwrap();
+        let (_, y) = child.button_center(MenuItem::Demo).unwrap();
         assert!((y as f32 - (CHILD_VIEW_TOP + PITCH / 2.0)).abs() <= 1.0);
         // Everything above the list is BACK, all the way across.
         for x in [2, CX as i32, crate::WIDTH as i32 - 3] {
             for y in [2, HEADER_Y as i32, CHILD_VIEW_TOP as i32 - 1] {
-                assert_eq!(child.hit_test(x, y, false), Some(MenuItem::Back), "({x}, {y})");
+                assert_eq!(child.hit_test(x, y, &s), Some(MenuItem::Back), "({x}, {y})");
             }
         }
-        assert_eq!(child.button_center(MenuItem::Back, false), Some((CX as i32, HEADER_Y as i32)));
+        assert_eq!(child.button_center(MenuItem::Back), Some((CX as i32, HEADER_Y as i32)));
         // The root has no BACK.
-        assert_eq!(root.hit_test(CX as i32, 2, false), None);
-        assert_eq!(root.button_center(MenuItem::Back, false), None);
+        assert_eq!(root.hit_test(CX as i32, 2, &s), None);
+        assert_eq!(root.button_center(MenuItem::Back), None);
         // A short child list doesn't scroll, and below its last row is empty.
         assert_eq!(child.max_scroll(), 0.0);
-        assert_eq!(child.hit_test(crate::px_i(120.0), (y as f32 + PITCH) as i32, false), None);
+        let (_, last) = child.button_center(*SETTINGS.rows.last().unwrap()).unwrap();
+        assert_eq!(child.hit_test(crate::px_i(120.0), (last as f32 + PITCH) as i32, &s), None);
     }
 
     #[test]
     fn back_header_sits_centered_above_the_list() {
         let (w, h) = (crate::WIDTH, crate::HEIGHT);
-        let child = Menu::child(&SETTINGS, GaugeKind::Boost);
+        let child = Menu::child(&SETTINGS, &st(GaugeKind::Boost));
         let mut fb = alloc::vec![color::BLACK; w * h];
-        child.draw(&mut Canvas::new(&mut fb, w, h), &mut Labels::new(), GaugeKind::Boost, false, &[SCREEN]);
+        child.draw(&mut Canvas::new(&mut fb, w, h), &mut Labels::new(), &st(GaugeKind::Boost), &[SCREEN]);
         // Everything drawn above the list is the header, inside its rect.
         let head = child.header_rect();
         let mut ink = Rect::EMPTY;
@@ -890,6 +1042,125 @@ mod tests {
             assert!(libm::hypotf(x as f32 - CX, y as f32 - CY) < r, "({x}, {y})");
         }
         // A root draws no header.
-        assert_eq!(Menu::root(&MAIN, GaugeKind::Boost).header_rect(), Rect::EMPTY);
+        assert_eq!(Menu::root(&MAIN, &st(GaugeKind::Boost)).header_rect(), Rect::EMPTY);
+    }
+
+    #[test]
+    fn demo_shows_on_or_off_at_the_right() {
+        let off = st(GaugeKind::Boost);
+        let on = State { demo: true, ..off };
+        assert_eq!(label(MenuItem::Demo), "DEMO");
+        assert_eq!(value(MenuItem::Demo, &off), Some(("OFF", color::WHITE)));
+        assert_eq!(value(MenuItem::Demo, &on), Some(("ON", color::GOLD)));
+        let i = SETTINGS.rows.iter().position(|&it| it == MenuItem::Demo).unwrap();
+        for s in [off, on] {
+            let m = Menu::child(&SETTINGS, &s);
+            assert!(!m.style(i, &s).0, "DEMO is never a lit pill");
+            let p = m.pill(i);
+            let label_ink = font::MENU.ink_rect("DEMO", p.text_x, p.baseline, Align::Left);
+            let v = m.value_bounds(i, &s);
+            assert!(label_ink.x1 < CX as i32 && v.x0 >= CX as i32, "{label_ink:?} {v:?}");
+        }
+    }
+
+    #[test]
+    fn values_line_up_with_the_labels_mirrored() {
+        for cy in [CY - PITCH, CY, CY + PITCH] {
+            let mirrored = 2.0 * CX - Pill::new(cy, "DEMO").text_x as f32;
+            let v = Value::new(cy, "OFF");
+            assert!((v.rect.x1 as f32 - mirrored).abs() <= 1.0, "at {cy}: {:?} vs {mirrored}", v.rect);
+            assert_eq!(v.overflow, 0.0);
+        }
+    }
+
+    #[test]
+    fn long_values_start_at_the_centerline_and_fade_off_the_right() {
+        let v = Value::new(CY, "TIRE PRESSURES");
+        assert!(v.overflow > FADE_LEN, "{}", v.overflow);
+        assert!((v.rect.x0 - CX as i32).abs() <= 1, "{:?}", v.rect);
+        assert!(v.rect.x1 as f32 <= v.right + 0.5);
+        assert_eq!(v.opacity(CX + 0.5), 1.0);
+        assert!(v.opacity(v.right - 0.5) < 0.05);
+        // A value that fits doesn't fade.
+        let short = Value::new(CY, "ON");
+        assert_eq!(short.opacity(short.right - 0.5), 1.0);
+    }
+
+    #[test]
+    fn rows_with_values_tap_across_the_whole_width() {
+        let s = st(GaugeKind::Boost);
+        let m = Menu::child(&SETTINGS, &s);
+        let (_, y) = m.button_center(MenuItem::Demo).unwrap();
+        for x in [2, CX as i32, crate::px_i(440.0)] {
+            assert_eq!(m.hit_test(x, y, &s), Some(MenuItem::Demo), "x = {x}");
+        }
+    }
+
+    #[test]
+    fn the_selected_gauge_lights_red() {
+        let s = st(GaugeKind::Tach);
+        let i = MAIN.rows.iter().position(|&it| it == MenuItem::Gauge(GaugeKind::Tach)).unwrap();
+        assert_eq!(Menu::root(&MAIN, &s).style(i, &s), (true, SELECTED));
+    }
+
+    #[test]
+    fn values_stay_inside_the_panel() {
+        let r = crate::WIDTH.min(crate::HEIGHT) as f32 / 2.0 - px(4.0);
+        for hot_swap in core::iter::once(None).chain(GaugeKind::ALL.map(Some)) {
+            for demo in [false, true] {
+                let s = State { active: GaugeKind::Boost, hot_swap, demo };
+                let m = Menu::child(&SETTINGS, &s);
+                for i in m.in_view() {
+                    let b = m.value_bounds(i, &s);
+                    if b.is_empty() {
+                        continue;
+                    }
+                    for (x, y) in [(b.x0, b.y0), (b.x1, b.y0), (b.x0, b.y1), (b.x1, b.y1)] {
+                        assert!(libm::hypotf(x as f32 - CX, y as f32 - CY) < r, "{s:?} row {i}: ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hot_swap_row_shows_the_choice_on_the_middle_line() {
+        use GaugeKind::*;
+        let row = MenuItem::Open(&HOT_SWAP);
+        assert_eq!(value(row, &st(Boost)), Some(("NONE", color::WHITE)));
+        assert_eq!(value(row, &State { hot_swap: Some(Coolant), ..st(Boost) }), Some(("COOLANT", SELECTED)));
+        let (_, y) = Menu::child(&SETTINGS, &st(Boost)).button_center(row).unwrap();
+        assert!((y as f32 - CY).abs() <= 1.0, "{y}");
+    }
+
+    #[test]
+    fn every_gauge_name_fits_right_of_center_on_the_hot_swap_row() {
+        let s = st(GaugeKind::Boost);
+        let m = Menu::child(&SETTINGS, &s);
+        let i = SETTINGS.rows.iter().position(|&it| it == MenuItem::Open(&HOT_SWAP)).unwrap();
+        let p = m.pill(i);
+        let label_ink = font::MENU.ink_rect("HOT SWAP", p.text_x, p.baseline, Align::Left);
+        for kind in GaugeKind::ALL {
+            let v = Value::new(p.cy, gauge_name(kind));
+            assert_eq!(v.overflow, 0.0, "{kind:?}");
+            assert!(v.rect.x0 > label_ink.x1 && v.rect.x0 >= CX as i32, "{kind:?}: {:?}", v.rect);
+        }
+    }
+
+    #[test]
+    fn the_hot_swap_page_lights_the_choice_and_opens_on_it() {
+        for hot_swap in core::iter::once(None).chain(GaugeKind::ALL.map(Some)) {
+            let s = State { hot_swap, ..st(GaugeKind::Boost) };
+            let m = Menu::child(&HOT_SWAP, &s);
+            let i = HOT_SWAP.rows.iter().position(|&it| it == MenuItem::HotSwap(hot_swap)).unwrap();
+            assert_eq!(m.style(i, &s), (true, SELECTED), "{hot_swap:?}");
+            // Only the choice is lit, not the active gauge.
+            assert_eq!((0..HOT_SWAP.rows.len()).filter(|&j| m.style(j, &s).0).count(), 1, "{hot_swap:?}");
+            let y = m.row_y(i);
+            assert!(y - PILL_HALF_H >= m.top() && y + PILL_HALF_H <= VIEW_BOTTOM, "{hot_swap:?} at {y}");
+            assert_eq!(m.opacity(y), 1.0, "{hot_swap:?}");
+        }
+        // Five rows under the header: it scrolls.
+        assert!(Menu::child(&HOT_SWAP, &st(GaugeKind::Boost)).max_scroll() > 0.0);
     }
 }

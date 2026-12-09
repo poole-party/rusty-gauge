@@ -29,17 +29,28 @@ pins, power-up order and panel size.
 
   The thresholds are constants in `gauge-core/src/gauges.rs` (`OIL_*_F`, `COOLANT_*_F`,
   `TACH_SHIFT_RPM` and `TACH_REDLINE_RPM`).
-- **Hold a finger on the gauge for 1.5 s** to open the menu. A tap on the gauge does nothing;
-  it's kept for a future quick gauge swap. The menu lists `BOOST`, `OIL TEMP`, `COOLANT`,
-  `TACH` and `SETTINGS`. Tapping a gauge selects it and closes the menu. `SETTINGS` opens a
-  page with `DEMO: ON/OFF`, which toggles demo mode and stays open; `BACK` at the top returns
-  to the main menu, and on Settings a tap anywhere above the list counts as `BACK`. Tapping
-  anywhere else off the options, or 8 s without touching the screen, closes the menu. Each
-  option's whole row is tappable. Longer lists scroll with a drag, fading out at the top or
-  bottom while more is hidden beyond.
-- **Demo mode** sweeps the active gauge from minimum to maximum and back every 30 s. A gold
-  disc with a `D` shows below the gauge's name while it is on. Demo always starts off at power-up.
-- The last selected gauge is remembered across power cycles.
+- **Hold a finger on the gauge for 1 s** to open the menu. The menu lists `BOOST`,
+  `OIL TEMP`, `COOLANT`, `TACH` and `SETTINGS`, with the active gauge lit in red. Tapping a
+  gauge makes it the active gauge, shows it and closes the menu. `SETTINGS` opens a page with
+  two settings, each with its value at the right:
+  - `DEMO`, showing `ON` (gold) or `OFF`, toggles demo mode and stays open.
+  - `HOT SWAP`, showing the chosen gauge (red) or `NONE`, opens a list of `NONE` and the
+    gauges with the current choice lit; picking one returns to Settings.
+
+  `BACK` at the top returns to the page underneath, and on a page opened from another a tap
+  anywhere above the list counts as `BACK`. Tapping anywhere else off the options, or 8 s
+  without touching the screen, closes the menu. Each option's whole row is tappable, and a
+  setting's row across the screen's full width. Longer lists scroll with a drag, fading out at
+  the top or bottom while more is hidden beyond. A value too long to fit between the middle of
+  the screen and its right edge fades out towards the edge.
+- **Double-tap the gauge** (two taps within 0.5 s) to switch between the active gauge and the
+  hot swap gauge, and again to switch back. It does nothing while no hot swap gauge is chosen,
+  or when it is the active gauge. A single tap does nothing.
+- **Demo mode** sweeps the gauge on screen from minimum to maximum and back every 30 s,
+  starting again from the bottom when the gauge changes. A gold disc with a `D` shows below the
+  gauge's name while it is on. Demo always starts off at power-up.
+- The active gauge and the hot swap choice are remembered across power cycles; power-up always
+  shows the active gauge. A double-tap switch isn't saved.
 - With no reading (ADC missing, open or shorted sensor, or no valid frame on the CAN bus for
   500 ms for RPM or MAP, or 2 s for coolant or barometric pressure) the readout shows `- -` and
   the segments go dark. On the 1.75" a shorted oil sensor reads as very hot instead (see its
@@ -356,8 +367,8 @@ check shows as an error.
 - **Menu**: opening the menu snapshots the dimmed gauge into another PSRAM buffer. Scroll
   frames copy from that snapshot and redraw only where options were and now are, reusing each
   label's cached mask. A scroll frame renders in about 11 ms on the 2.1". Moving between
-  pages restores from the same snapshot, redrawing only where the old and new page's options
-  (and the BACK header) were and are.
+  pages, or changing a setting, restores from the same snapshot, redrawing only where the old
+  and new page's options and values (and the BACK header) were and are.
 
 ## Adding a board
 

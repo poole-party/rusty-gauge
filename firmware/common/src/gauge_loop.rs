@@ -20,10 +20,11 @@ pub struct Options {
     pub scroll_bench: bool,
 }
 
-/// Runs the gauge forever.
-pub async fn run(panel: &mut impl Panel, mut settings: Settings, start_gauge: GaugeKind, opts: Options) -> ! {
+/// Runs the gauge forever, starting on `start_gauge` with `hot_swap` as the
+/// gauge a double tap swaps to.
+pub async fn run(panel: &mut impl Panel, mut settings: Settings, start_gauge: GaugeKind, hot_swap: Option<GaugeKind>, opts: Options) -> ! {
     let mut renderer = Renderer::new(alloc_pixels());
-    let mut app = App::new(start_gauge, alloc_pixels());
+    let mut app = App::new(start_gauge, hot_swap, alloc_pixels());
     if opts.boot_demo {
         app.set_demo(true, Instant::now().as_millis());
     }
@@ -42,11 +43,11 @@ pub async fn run(panel: &mut impl Panel, mut settings: Settings, start_gauge: Ga
             match gesture {
                 Gesture::Tap { x, y } => {
                     info!("tap at ({x}, {y})");
-                    if let Some(kind) = app.tap(x, y, now) {
-                        info!("switched to {kind:?}");
+                    if let Some(setting) = app.tap(x, y, now) {
+                        info!("saving {setting:?}");
                         // The flash write stalls PSRAM; on an RGB panel it can
                         // upset the current frame, and the next re-aligns it.
-                        settings.save(kind);
+                        settings.save(setting);
                     }
                 }
                 Gesture::LongPress { x, y } => {

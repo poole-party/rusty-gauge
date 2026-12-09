@@ -72,8 +72,9 @@ Three layers, with logic pushed as far down as it can go so it is host-testable:
 - `gauge_loop::run` ticks at 30 fps. Each tick it drains gestures into
   `App::press/drag/long_press/tap/release`, calls
   `App::frame(now, &readings, &mut renderer, &mut canvas)`, which returns dirty `Rects`, and
-  hands those to `Panel::present`. A gauge switch returned by `App::tap` is persisted with
-  `Settings::save`.
+  hands those to `Panel::present`. A setting change (`saved::Setting`: the active or hot swap
+  gauge) returned by `App::tap` is persisted with `Settings::save`. A double tap that swaps to the
+  hot swap gauge is handled inside `App` and saves nothing.
 - Boost is computed, not received: `Readings::boost_psi()` = MAP − baro. Either one missing
   means no reading.
 
@@ -102,7 +103,8 @@ size.
   heap allocations go to internal RAM first, because atomics don't work in PSRAM.
 - Flash and PSRAM share a bus. Slow flash reads or any flash write can starve display DMA, which
   is why the boards flash at QIO 80 MHz and settings are an append-only 4-byte record log
-  (`settings.rs`) using esp-storage's NOR calls rather than plain `write`.
+  (`settings.rs`, with the record format in gauge-core's `saved.rs`) using esp-storage's NOR
+  calls rather than plain `write`.
 - `esp-println` is built without its `critical-section` feature (see `firmware/Cargo.toml`), so
   logging doesn't hold interrupts off and delay the RGB panel's vsync handling. Don't re-enable it.
 - The CAN controller runs listen-only and must never transmit on the car's bus.
@@ -111,8 +113,9 @@ size.
 
 Several places enumerate gauges together: `GaugeKind` (including `ALL` and the stable
 `to_u8`/`from_u8` codes persisted in flash; never renumber those) and its `GaugeSpec` in
-`gauges.rs`, the main page's rows (`MAIN`) in `menu.rs`, a `Readings` field and `Readings::get`
-in `app.rs`, the task that fills that field, and the scenarios in `sim/src/main.rs`.
+`gauges.rs`, the main page's rows (`MAIN`), the hot swap page's rows (`HOT_SWAP`) and
+`gauge_name` in `menu.rs`, a `Readings` field and `Readings::get` in `app.rs`, the task that fills
+that field, and the scenarios in `sim/src/main.rs`.
 
 ### Implementation planning
 - These gauges are designed for use in a USDM 2016 Mazda MX-5 Miata, commonly known as an ND1,

@@ -13,7 +13,7 @@ use std::{
 
 use gauge_core::{
     HEIGHT, WIDTH,
-    app::{App, Readings},
+    app::{App, DOUBLE_TAP_MS, Readings},
     canvas::Canvas,
     color,
     gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, OIL_TEMP, TACH},
@@ -64,14 +64,23 @@ fn main() {
 
     // The menu, drawn by the real app state machine: the main page as it
     // opens on oil temp (every option fits, so it doesn't scroll), then the
-    // Settings page under its BACK header, with DEMO off and then on.
+    // Settings page under its BACK header with DEMO off and no hot swap
+    // gauge, the hot swap page, Settings again once COOLANT is picked, and
+    // with DEMO on.
     let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0) };
-    let mut app = App::new(GaugeKind::OilTemp, leak_pixels());
+    let mut app = App::new(GaugeKind::OilTemp, None, leak_pixels());
     renderer.invalidate();
     app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
     app.long_press(10);
     let mut t = 20;
-    for (name, tap) in [("menu", None), ("menu_settings", Some(MenuItem::Open(&menu::SETTINGS))), ("menu_settings_demo", Some(MenuItem::Demo))] {
+    let steps = [
+        ("menu", None),
+        ("menu_settings", Some(MenuItem::Open(&menu::SETTINGS))),
+        ("menu_hot_swap", Some(MenuItem::Open(&menu::HOT_SWAP))),
+        ("menu_settings_hot_swap", Some(MenuItem::HotSwap(Some(GaugeKind::Coolant)))),
+        ("menu_settings_demo", Some(MenuItem::Demo)),
+    ];
+    for (name, tap) in steps {
         if let Some(item) = tap {
             let (x, y) = app.menu_button(item).expect("option in view");
             app.tap(x, y, t);
@@ -80,6 +89,17 @@ fn main() {
         shots.push((name.to_string(), fb.clone()));
         t += 10;
     }
+    // Then demo off again, the menu closed (a tap below Settings' rows), and
+    // a double tap on the gauge: the hot swap gauge.
+    let (x, y) = app.menu_button(MenuItem::Demo).expect("option in view");
+    app.tap(x, y, t);
+    let (cx, cy) = (WIDTH as i32 / 2, HEIGHT as i32 / 2);
+    app.tap(cx, cy + gauge_core::px_i(70.0), t + 10);
+    app.tap(cx, cy, t + 20);
+    app.tap(cx, cy, t + 20 + DOUBLE_TAP_MS);
+    assert_eq!(app.gauge(), GaugeKind::Coolant, "the double tap swapped gauges");
+    app.frame(t + 30 + DOUBLE_TAP_MS, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
+    shots.push(("hot_swap_coolant".to_string(), fb.clone()));
 
     print_metrics();
 
@@ -118,7 +138,7 @@ fn print_metrics() {
 fn sweep(renderer: &mut Renderer, fb: &mut [u16]) {
     let dir = out_dir().join("sweep");
     std::fs::create_dir_all(&dir).unwrap();
-    let mut app = App::new(GaugeKind::Boost, leak_pixels());
+    let mut app = App::new(GaugeKind::Boost, None, leak_pixels());
     app.set_demo(true, 0);
     renderer.invalidate();
     let rd = Readings::default();

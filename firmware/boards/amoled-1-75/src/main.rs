@@ -97,8 +97,9 @@ async fn main(spawner: Spawner) -> ! {
     info!("rusty-gauge starting");
 
     let mut settings = Settings::new(FlashStorage::new(peripherals.FLASH).multicore_auto_park());
-    let start_gauge = settings.load().unwrap_or(GaugeKind::OilTemp);
-    info!("starting on {start_gauge:?}");
+    let saved = settings.load();
+    let start_gauge = saved.active.unwrap_or(GaugeKind::OilTemp);
+    info!("starting on {start_gauge:?}, hot swap {:?}", saved.hot_swap);
 
     // The shared I2C bus, for touch. The expander and PMIC on it are left alone.
     let i2c = I2c::new(peripherals.I2C0, i2c::Config::default().with_frequency(Rate::from_khz(400)))
@@ -159,7 +160,7 @@ async fn main(spawner: Spawner) -> ! {
         boot_demo: cfg!(feature = "boot-demo"),
         scroll_bench: cfg!(feature = "scroll-bench"),
     };
-    gauge_firmware::gauge_loop::run(&mut panel, settings, start_gauge, opts).await
+    gauge_firmware::gauge_loop::run(&mut panel, settings, start_gauge, saved.hot_swap, opts).await
 }
 
 /// Samples the sensors through ADC2. Embassy tasks can't be generic, so each

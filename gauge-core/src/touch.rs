@@ -6,7 +6,7 @@ pub const TAP_MAX_MS: u64 = 600;
 /// press that moves further becomes a drag.
 pub const TAP_MAX_MOVE: i32 = crate::px_i(30.0);
 /// A press that stays put this long is a long press (and so not a tap).
-pub const LONG_PRESS_MS: u64 = 1_500;
+pub const LONG_PRESS_MS: u64 = 1_000;
 const _: () = assert!(TAP_MAX_MS < LONG_PRESS_MS);
 /// Failed reads of the touch controller end a press only once they have gone
 /// on this long; the finger is then taken to have lifted when they started.
@@ -133,11 +133,11 @@ mod tests {
     }
 
     #[test]
-    fn a_still_press_long_presses_once_at_one_and_a_half_seconds() {
+    fn a_still_press_long_presses_once_at_one_second() {
         let mut t = GestureDetector::new();
         assert_eq!(t.update(0, Some((100, 200))), Some(Gesture::Press));
-        assert_eq!(t.update(1_499, Some((104, 197))), None);
-        assert_eq!(t.update(1_500, Some((104, 197))), Some(Gesture::LongPress { x: 100, y: 200 }));
+        assert_eq!(t.update(999, Some((104, 197))), None);
+        assert_eq!(t.update(1_000, Some((104, 197))), Some(Gesture::LongPress { x: 100, y: 200 }));
         // Only once, however long the finger stays.
         assert_eq!(t.update(LONG_PRESS_MS + 15, Some((104, 197))), None);
         assert_eq!(t.update(LONG_PRESS_MS + 5_000, Some((104, 197))), None);
@@ -170,7 +170,7 @@ mod tests {
     fn a_hold_short_of_a_long_press_is_just_a_release() {
         let mut t = GestureDetector::new();
         assert_eq!(t.update(0, Some((100, 100))), Some(Gesture::Press));
-        assert_eq!(t.update(1_000, Some((100, 100))), None);
+        assert_eq!(t.update(TAP_MAX_MS + 100, Some((100, 100))), None);
         assert_eq!(t.update(LONG_PRESS_MS - 1, None), Some(Gesture::Release));
     }
 

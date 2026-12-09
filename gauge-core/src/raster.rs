@@ -70,6 +70,17 @@ pub fn sdf_radial_bar(x: f32, y: f32, cx: f32, cy: f32, angle: f32, r0: f32, r1:
     rounded(qx, qy, 0.0)
 }
 
+/// SDF of a stroke from `(ax, ay)` to `(bx, by)`, `half_w` thick either side,
+/// with round ends.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub fn sdf_segment(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32, half_w: f32) -> f32 {
+    let (px, py, dx, dy) = (x - ax, y - ay, bx - ax, by - ay);
+    let t = ((px * dx + py * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    let (ex, ey) = (px - t * dx, py - t * dy);
+    libm::sqrtf(ex * ex + ey * ey) - half_w
+}
+
 #[inline(always)]
 fn rounded(qx: f32, qy: f32, radius: f32) -> f32 {
     let ox = qx.max(0.0);
@@ -110,6 +121,15 @@ impl Mask {
 mod tests {
     use super::*;
     use core::f32::consts::PI;
+
+    #[test]
+    fn segment_sdf() {
+        let d = |x, y| sdf_segment(x, y, 0.0, 0.0, 10.0, 0.0, 2.0);
+        assert_eq!(d(5.0, 0.0), -2.0);
+        assert_eq!(d(5.0, 2.0), 0.0);
+        assert_eq!(d(-2.0, 0.0), 0.0); // the round end
+        assert_eq!(d(13.0, 4.0), 3.0);
+    }
 
     #[test]
     fn adjacent_sectors_partition_their_shared_edge() {

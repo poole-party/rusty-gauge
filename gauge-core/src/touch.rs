@@ -5,12 +5,16 @@ pub const TAP_MAX_MS: u64 = 600;
 /// ...without moving further than this (pixels) from where it started. A
 /// press that moves further becomes a drag.
 pub const TAP_MAX_MOVE: i32 = crate::px_i(30.0);
+/// A press that stays put this long is a long press (and so not a tap).
+pub const LONG_PRESS_MS: u64 = 1_500;
+const _: () = assert!(TAP_MAX_MS < LONG_PRESS_MS);
 /// Failed reads of the touch controller end a press only once they have gone
 /// on this long; the finger is then taken to have lifted when they started.
 pub const READ_FAIL_LIFT_MS: u64 = 100;
 
 /// What a finger did. Every [`Gesture::Press`] is followed by any number of
-/// drags, then exactly one [`Gesture::Tap`] or [`Gesture::Release`].
+/// drags and at most one [`Gesture::LongPress`], then exactly one
+/// [`Gesture::Tap`] or [`Gesture::Release`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gesture {
     /// A finger touched down.
@@ -18,6 +22,9 @@ pub enum Gesture {
     /// The finger moved `dy` pixels down (negative: up) since the last drag
     /// was reported.
     Drag { dy: i32 },
+    /// The finger has stayed put at `(x, y)` for [`LONG_PRESS_MS`]; it is
+    /// still down.
+    LongPress { x: i32, y: i32 },
     /// The finger lifted after a quick press that stayed put at `(x, y)`.
     Tap { x: i32, y: i32 },
     /// The finger lifted after anything other than a tap.
@@ -31,6 +38,8 @@ struct Press {
     y: i32,
     /// Once the press has become a drag: the height last reported.
     drag_y: Option<i32>,
+    /// A long press has been reported.
+    long_pressed: bool,
 }
 
 #[derive(Default)]
@@ -57,7 +66,7 @@ impl GestureDetector {
         self.failing_since = None;
         match (&mut self.press, touch) {
             (None, Some((x, y))) => {
-                self.press = Some(Press { start_ms: now_ms, x, y, drag_y: None });
+                self.press = Some(Press { start_ms: now_ms, x, y, drag_y: None, long_pressed: false });
                 Some(Gesture::Press)
             }
             (Some(p), Some((x, y))) => match p.drag_y {
@@ -67,8 +76,13 @@ impl GestureDetector {
                         // Follow the finger from here on, so whatever it drags
                         // doesn't jump by the distance it took to start.
                         p.drag_y = Some(y);
+                        None
+                    } else if !p.long_pressed && now_ms.saturating_sub(p.start_ms) >= LONG_PRESS_MS {
+                        p.long_pressed = true;
+                        Some(Gesture::LongPress { x: p.x, y: p.y })
+                    } else {
+                        None
                     }
-                    None
                 }
                 Some(last) => {
                     p.drag_y = Some(y);
@@ -77,7 +91,7 @@ impl GestureDetector {
             },
             (Some(p), None) => {
                 let quick = now_ms.saturating_sub(p.start_ms) <= TAP_MAX_MS;
-                let tap = p.drag_y.is_none() && quick;
+                let tap = p.drag_y.is_none() && quick && !p.long_pressed;
                 let (x, y) = (p.x, p.y);
                 self.press = None;
                 Some(if tap { Gesture::Tap { x, y } } else { Gesture::Release })
@@ -116,6 +130,48 @@ mod tests {
         assert_eq!(t.update(0, Some((100, 100))), Some(Gesture::Press));
         assert_eq!(t.update(500, Some((100, 100))), None);
         assert_eq!(t.update(900, None), Some(Gesture::Release));
+    }
+
+    #[test]
+    fn a_still_press_long_presses_once_at_one_and_a_half_seconds() {
+        let mut t = GestureDetector::new();
+        assert_eq!(t.update(0, Some((100, 200))), Some(Gesture::Press));
+        assert_eq!(t.update(1_499, Some((104, 197))), None);
+        assert_eq!(t.update(1_500, Some((104, 197))), Some(Gesture::LongPress { x: 100, y: 200 }));
+        // Only once, however long the finger stays.
+        assert_eq!(t.update(LONG_PRESS_MS + 15, Some((104, 197))), None);
+        assert_eq!(t.update(LONG_PRESS_MS + 5_000, Some((104, 197))), None);
+        // Lifting afterwards is a release, never a tap.
+        assert_eq!(t.update(LONG_PRESS_MS + 5_015, None), Some(Gesture::Release));
+    }
+
+    #[test]
+    fn a_drag_never_long_presses() {
+        let mut t = GestureDetector::new();
+        let far = TAP_MAX_MOVE + 1;
+        assert_eq!(t.update(0, Some((100, 100))), Some(Gesture::Press));
+        assert_eq!(t.update(15, Some((100, 100 + far))), None);
+        assert_eq!(t.update(LONG_PRESS_MS + 100, Some((100, 100 + far))), None);
+        assert_eq!(t.update(LONG_PRESS_MS + 115, None), Some(Gesture::Release));
+    }
+
+    #[test]
+    fn a_long_press_can_turn_into_a_drag() {
+        let mut t = GestureDetector::new();
+        let far = TAP_MAX_MOVE + 1;
+        assert_eq!(t.update(0, Some((100, 100))), Some(Gesture::Press));
+        assert_eq!(t.update(LONG_PRESS_MS, Some((100, 100))), Some(Gesture::LongPress { x: 100, y: 100 }));
+        assert_eq!(t.update(LONG_PRESS_MS + 15, Some((100, 100 + far))), None);
+        assert_eq!(t.update(LONG_PRESS_MS + 30, Some((100, 100 + far + 12))), Some(Gesture::Drag { dy: 12 }));
+        assert_eq!(t.update(LONG_PRESS_MS + 45, None), Some(Gesture::Release));
+    }
+
+    #[test]
+    fn a_hold_short_of_a_long_press_is_just_a_release() {
+        let mut t = GestureDetector::new();
+        assert_eq!(t.update(0, Some((100, 100))), Some(Gesture::Press));
+        assert_eq!(t.update(1_000, Some((100, 100))), None);
+        assert_eq!(t.update(LONG_PRESS_MS - 1, None), Some(Gesture::Release));
     }
 
     #[test]

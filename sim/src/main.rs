@@ -17,7 +17,7 @@ use gauge_core::{
     canvas::Canvas,
     color,
     gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, OIL_TEMP, TACH},
-    menu::MenuItem,
+    menu::{self, MenuItem},
     render::{Renderer, View},
 };
 
@@ -62,17 +62,23 @@ fn main() {
         shots.push((name.to_string(), fb.clone()));
     }
 
-    // The menu, drawn by the real app state machine. It opens with the active
-    // gauge's option in view: on oil temp the list is at the top, and on
-    // coolant it is scrolled to the middle, fading out at both limits.
+    // The menu, drawn by the real app state machine: the main page as it
+    // opens on oil temp (every option fits, so it doesn't scroll), then the
+    // Settings page under its BACK header, with DEMO off and then on.
     let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0) };
-    for (gauge, name) in [(GaugeKind::OilTemp, "menu"), (GaugeKind::Coolant, "menu_scrolled")] {
-        let mut app = App::new(gauge, leak_pixels());
-        renderer.invalidate();
-        app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, 10);
-        app.frame(20, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
+    let mut app = App::new(GaugeKind::OilTemp, leak_pixels());
+    renderer.invalidate();
+    app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
+    app.long_press(10);
+    let mut t = 20;
+    for (name, tap) in [("menu", None), ("menu_settings", Some(MenuItem::Open(&menu::SETTINGS))), ("menu_settings_demo", Some(MenuItem::Demo))] {
+        if let Some(item) = tap {
+            let (x, y) = app.menu_button(item).expect("option in view");
+            app.tap(x, y, t);
+        }
+        app.frame(t, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
         shots.push((name.to_string(), fb.clone()));
+        t += 10;
     }
 
     print_metrics();
@@ -113,10 +119,7 @@ fn sweep(renderer: &mut Renderer, fb: &mut [u16]) {
     let dir = out_dir().join("sweep");
     std::fs::create_dir_all(&dir).unwrap();
     let mut app = App::new(GaugeKind::Boost, leak_pixels());
-    app.tap(0, 0, 0);
-    app.drag(-10_000, 0); // DEMO is at the bottom of the list
-    let (x, y) = app.menu_button(MenuItem::Demo).expect("DEMO in view");
-    app.tap(x, y, 0); // DEMO on
+    app.set_demo(true, 0);
     renderer.invalidate();
     let rd = Readings::default();
     let mut dirty_px = 0u64;

@@ -69,8 +69,9 @@ Three layers, with logic pushed as far down as it can go so it is host-testable:
   `critical_section::Mutex<Cell<Readings>>`. A `None` field means no valid reading, either from a
   fault or a CAN timeout, and the gauge then shows `- -`.
 - The touch task turns controller samples into `Gesture`s on the `touch::GESTURES` channel.
-- `gauge_loop::run` ticks at 30 fps. Each tick it drains gestures into `App::press/drag/tap/release`,
-  calls `App::frame(now, &readings, &mut renderer, &mut canvas)`, which returns dirty `Rects`, and
+- `gauge_loop::run` ticks at 30 fps. Each tick it drains gestures into
+  `App::press/drag/long_press/tap/release`, calls
+  `App::frame(now, &readings, &mut renderer, &mut canvas)`, which returns dirty `Rects`, and
   hands those to `Panel::present`. A gauge switch returned by `App::tap` is persisted with
   `Settings::save`.
 - Boost is computed, not received: `Readings::boost_psi()` = MAP − baro. Either one missing
@@ -110,8 +111,8 @@ size.
 
 Several places enumerate gauges together: `GaugeKind` (including `ALL` and the stable
 `to_u8`/`from_u8` codes persisted in flash; never renumber those) and its `GaugeSpec` in
-`gauges.rs`, the menu's `ITEMS` in `menu.rs`, a `Readings` field and `Readings::get` in `app.rs`,
-the task that fills that field, and the scenarios in `sim/src/main.rs`.
+`gauges.rs`, the main page's rows (`MAIN`) in `menu.rs`, a `Readings` field and `Readings::get`
+in `app.rs`, the task that fills that field, and the scenarios in `sim/src/main.rs`.
 
 ### Implementation planning
 - These gauges are designed for use in a USDM 2016 Mazda MX-5 Miata, commonly known as an ND1,

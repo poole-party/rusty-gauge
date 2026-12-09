@@ -2,7 +2,7 @@
 //! a frame drawn and shown at a steady rate, stats logged every 10 s.
 
 use embassy_time::{Duration, Instant, Ticker};
-use gauge_core::{HEIGHT, WIDTH, app::App, canvas::Canvas, gauges::GaugeKind, render::Renderer, touch::Gesture};
+use gauge_core::{HEIGHT, WIDTH, app::App, canvas::Canvas, gauges::GaugeKind, menu::{MenuItem, Page}, render::Renderer, touch::Gesture};
 use log::{info, warn};
 
 use crate::{panel::Panel, psram::alloc_pixels, sensors, settings::Settings, touch::GESTURES};
@@ -49,6 +49,10 @@ pub async fn run(panel: &mut impl Panel, mut settings: Settings, start_gauge: Ga
                         settings.save(kind);
                     }
                 }
+                Gesture::LongPress { x, y } => {
+                    info!("long press at ({x}, {y})");
+                    app.long_press(now);
+                }
                 Gesture::Drag { dy } => app.drag(dy, now),
                 Gesture::Press => app.press(now),
                 Gesture::Release => app.release(now),
@@ -78,12 +82,30 @@ pub async fn run(panel: &mut impl Panel, mut settings: Settings, start_gauge: Ga
     }
 }
 
-/// For `scroll_bench`: keeps the menu open, as if a finger were on it, and
-/// drags it 12 px a frame (a brisk swipe), turning every 30 frames. With more
-/// options than fit, that runs it from end to end.
+/// For `scroll_bench`: the real menu pages fit without scrolling, so the
+/// bench opens a long page of its own.
+static BENCH: Page = Page {
+    label: "BENCH",
+    rows: &[
+        MenuItem::Gauge(GaugeKind::Boost),
+        MenuItem::Gauge(GaugeKind::OilTemp),
+        MenuItem::Gauge(GaugeKind::Coolant),
+        MenuItem::Gauge(GaugeKind::Tach),
+        MenuItem::Gauge(GaugeKind::Boost),
+        MenuItem::Gauge(GaugeKind::OilTemp),
+        MenuItem::Gauge(GaugeKind::Coolant),
+        MenuItem::Gauge(GaugeKind::Tach),
+        MenuItem::Gauge(GaugeKind::Boost),
+        MenuItem::Gauge(GaugeKind::OilTemp),
+    ],
+};
+
+/// For `scroll_bench`: keeps the menu open on [`BENCH`], as if a finger were
+/// on it, and drags it 12 px a frame (a brisk swipe), turning every 30 frames.
+/// That runs it from end to end.
 fn scroll_bench(app: &mut App, frame: u32, now: u64) {
     if !app.menu_open() {
-        app.tap(0, 0, now);
+        app.open_menu(&BENCH, now);
         app.press(now);
     }
     let dy = if (frame / 30).is_multiple_of(2) { -12 } else { 12 };

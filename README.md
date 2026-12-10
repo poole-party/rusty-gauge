@@ -1,7 +1,7 @@
 # Rusty Gauge
 
-Oil temperature, boost, tachometer and coolant temperature gauges in Rust, for two round
-Waveshare boards with a built-in ESP32-S3:
+Oil temperature, boost, tachometer, coolant temperature and intake air temperature gauges in
+Rust, for two round Waveshare boards with a built-in ESP32-S3:
 
 - [**ESP32-S3-Touch-LCD-2.1**](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-2.1): 480×480
   round IPS panel (ST7701S over 16-bit RGB), CST820 touch.
@@ -17,8 +17,9 @@ pins, power-up order and panel size.
 ## What it does
 
 - One gauge at a time, full screen: **oil temp** (120–320 °F), **boost** (−15 to +10 psi),
-  **coolant** temperature (120–270 °F) or **tach** (0–8000 RPM). Oil temp comes from an analog
-  sensor through an ADC; boost, coolant and RPM are read from the car's CAN bus.
+  **coolant** temperature (120–270 °F), **tach** (0–8000 RPM) or **intake air** temperature
+  (30–180 °F). Oil temp comes from an analog sensor through an ADC; boost, coolant, RPM and
+  intake air temperature are read from the car's CAN bus.
 - A 270° arc of 30 segments lights up over a grey track:
   - **Oil temp**: azure below 160 °F, green from 160, gold from 260, red from 285.
   - **Boost** grows out from 0 psi in both directions: red for vacuum, azure for boost.
@@ -26,9 +27,12 @@ pins, power-up order and panel size.
   - **Coolant**: azure below 160 °F, green from 160, gold from 220, red from 240. A warmed-up
     engine sits near the top of the arc.
   - **Tach**: azure, turning gold from 6200 RPM and red from 6800.
+  - **Intake air**: green, gold from 135 °F, red from 150. Hot charge air makes the engine
+    prone to knock under boost; no ND figure for a safe limit was found, so these are
+    judgment calls to check against the tune.
 
   The thresholds are constants in `gauge-core/src/gauges.rs` (`OIL_*_F`, `COOLANT_*_F`,
-  `TACH_SHIFT_RPM` and `TACH_REDLINE_RPM`).
+  `TACH_SHIFT_RPM`, `TACH_REDLINE_RPM` and `INTAKE_*_F`).
 - **Hold a finger on the gauge for 1 s** to open the menu. A red selector sits fixed across
   the middle of the screen, running in from its left edge. Drag the options to slide them
   under it; when the finger lifts, the nearest one snaps in. Tapping another option slides
@@ -56,9 +60,9 @@ pins, power-up order and panel size.
 - The active gauge and the hot swap choice are remembered across power cycles; power-up always
   shows the active gauge. A double-tap switch isn't saved.
 - With no reading (ADC missing, open or shorted sensor, or no valid frame on the CAN bus for
-  500 ms for RPM or MAP, or 2 s for coolant or barometric pressure) the readout shows `- -` and
-  the segments go dark. On the 1.75" a shorted oil sensor reads as very hot instead (see its
-  section).
+  500 ms for RPM or MAP, 1 s for intake air temperature, or 2 s for coolant or barometric
+  pressure) the readout shows `- -` and the segments go dark. On the 1.75" a shorted oil
+  sensor reads as very hot instead (see its section).
 - On the AMOLED board the picture moves by up to 2 px every 90 s against burn-in.
 
 ## Repository layout

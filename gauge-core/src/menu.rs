@@ -79,6 +79,7 @@ pub static ACTIVE_GAUGES: Page = Page {
         MenuItem::PickActive(GaugeKind::Boost),
         MenuItem::PickActive(GaugeKind::OilTemp),
         MenuItem::PickActive(GaugeKind::Coolant),
+        MenuItem::PickActive(GaugeKind::IntakeTemp),
         MenuItem::PickActive(GaugeKind::Tach),
     ],
 };
@@ -90,6 +91,7 @@ pub static HOT_SWAP_GAUGES: Page = Page {
         MenuItem::PickHotSwap(Some(GaugeKind::Boost)),
         MenuItem::PickHotSwap(Some(GaugeKind::OilTemp)),
         MenuItem::PickHotSwap(Some(GaugeKind::Coolant)),
+        MenuItem::PickHotSwap(Some(GaugeKind::IntakeTemp)),
         MenuItem::PickHotSwap(Some(GaugeKind::Tach)),
     ],
 };
@@ -398,6 +400,7 @@ fn gauge_name(kind: GaugeKind) -> &'static str {
         GaugeKind::OilTemp => "OIL TEMP",
         GaugeKind::Tach => "TACH",
         GaugeKind::Coolant => "COOLANT",
+        GaugeKind::IntakeTemp => "INTAKE TEMP",
     }
 }
 
@@ -830,10 +833,11 @@ mod tests {
     #[test]
     fn the_pages() {
         assert_eq!(MAIN.rows, [Active, HotSwap, Demo]);
-        assert_eq!(ACTIVE_GAUGES.rows, [PickActive(Boost), PickActive(OilTemp), PickActive(Coolant), PickActive(Tach)]);
-        assert_eq!(HOT_SWAP_GAUGES.rows, [PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(OilTemp)), PickHotSwap(Some(Coolant)), PickHotSwap(Some(Tach))]);
+        assert_eq!(ACTIVE_GAUGES.rows, [PickActive(Boost), PickActive(OilTemp), PickActive(Coolant), PickActive(IntakeTemp), PickActive(Tach)]);
+        assert_eq!(HOT_SWAP_GAUGES.rows, [PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(OilTemp)), PickHotSwap(Some(Coolant)), PickHotSwap(Some(IntakeTemp)), PickHotSwap(Some(Tach))]);
         assert_eq!([label(Active), label(HotSwap), label(Demo)], ["ACTIVE", "HOT SWAP", "DEMO"]);
         assert_eq!([label(PickActive(Coolant)), label(PickHotSwap(None)), label(PickHotSwap(Some(Tach)))], ["COOLANT", "NONE", "TACH"]);
+        assert_eq!(label(PickActive(IntakeTemp)), "INTAKE TEMP");
         assert_eq!([word(Header::Exit), word(Header::Back)], ["EXIT", "BACK"]);
         for kind in GaugeKind::ALL {
             assert!(ACTIVE_GAUGES.row(PickActive(kind)).is_some() && HOT_SWAP_GAUGES.row(PickHotSwap(Some(kind))).is_some(), "{kind:?}");

@@ -2,9 +2,9 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Round car gauges (oil temp, boost, coolant, tach) in Rust for two Waveshare ESP32-S3 boards: the
-480×480 LCD-2.1 and the 466×466 AMOLED-1.75. `README.md` has the wiring, CAN frame table, sensor
-math and per-board design notes; read it before touching hardware-facing code.
+Round car gauges (oil temp, boost, coolant, tach, intake air temp) in Rust for two Waveshare
+ESP32-S3 boards: the 480×480 LCD-2.1 and the 466×466 AMOLED-1.75. `README.md` has the wiring, CAN
+frame table, sensor math and per-board design notes; read it before touching hardware-facing code.
 
 ## Two Cargo workspaces
 

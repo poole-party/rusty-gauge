@@ -82,6 +82,7 @@ mod tests {
         // The only record older firmware wrote: magic, 1, code, !code.
         assert_eq!(Setting::Active(Boost).encode(), [0xA5, 1, 2, !2]);
         assert_eq!(Setting::decode([0xA5, 1, 4, !4]), Some(Setting::Active(Coolant)));
+        assert_eq!(Setting::decode([0xA5, 1, 5, !5]), Some(Setting::Active(IntakeTemp)));
     }
 
     #[test]

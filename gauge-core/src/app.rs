@@ -38,6 +38,7 @@ pub struct Readings {
     pub baro_kpa: Option<f32>,
     pub rpm: Option<f32>,
     pub coolant_f: Option<f32>,
+    pub intake_f: Option<f32>,
 }
 
 impl Readings {
@@ -47,6 +48,7 @@ impl Readings {
             GaugeKind::Boost => self.boost_psi(),
             GaugeKind::Tach => self.rpm,
             GaugeKind::Coolant => self.coolant_f,
+            GaugeKind::IntakeTemp => self.intake_f,
         }
     }
 
@@ -498,7 +500,7 @@ mod tests {
     impl Rig {
         fn new(active: GaugeKind, hot_swap: Option<GaugeKind>) -> Self {
             let (app, r, fb) = setup_with(active, hot_swap);
-            let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0) };
+            let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0) };
             Rig { app, r, fb, rd, t: 0 }
         }
 

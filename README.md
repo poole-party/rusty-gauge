@@ -135,7 +135,7 @@ with the AXP2101 power chip at its defaults.
 
 The oil temperature probe and the CAN transceiver share the header's 3V3 and GND (more in
 [Wiring the oil temperature probe](#wiring-the-oil-temperature-probe) and
-[Tachometer and coolant temperature](#tachometer-and-coolant-temperature-can-bus)):
+[Tachometer, coolant and intake air temperature, and boost](#tachometer-coolant-and-intake-air-temperature-and-boost-can-bus)):
 
 ![Oil temperature probe and 4.7 kΩ divider wired to 3V3, GPIO16 and GND on the 1.75" board's 8-pin header](docs/amoled-1-75-oil-temp-wiring.svg)
 
@@ -227,18 +227,20 @@ wiring.
 - **Bench test:** put a second 4.7 kΩ resistor where the probe goes. The oil gauge should read
   about 194 °F (185–205 °F is fine). With the input left open it shows `- -`.
 
-### Tachometer, coolant temperature and boost (CAN bus)
+### Tachometer, coolant and intake air temperature, and boost (CAN bus)
 
-The tach, coolant and boost gauges read the MX-5 ND's high-speed CAN bus (500 kbit/s), using
-the ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN transceiver. The
-controller's hardware filter passes these four frames. Its two halves each match a pair of
-them under a mask, so they also pass other IDs that differ from a pair only where the pair
-differs (80 of the 2048 IDs in all, some of them busy); the decoders drop those:
+The tach, coolant, intake air and boost gauges read the MX-5 ND's high-speed CAN bus
+(500 kbit/s), using the ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN
+transceiver. The controller's hardware filter passes these five frames. Its two halves each
+match a group of them under a mask (RPM, coolant and barometric pressure in one; MAP and intake
+air temperature in the other), so they also pass other IDs that differ from a group only where
+the group differs (144 of the 2048 IDs in all, some of them busy); the decoders drop those:
 
 | Signal | Frame | Bytes | Encoding |
 |---|---|---|---|
 | Engine RPM | **0x202** | 0–1, big-endian | quarter-RPM units |
 | Coolant temperature | **0x420** | 0 | °C + 40, unsigned (the standard OBD-II encoding) |
+| Intake air temperature | **0x4FA** | 4 | °C + 40, unsigned; 0xFF is invalid. Sensor No. 1, in the MAF housing (after the intercooler on this car) |
 | Manifold absolute pressure | **0x0FD** | 6 | kPa − 2, unsigned; 0xFF is invalid |
 | Barometric pressure | **0x166** | low nibble of 4, then 5 (12 bits) | (kPa + 267) × 10, unsigned; outside 50–110 kPa counts as invalid |
 
@@ -260,7 +262,11 @@ a bench engine computer against its own readings in FORScan (issues
 [#8](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/8) for MAP and
 [#22](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/22) for barometric pressure).
 [gitgc/mx5-miata-nd2-obd-can](https://github.com/gitgc/mx5-miata-nd2-obd-can) confirms the MAP
-byte on 2020–2021 ND2s; barometric pressure has no second source. The decoding is in
+byte on 2020–2021 ND2s; barometric pressure has no second source. Intake air temperature is in
+the same DBC, checked on the bench against intake air temperature sensor No. 1
+([#1](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/1)), and the ND2 repo found it
+tracks the OBD-II reading within 1 °C. Sensor No. 2, in the manifold after the throttle, isn't
+broadcast ([#9](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/9)). The decoding is in
 `gauge-core/src/can.rs` and the driver in `firmware/common/src/can.rs`.
 
 **Checks on the car (boost):**

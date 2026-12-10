@@ -287,6 +287,18 @@ broadcast ([#9](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/9)). The 
 3. **A pull above about 2 psi.** Boost keeps climbing past +2 psi. If it stops there, the
    engine computer caps the broadcast at the stock sensor's 115 kPa.
 
+**Checks on the car (intake air):**
+
+1. **Key on after a cold soak** (engine off for some hours). Intake air reads within a few °F
+   of the outside air.
+2. **The serial log at startup** shows `CAN: receiving intake air temp (0x4fa)`, and its 10 s
+   line shows `intake` in °F.
+3. **Idle after a hot drive.** The reading climbs as the engine bay heats the charge pipe, then
+   falls once the car is moving again.
+4. **If it never appears, or sits at one value,** check the MAF connector: sensor No. 1 is in
+   the MAF housing. What the engine computer broadcasts with the sensor unplugged hasn't been
+   checked.
+
 The controller runs **listen-only**: it never transmits or acknowledges, so it can't
 disturb the car's bus. That's why only the transceiver's receive line is connected.
 

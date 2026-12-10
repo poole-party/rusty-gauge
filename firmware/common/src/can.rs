@@ -43,6 +43,10 @@ const MAP_TAU_MS: f32 = 80.0;
 /// Barometric pressure smoothing. It arrives in 0.1 kPa steps and changes only
 /// with the weather and the altitude.
 const BARO_TAU_MS: f32 = 1000.0;
+/// Intake air temperature smoothing. It arrives in whole °C (1.8 °F steps)
+/// about 10 times a second; this blends the steps but still follows charge
+/// air temperature, which can climb within seconds during a pull.
+const INTAKE_TAU_MS: f32 = 500.0;
 
 /// Starts the CAN controller, listening to the RPM, coolant, barometric, MAP
 /// and intake air temperature frames. The filter's masks also let through
@@ -164,6 +168,14 @@ pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
             |r, v| r.baro_kpa = v,
             can::BARO_TIMEOUT_MS,
             BARO_TAU_MS,
+        ),
+        Signal::new(
+            "intake air temp",
+            can::INTAKE_ID,
+            can::decode_intake_f,
+            |r, v| r.intake_f = v,
+            can::INTAKE_TIMEOUT_MS,
+            INTAKE_TAU_MS,
         ),
     ];
 

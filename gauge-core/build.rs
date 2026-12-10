@@ -104,8 +104,8 @@ const SPECS: &[FontSpec] = &[
         name: "MENU",
         cap_px: 20.0,
         cap_ref: 'H',
-        wght: 700.0,
-        wdth: 100.0,
+        wght: 600.0,
+        wdth: 85.0,
         chars: "", // UPPER + extras, filled in below
         tabular_digits: false,
     },

@@ -12,19 +12,21 @@ use crate::color::Color;
 use crate::demo;
 use crate::gauges::GaugeKind;
 use crate::geom::{Rect, Rects, SCREEN};
-use crate::menu::{self, Menu, MenuItem, Page, State};
+use crate::menu::{self, Header, Menu, MenuItem, Page, State, Target};
 use crate::render::{Renderer, View};
 use crate::saved::Setting;
 
 /// The readout changes at most this often, so the digits stay legible.
 pub const READOUT_INTERVAL_MS: u64 = 100;
-/// The menu closes itself after this long with no finger on the screen.
-pub const MENU_TIMEOUT_MS: u64 = 8_000;
+/// The menu closes itself after this long with no finger on the screen,
+/// saving nothing.
+pub const MENU_TIMEOUT_MS: u64 = 15_000;
 /// Two taps on the gauge this close together (between the lifts) swap it for
 /// the hot swap gauge, or back.
 pub const DOUBLE_TAP_MS: u64 = 500;
-/// The most pages the menu has open at once, one over another.
-const MAX_DEPTH: usize = 4;
+/// The most pages the menu has open at once, one over another: the main page
+/// and a gauge page.
+const MAX_DEPTH: usize = 2;
 
 /// Latest filtered sensor values; `None` means no valid reading.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -106,9 +108,10 @@ enum Screen {
 }
 
 pub struct App {
-    /// The gauge picked on the menu's main page, shown at power-up.
+    /// The gauge chosen with SELECT on the menu's ACTIVE page, shown at
+    /// power-up.
     active: GaugeKind,
-    /// The gauge picked on the hot swap page, if any.
+    /// The gauge chosen with SELECT on the menu's HOT SWAP page, if any.
     hot_swap: Option<GaugeKind>,
     /// The hot swap gauge is on screen rather than the active one. Only ever
     /// set while there is a hot swap gauge other than the active one.
@@ -165,7 +168,8 @@ impl App {
         }
     }
 
-    /// The gauge picked on the menu's main page, shown at power-up.
+    /// The gauge chosen with SELECT on the menu's ACTIVE page, shown at
+    /// power-up.
     pub fn active(&self) -> GaugeKind {
         self.active
     }
@@ -191,23 +195,31 @@ impl App {
         }
     }
 
-    /// Where to tap for `item` on the open menu's page: the center of its
-    /// option (or of the BACK header), if that is in view.
-    pub fn menu_button(&self, item: MenuItem) -> Option<(i32, i32)> {
+    /// Where to tap for `target` on the open menu's page, if it is on screen.
+    pub fn menu_button(&self, target: Target) -> Option<(i32, i32)> {
         match self.screen {
-            Screen::Menu { stack, .. } => stack.top().button_center(item),
+            Screen::Menu { stack, .. } => stack.top().button_center(target, &self.menu_state()),
             Screen::Gauge => None,
         }
     }
 
-    /// Opens the menu on `page`, the first page it shows (with no BACK
-    /// header). [`App::long_press`] opens it on [`menu::MAIN`].
+    /// The option sitting still in the open menu's selector, if one is.
+    pub fn menu_selected(&self) -> Option<MenuItem> {
+        match self.screen {
+            Screen::Menu { stack, .. } => stack.top().settled(),
+            Screen::Gauge => None,
+        }
+    }
+
+    /// Opens the menu on `page`, the first page it shows (under EXIT).
+    /// [`App::long_press`] opens it on [`menu::MAIN`].
     pub fn open_menu(&mut self, page: &'static Page, now_ms: u64) {
         let stack = Stack::new(Menu::root(page, &self.menu_state()));
         self.screen = Screen::Menu { stack, shown: None, touched_ms: now_ms };
     }
 
-    /// What the menu lights, and the values its rows show.
+    /// The settings the menu shows as its main page's values, and opens the
+    /// gauge pages on.
     fn menu_state(&self) -> State {
         State { active: self.active, hot_swap: self.hot_swap, demo: self.demo }
     }
@@ -218,10 +230,14 @@ impl App {
         self.touch_menu(now_ms);
     }
 
-    /// Handles a finger lifting after anything but a tap.
+    /// Handles a finger lifting after anything but a tap. If it was dragging
+    /// the menu, the option nearest the selector slides into it.
     pub fn release(&mut self, now_ms: u64) {
         self.pressed = false;
         self.last_tap_ms = None;
+        if let Screen::Menu { stack, .. } = &mut self.screen {
+            stack.top_mut().release(now_ms);
+        }
         self.touch_menu(now_ms);
     }
 
@@ -249,10 +265,11 @@ impl App {
     /// between the active and hot swap gauge, if there is a hot swap gauge
     /// other than the active one. Swapping saves nothing.
     ///
-    /// On the menu: a gauge makes it the active one, shows it and closes the
-    /// menu; DEMO toggles and stays; an option that opens a page opens it
-    /// over this one; a hot swap choice goes back to the page underneath, as
-    /// BACK does; anywhere else closes the menu.
+    /// On the menu: EXIT closes it and BACK goes back to the page underneath.
+    /// Another option's row slides it into the selector. The value beside the
+    /// selector acts on the option settled there: ACTIVE or HOT SWAP opens
+    /// its gauge page, DEMO turns demo mode on or off, and SELECT makes the
+    /// choice that gauge and goes back. Anywhere else does nothing.
     pub fn tap(&mut self, x: i32, y: i32, now_ms: u64) -> Option<Setting> {
         self.pressed = false;
         let shown = self.gauge();
@@ -262,6 +279,10 @@ impl App {
             // readout shows at once.
             self.demo_start_ms = now_ms;
             self.readout_updated_ms = None;
+            // Behind a menu that stays open, the new gauge shows dimmed.
+            if let Screen::Menu { shown, .. } = &mut self.screen {
+                *shown = None;
+            }
         }
         changed
     }
@@ -279,48 +300,61 @@ impl App {
             }
             return None;
         };
-        match stack.top().hit_test(x, y, &state) {
-            Some(MenuItem::Gauge(kind)) => {
-                self.close_menu();
-                self.showing_hot_swap = false;
-                (kind != self.active).then(|| {
-                    self.active = kind;
-                    Setting::Active(kind)
-                })
-            }
-            Some(MenuItem::HotSwap(kind)) => {
-                stack.pop();
-                self.touch_menu(now_ms);
-                // While it shows, a new choice shows at once; none, or the
-                // active gauge, goes back to the active gauge.
-                if kind.is_none_or(|k| k == self.active) {
-                    self.showing_hot_swap = false;
+        let menu = stack.top_mut();
+        let changed = match menu.hit_test(x, y) {
+            Some(Target::Header) => match menu.header() {
+                Header::Exit => {
+                    self.close_menu();
+                    return None;
                 }
-                (kind != self.hot_swap).then(|| {
-                    self.hot_swap = kind;
-                    Setting::HotSwap(kind)
-                })
-            }
-            Some(MenuItem::Demo) => {
-                self.set_demo(!self.demo, now_ms);
-                self.touch_menu(now_ms);
+                Header::Back => {
+                    stack.pop();
+                    None
+                }
+            },
+            Some(Target::Row(i)) => {
+                menu.slide_to(i, now_ms);
                 None
             }
-            Some(MenuItem::Open(page)) => {
-                stack.push(Menu::child(page, &state));
-                self.touch_menu(now_ms);
-                None
-            }
-            Some(MenuItem::Back) => {
-                stack.pop();
-                self.touch_menu(now_ms);
-                None
-            }
-            None => {
-                self.close_menu();
-                None
-            }
-        }
+            Some(Target::Value) => match menu.settled() {
+                Some(MenuItem::Active) => {
+                    stack.push(Menu::child(&menu::ACTIVE_GAUGES, &state));
+                    None
+                }
+                Some(MenuItem::HotSwap) => {
+                    stack.push(Menu::child(&menu::HOT_SWAP_GAUGES, &state));
+                    None
+                }
+                Some(MenuItem::Demo) => {
+                    self.set_demo(!self.demo, now_ms);
+                    None
+                }
+                Some(MenuItem::PickActive(kind)) => {
+                    stack.pop();
+                    self.showing_hot_swap = false;
+                    (kind != self.active).then(|| {
+                        self.active = kind;
+                        Setting::Active(kind)
+                    })
+                }
+                Some(MenuItem::PickHotSwap(kind)) => {
+                    stack.pop();
+                    // While it shows, a new choice shows at once; none, or the
+                    // active gauge, goes back to the active gauge.
+                    if kind.is_none_or(|k| k == self.active) {
+                        self.showing_hot_swap = false;
+                    }
+                    (kind != self.hot_swap).then(|| {
+                        self.hot_swap = kind;
+                        Setting::HotSwap(kind)
+                    })
+                }
+                None => None,
+            },
+            None => None,
+        };
+        self.touch_menu(now_ms);
+        changed
     }
 
     /// Handles a finger dragging `dy` pixels down (negative: up): scrolls the
@@ -355,6 +389,9 @@ impl App {
 
     /// Advances one frame and draws it. Returns the area of `cv` that changed.
     pub fn frame(&mut self, now_ms: u64, readings: &Readings, r: &mut Renderer, cv: &mut Canvas) -> Rects {
+        if let Screen::Menu { stack, .. } = &mut self.screen {
+            stack.top_mut().tick(now_ms);
+        }
         if let Screen::Menu { touched_ms, .. } = self.screen
             && !self.pressed
             && now_ms.saturating_sub(touched_ms) >= MENU_TIMEOUT_MS
@@ -374,18 +411,19 @@ impl App {
             let dirty = match shown {
                 None => {
                     // The menu dims what's on screen, so bring the gauge up
-                    // to date first. Keep the dimmed gauge for scrolling.
+                    // to date first. Keep the dimmed gauge, with the
+                    // selector over it, for scrolling.
                     self.draw_gauge(now_ms, readings, r, cv);
-                    menu::dim(cv);
+                    menu::draw_backdrop(cv);
                     self.backdrop.copy_from_slice(cv.pixels());
                     self.menu_drawn = true;
                     Rects::from(SCREEN)
                 }
                 Some((old, old_state)) if old == menu && old_state == state => return Rects::EMPTY,
                 Some((old, old_state)) => {
-                    // Scrolled, toggled or changed page: put back the dimmed
-                    // gauge where the options were and now are, then draw
-                    // them there anew.
+                    // Scrolled, toggled or changed page: put back the
+                    // backdrop where the options and value were and now
+                    // are, then draw them there anew.
                     let dirty = menu.changes(&old, &old_state, &state);
                     for &area in dirty.as_slice() {
                         cv.copy_rect_from(self.backdrop, area);
@@ -417,74 +455,25 @@ impl App {
 mod tests {
     use super::*;
     use crate::color::Color;
+    use crate::menu::SLIDE_MS;
     use crate::saved::Setting;
     use crate::{HEIGHT, WIDTH};
+    use GaugeKind::*;
+    use MenuItem::*;
     use alloc::boxed::Box;
     use alloc::vec;
+    use alloc::vec::Vec;
 
-    // A root long enough to scroll, with a chain two pages deep opening from
-    // its last row.
-    static INNER: Page = Page { label: "INNER", rows: &[MenuItem::Demo] };
-    static MIDDLE: Page = Page { label: "MIDDLE", rows: &[MenuItem::Open(&INNER)] };
-    static ROOT: Page = Page {
-        label: "ROOT",
-        rows: &[
-            MenuItem::Gauge(GaugeKind::Boost),
-            MenuItem::Gauge(GaugeKind::Tach),
-            MenuItem::Gauge(GaugeKind::Coolant),
-            MenuItem::Gauge(GaugeKind::Boost),
-            MenuItem::Gauge(GaugeKind::Tach),
-            MenuItem::Gauge(GaugeKind::Coolant),
-            MenuItem::Open(&MIDDLE),
-        ],
-    };
-
-    /// Taps the middle of `item` on the open menu.
-    fn tap_on(app: &mut App, item: MenuItem, t: u64) -> Option<Setting> {
-        let (x, y) = app.menu_button(item).unwrap_or_else(|| panic!("{item:?} not in view"));
-        app.tap(x, y, t)
+    fn leak_pixels() -> &'static mut [Color] {
+        Box::leak(vec![0u16; WIDTH * HEIGHT].into_boxed_slice())
     }
 
-    /// Taps below Settings' last row, which closes the menu.
-    fn tap_below_settings(app: &mut App, t: u64) -> Option<Setting> {
-        app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2 + crate::px_i(70.0), t)
+    fn setup() -> (App, Renderer, Vec<Color>) {
+        setup_with(OilTemp, None)
     }
 
-    /// Taps `item` on the open page, first scrolling to whichever end shows it.
-    fn tap_on_scrolled(app: &mut App, item: MenuItem, t: u64) -> Option<Setting> {
-        for dy in [0, 10_000, -10_000] {
-            app.drag(dy, t);
-            if app.menu_button(item).is_some() {
-                return tap_on(app, item, t);
-            }
-        }
-        panic!("{item:?} never in view");
-    }
-
-    /// The open menu drawn in one go over its backdrop: what the screen must
-    /// show, however it got there.
-    fn drawn_from_scratch(app: &App) -> alloc::vec::Vec<Color> {
-        let Screen::Menu { stack, .. } = app.screen else { panic!("menu closed") };
-        let mut fb = app.backdrop.to_vec();
-        stack.top().draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &mut menu::Labels::new(), &app.menu_state(), &[SCREEN]);
-        fb
-    }
-
-    /// The first pixel where `a` and `b` differ.
-    fn first_diff(a: &[Color], b: &[Color]) -> Option<(usize, usize)> {
-        a.iter().zip(b).position(|(p, q)| p != q).map(|i| (i % WIDTH, i / WIDTH))
-    }
-
-    fn setup() -> (App, Renderer, alloc::vec::Vec<Color>) {
-        let face = Box::leak(vec![0u16; WIDTH * HEIGHT].into_boxed_slice());
-        let backdrop = Box::leak(vec![0u16; WIDTH * HEIGHT].into_boxed_slice());
-        (App::new(GaugeKind::OilTemp, None, backdrop), Renderer::new(face), vec![0u16; WIDTH * HEIGHT])
-    }
-
-    fn setup_with(active: GaugeKind, hot_swap: Option<GaugeKind>) -> (App, Renderer, alloc::vec::Vec<Color>) {
-        let (_, r, fb) = setup();
-        let backdrop = Box::leak(vec![0u16; WIDTH * HEIGHT].into_boxed_slice());
-        (App::new(active, hot_swap, backdrop), r, fb)
+    fn setup_with(active: GaugeKind, hot_swap: Option<GaugeKind>) -> (App, Renderer, Vec<Color>) {
+        (App::new(active, hot_swap, leak_pixels()), Renderer::new(leak_pixels()), vec![0u16; WIDTH * HEIGHT])
     }
 
     /// A tap in the middle of the gauge.
@@ -492,77 +481,268 @@ mod tests {
         app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, t)
     }
 
-    /// Chooses `choice` as the hot swap gauge through the menu, then closes it.
-    fn choose_hot_swap(app: &mut App, choice: Option<GaugeKind>, t: u64) {
-        app.long_press(t);
-        tap_on(app, MenuItem::Open(&menu::SETTINGS), t + 1);
-        tap_on(app, MenuItem::Open(&menu::HOT_SWAP), t + 2);
-        tap_on_scrolled(app, MenuItem::HotSwap(choice), t + 3);
-        tap_below_settings(app, t + 4);
-        assert!(!app.menu_open());
+    /// The first pixel where `a` and `b` differ.
+    fn first_diff(a: &[Color], b: &[Color]) -> Option<(usize, usize)> {
+        a.iter().zip(b).position(|(p, q)| p != q).map(|i| (i % WIDTH, i / WIDTH))
+    }
+
+    /// An app drawing into a framebuffer, with a clock each step moves on.
+    struct Rig {
+        app: App,
+        r: Renderer,
+        fb: Vec<Color>,
+        rd: Readings,
+        t: u64,
+    }
+
+    impl Rig {
+        fn new(active: GaugeKind, hot_swap: Option<GaugeKind>) -> Self {
+            let (app, r, fb) = setup_with(active, hot_swap);
+            let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0) };
+            Rig { app, r, fb, rd, t: 0 }
+        }
+
+        /// Moves the clock on and draws a frame. Returns what changed.
+        fn frame(&mut self) -> Rects {
+            self.t += 10;
+            self.app.frame(self.t, &self.rd, &mut self.r, &mut Canvas::new(&mut self.fb, WIDTH, HEIGHT))
+        }
+
+        /// Draws the gauge, then opens the menu with a long press and draws it.
+        fn open(&mut self) {
+            self.frame();
+            self.t += 10;
+            self.app.long_press(self.t);
+            self.frame();
+        }
+
+        /// Lets a slide finish, drawing a frame at its end.
+        fn settle(&mut self) -> Rects {
+            self.t += SLIDE_MS;
+            self.frame()
+        }
+
+        fn tap_at(&mut self, x: i32, y: i32) -> Option<Setting> {
+            self.t += 10;
+            self.app.tap(x, y, self.t)
+        }
+
+        /// Taps `target` on the open menu.
+        fn tap(&mut self, target: Target) -> Option<Setting> {
+            let (x, y) = self.app.menu_button(target).unwrap_or_else(|| panic!("{target:?} not on screen"));
+            self.tap_at(x, y)
+        }
+
+        fn drag(&mut self, dy: i32) {
+            self.t += 10;
+            self.app.drag(dy, self.t);
+        }
+
+        fn release(&mut self) {
+            self.t += 10;
+            self.app.release(self.t);
+        }
+
+        /// The open menu's page on screen.
+        fn menu(&self) -> Menu {
+            let Screen::Menu { stack, .. } = self.app.screen else { panic!("menu closed") };
+            stack.top()
+        }
+
+        /// Brings `item` into the selector one row at a time, tapping the
+        /// next row its way and letting each slide finish.
+        fn bring(&mut self, item: MenuItem) {
+            let to = self.menu().page().row(item).unwrap_or_else(|| panic!("{item:?} not on {:?}", self.menu().page()));
+            while self.menu().selected() != to {
+                let sel = self.menu().selected();
+                self.tap(Target::Row(if to > sel { sel + 1 } else { sel - 1 }));
+                self.settle();
+            }
+            assert_eq!(self.app.menu_selected(), Some(item));
+        }
+
+        /// Chooses `choice` as the hot swap gauge through the menu, then exits.
+        fn choose_hot_swap(&mut self, choice: Option<GaugeKind>) -> Option<Setting> {
+            self.open();
+            self.bring(HotSwap);
+            self.tap(Target::Value);
+            self.bring(PickHotSwap(choice));
+            let saved = self.tap(Target::Value);
+            self.tap(Target::Header);
+            assert!(!self.app.menu_open());
+            self.frame();
+            saved
+        }
+
+        /// The open menu drawn in one go over its backdrop: what the screen
+        /// must show, however it got there.
+        fn drawn_from_scratch(&self) -> Vec<Color> {
+            let mut fb = self.app.backdrop.to_vec();
+            self.menu().draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &mut menu::Labels::new(), &self.app.menu_state(), &[SCREEN]);
+            fb
+        }
+
+        /// Draws a frame and checks the screen is what drawing the menu in one
+        /// go gives. Returns what the frame changed.
+        fn frame_exact(&mut self, after: &str) -> Rects {
+            let dirty = self.frame();
+            assert_eq!(first_diff(&self.fb, &self.drawn_from_scratch()), None, "after {after}");
+            dirty
+        }
     }
 
     #[test]
-    fn long_press_opens_menu_and_buttons_act() {
-        let (mut app, mut r, mut fb) = setup();
-        let rd = Readings { oil_temp_f: Some(180.0), map_kpa: Some(122.0), baro_kpa: Some(101.3), rpm: Some(2500.0), coolant_f: Some(195.0) };
-        let mut frame = |app: &mut App, t| app.frame(t, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT)).bounds();
-
-        assert_eq!(frame(&mut app, 0), SCREEN);
-        assert!(!app.menu_open());
-        assert_eq!(app.menu_button(MenuItem::Demo), None);
-
-        let button = |app: &App, item| app.menu_button(item).expect("option in view");
-
+    fn long_press_opens_the_main_menu_on_active() {
+        let mut rig = Rig::new(OilTemp, None);
+        assert_eq!(rig.frame().bounds(), SCREEN);
+        assert!(!rig.app.menu_open());
+        assert_eq!(rig.app.menu_button(Target::Value), None);
         // A long press opens the menu; the next frame draws it once.
-        app.long_press(100);
-        assert!(app.menu_open());
-        assert_eq!(frame(&mut app, 110), SCREEN);
-        assert_eq!(frame(&mut app, 140), Rect::EMPTY);
+        rig.app.long_press(100);
+        assert_eq!(rig.frame().bounds(), SCREEN);
+        assert_eq!(rig.frame().bounds(), Rect::EMPTY);
+        assert_eq!(rig.app.menu_page(), Some(&menu::MAIN));
+        assert_eq!(rig.app.menu_selected(), Some(Active));
+        assert!(rig.app.menu_button(Target::Value).is_some());
+    }
 
-        // Choosing BOOST switches gauges, reports the change and closes the menu.
-        let boost = button(&app, MenuItem::Gauge(GaugeKind::Boost));
-        assert_eq!(app.tap(boost.0, boost.1, 200), Some(Setting::Active(GaugeKind::Boost)));
-        assert_eq!(app.gauge(), GaugeKind::Boost);
-        assert!(!app.menu_open());
-        assert_eq!(frame(&mut app, 210), SCREEN);
+    #[test]
+    fn select_sets_the_active_gauge_and_goes_back() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        // ACTIVE's value opens the gauge page on the active gauge.
+        assert_eq!(rig.tap(Target::Value), None);
+        assert_eq!(rig.app.menu_page(), Some(&menu::ACTIVE_GAUGES));
+        assert_eq!(rig.app.menu_selected(), Some(PickActive(OilTemp)));
+        rig.frame();
+        // Sliding to BOOST changes nothing yet.
+        rig.bring(PickActive(Boost));
+        assert_eq!((rig.app.active(), rig.app.gauge()), (OilTemp, OilTemp));
+        // SELECT saves it, shows it behind the menu and goes back.
+        assert_eq!(rig.tap(Target::Value), Some(Setting::Active(Boost)));
+        assert_eq!((rig.app.active(), rig.app.gauge()), (Boost, Boost));
+        assert_eq!(rig.app.menu_page(), Some(&menu::MAIN));
+        assert_eq!(rig.app.menu_selected(), Some(Active));
+        assert_eq!(rig.frame().bounds(), SCREEN, "the backdrop is redrawn");
+        assert_eq!(rig.frame().bounds(), Rect::EMPTY);
+        // The same gauge again saves nothing, but still goes back.
+        rig.tap(Target::Value);
+        assert_eq!(rig.app.menu_selected(), Some(PickActive(Boost)));
+        assert_eq!(rig.tap(Target::Value), None);
+        assert_eq!(rig.app.menu_page(), Some(&menu::MAIN));
+    }
 
-        // And TACH.
-        app.long_press(250);
-        let tach = button(&app, MenuItem::Gauge(GaugeKind::Tach));
-        assert_eq!(app.tap(tach.0, tach.1, 260), Some(Setting::Active(GaugeKind::Tach)));
-        assert_eq!(app.value(270, &rd), Some(2500.0));
-        // And COOLANT.
-        app.long_press(272);
-        let coolant = button(&app, MenuItem::Gauge(GaugeKind::Coolant));
-        assert_eq!(app.tap(coolant.0, coolant.1, 274), Some(Setting::Active(GaugeKind::Coolant)));
-        assert_eq!(app.value(276, &rd), Some(195.0));
-        // Back to BOOST.
-        app.long_press(280);
-        let boost = button(&app, MenuItem::Gauge(GaugeKind::Boost));
-        app.tap(boost.0, boost.1, 290);
+    #[test]
+    fn select_redraws_the_gauge_behind_the_menu() {
+        // After picking BOOST, the screen is the menu opened over BOOST.
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        rig.tap(Target::Value);
+        rig.bring(PickActive(Boost));
+        rig.tap(Target::Value);
+        rig.frame();
+        let mut fresh = Rig::new(Boost, None);
+        fresh.open();
+        fresh.t = rig.t - 10;
+        fresh.frame();
+        assert_eq!(first_diff(&rig.fb, &fresh.fb), None);
+    }
 
-        // Demo toggles on and off on Settings, which stays open, without
-        // changing the gauge.
-        app.long_press(300);
-        let settings = button(&app, MenuItem::Open(&menu::SETTINGS));
-        assert_eq!(app.tap(settings.0, settings.1, 305), None);
-        let demo = button(&app, MenuItem::Demo);
-        assert_eq!(app.tap(demo.0, demo.1, 310), None);
-        assert!(app.demo());
-        assert_eq!(app.tap(demo.0, demo.1, 410), None);
-        assert!(!app.demo());
-        assert!(app.menu_open());
+    #[test]
+    fn back_and_the_timeout_leave_without_saving() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        rig.tap(Target::Value);
+        rig.bring(PickActive(Coolant));
+        assert_eq!(rig.tap(Target::Header), None);
+        assert_eq!(rig.app.menu_page(), Some(&menu::MAIN));
+        assert_eq!(rig.app.active(), OilTemp);
+        // The page opens on the active gauge again, not on the one left in
+        // the selector.
+        rig.tap(Target::Value);
+        assert_eq!(rig.app.menu_selected(), Some(PickActive(OilTemp)));
+        // The timeout closes everything.
+        rig.bring(PickActive(Tach));
+        rig.t += MENU_TIMEOUT_MS;
+        rig.frame();
+        assert!(!rig.app.menu_open());
+        assert_eq!((rig.app.active(), rig.app.gauge()), (OilTemp, OilTemp));
+        rig.app.long_press(rig.t);
+        assert_eq!(rig.app.menu_page(), Some(&menu::MAIN));
+    }
 
-        // Tapping outside the buttons just closes the menu.
-        assert_eq!(tap_below_settings(&mut app, 510), None);
-        assert!(!app.menu_open());
-        assert_eq!(app.gauge(), GaugeKind::Boost);
+    #[test]
+    fn exit_closes_the_menu() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        rig.bring(Demo);
+        assert_eq!(rig.tap(Target::Header), None);
+        assert!(!rig.app.menu_open());
+        assert_eq!(rig.frame().bounds(), SCREEN);
+        // A tap anywhere above the list counts.
+        rig.open();
+        rig.tap_at(crate::px_i(150.0), crate::px_i(30.0));
+        assert!(!rig.app.menu_open());
+    }
+
+    #[test]
+    fn taps_on_empty_space_do_nothing() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        // Below the last option, and on the selector itself.
+        let (_, value_y) = rig.app.menu_button(Target::Value).unwrap();
+        for (x, y) in [(WIDTH as i32 / 2, HEIGHT as i32 - crate::px_i(30.0)), (crate::px_i(60.0), value_y)] {
+            assert_eq!(rig.tap_at(x, y), None);
+            assert!(rig.app.menu_open(), "({x}, {y})");
+            assert_eq!(rig.app.menu_selected(), Some(Active));
+            assert_eq!(rig.frame().bounds(), Rect::EMPTY, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn tapping_a_row_slides_it_into_the_selector() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        let value = rig.app.menu_button(Target::Value).unwrap();
+        rig.tap(Target::Row(2));
+        // On its way, with no value showing, a tap where the value was does
+        // nothing: it doesn't act, nor turn the list back.
+        assert_eq!(rig.app.menu_selected(), None);
+        rig.frame_exact("the first frame of the slide");
+        assert_eq!(rig.app.menu_button(Target::Value), None);
+        rig.tap_at(value.0, value.1);
+        assert!(!rig.app.demo());
+        // It arrives after SLIDE_MS, its value showing, every frame drawn exactly.
+        for _ in 0..(SLIDE_MS / 10) {
+            rig.frame_exact("a frame of the slide");
+        }
+        assert_eq!(rig.app.menu_selected(), Some(Demo));
+        assert!(rig.app.menu_button(Target::Value).is_some());
+    }
+
+    #[test]
+    fn lifting_after_a_drag_snaps_to_the_nearest_option() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        // Past halfway to HOT SWAP...
+        rig.app.press(rig.t);
+        rig.drag(-crate::px_i(50.0));
+        rig.frame();
+        assert_eq!(rig.app.menu_selected(), None);
+        rig.release();
+        rig.settle();
+        assert_eq!(rig.app.menu_selected(), Some(HotSwap));
+        // ...and not quite halfway on to DEMO.
+        rig.app.press(rig.t);
+        rig.drag(-crate::px_i(20.0));
+        rig.release();
+        rig.settle();
+        assert_eq!(rig.app.menu_selected(), Some(HotSwap));
     }
 
     #[test]
     fn a_single_tap_on_the_gauge_does_nothing() {
-        let (mut app, mut r, mut fb) = setup_with(GaugeKind::OilTemp, Some(GaugeKind::Coolant));
+        let (mut app, mut r, mut fb) = setup_with(OilTemp, Some(Coolant));
         let rd = Readings::default();
         app.frame(0, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
         assert_eq!(app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, 10), None);
@@ -581,7 +761,8 @@ mod tests {
         // The finger lifts where it held (a Release, not a Tap).
         app.release(2_500);
         assert!(app.menu_open());
-        assert_eq!(app.gauge(), GaugeKind::OilTemp);
+        assert_eq!(app.menu_selected(), Some(Active));
+        assert_eq!(app.gauge(), OilTemp);
         assert!(!app.demo());
     }
 
@@ -597,6 +778,7 @@ mod tests {
         let dirty = app.frame(1000 + MENU_TIMEOUT_MS, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
         assert!(!app.menu_open());
         assert_eq!(dirty.bounds(), SCREEN);
+        assert_eq!(MENU_TIMEOUT_MS, 15_000);
     }
 
     #[test]
@@ -626,16 +808,16 @@ mod tests {
         app.press(2000);
         assert!(frame(&mut app, 2000 + 3 * MENU_TIMEOUT_MS));
         // The countdown starts again when it lifts.
-        app.release(30_000);
-        assert!(frame(&mut app, 30_000 + MENU_TIMEOUT_MS - 1));
-        assert!(!frame(&mut app, 30_000 + MENU_TIMEOUT_MS));
+        app.release(60_000);
+        assert!(frame(&mut app, 60_000 + MENU_TIMEOUT_MS - 1));
+        assert!(!frame(&mut app, 60_000 + MENU_TIMEOUT_MS));
 
         // A press alone also restarts it.
-        app.long_press(50_000);
-        app.press(55_000);
-        app.release(55_100);
-        assert!(frame(&mut app, 50_000 + MENU_TIMEOUT_MS));
-        assert!(!frame(&mut app, 55_100 + MENU_TIMEOUT_MS));
+        app.long_press(100_000);
+        app.press(105_000);
+        app.release(105_100);
+        assert!(frame(&mut app, 100_000 + MENU_TIMEOUT_MS));
+        assert!(!frame(&mut app, 105_100 + MENU_TIMEOUT_MS));
     }
 
     #[test]
@@ -644,242 +826,156 @@ mod tests {
         let rd = Readings::default();
         app.frame(0, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
         app.drag(-40, 10);
+        app.release(15);
         assert!(!app.menu_open());
         assert_eq!(app.frame(20, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT)).bounds(), Rect::EMPTY);
     }
 
     #[test]
     fn scrolling_redraws_the_menu_exactly() {
-        // More options than fit, so the menu scrolls.
+        // More options than fit, so the list fades at its ends.
         static LONG: Page = Page {
-            label: "LONG",
-            rows: &[
-                MenuItem::Gauge(GaugeKind::Boost),
-                MenuItem::Gauge(GaugeKind::OilTemp),
-                MenuItem::Gauge(GaugeKind::Tach),
-                MenuItem::Demo,
-                MenuItem::Gauge(GaugeKind::Boost),
-                MenuItem::Gauge(GaugeKind::OilTemp),
-                MenuItem::Gauge(GaugeKind::Tach),
-            ],
+            rows: &[PickActive(Boost), PickActive(OilTemp), PickActive(Coolant), PickActive(Tach), PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(Tach))],
         };
-        let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(201.0) };
-        let open = || {
-            let (mut app, mut r, mut fb) = setup();
-            app.frame(0, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-            app.open_menu(&LONG, 5);
-            (app, r, fb)
-        };
-
-        // Scrolled step by step after the menu is drawn...
-        let (mut app, mut r, mut fb) = open();
-        assert_eq!(app.frame(10, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT)).bounds(), SCREEN);
-        let mut t = 10;
-        for dy in [-25, -60, -7, 30, -100] {
-            app.drag(dy, t);
-            t += 10;
-            let dirty = app.frame(t, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-            // Only where options were and are, not one box around them all.
+        let mut rig = Rig::new(OilTemp, None);
+        rig.frame();
+        rig.app.open_menu(&LONG, rig.t);
+        assert_eq!(rig.frame().bounds(), SCREEN);
+        // Dragged step by step: only where labels were and are is redrawn,
+        // not one box around them all, and the screen is always exact.
+        rig.app.press(rig.t);
+        for dy in [-25, -60, -7, 30, -100, -38] {
+            rig.drag(dy);
+            let dirty = rig.frame_exact(&alloc::format!("a drag of {dy}"));
             let px: i32 = dirty.as_slice().iter().map(|r| r.width() * r.height()).sum();
             let b = dirty.bounds();
             assert!(dirty.as_slice().len() > 1 && px > 0 && px < b.width() * b.height(), "{dirty:?}");
         }
-        // Past the bottom limit nothing moves, so nothing is redrawn.
-        app.drag(-10_000, t);
-        app.frame(t + 10, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        app.drag(-50, t + 20);
-        assert_eq!(app.frame(t + 30, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT)).bounds(), Rect::EMPTY);
-        // Back to the top in one go, then partway down.
-        const TARGET: i32 = 150;
-        app.drag(10_000, t + 40);
-        app.frame(t + 50, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        app.drag(-TARGET, t + 60);
-        app.frame(t + 70, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-
-        // ...looks exactly like the menu drawn at that scroll position in one go.
-        let (mut fresh, mut r2, mut fb2) = open();
-        fresh.drag(-TARGET, 10);
-        fresh.frame(10, &rd, &mut r2, &mut Canvas::new(&mut fb2, WIDTH, HEIGHT));
-        let diff = fb.iter().zip(&fb2).position(|(a, b)| a != b);
-        assert_eq!(diff.map(|i| (i % WIDTH, i / WIDTH)), None, "first differing pixel");
-
+        // Past the last option nothing moves, so nothing is redrawn.
+        rig.drag(-10_000);
+        rig.frame_exact("dragging to the end");
+        rig.drag(-50);
+        assert_eq!(rig.frame().bounds(), Rect::EMPTY);
+        // Partway back, then lifted: every frame of the slide is exact, and
+        // the value appears at its end.
+        rig.drag(110);
+        rig.frame_exact("dragging back");
+        rig.release();
+        for _ in 0..(SLIDE_MS / 10) {
+            rig.frame_exact("a frame of the slide");
+        }
+        assert!(rig.app.menu_selected().is_some());
+        assert!(rig.app.menu_button(Target::Value).is_some());
         // Closing the menu brings the whole gauge back.
-        app.tap(WIDTH as i32 - 30, HEIGHT as i32 / 2, t + 80);
-        assert_eq!(app.frame(t + 90, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT)).bounds(), SCREEN);
-    }
-
-    #[test]
-    fn reopening_before_a_frame_redraws_cleanly() {
-        let rd = Readings { oil_temp_f: Some(212.0), ..Default::default() };
-        // The menu is drawn, then two gestures arrive before the next frame: a
-        // gauge pick (closing the menu) and a long press opening it again.
-        let (mut app, mut r, mut fb) = setup();
-        app.frame(0, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        app.long_press(5);
-        app.frame(10, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        tap_on(&mut app, MenuItem::Gauge(GaugeKind::Boost), 20);
-        app.long_press(25);
-        assert_eq!(app.frame(30, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT)).bounds(), SCREEN);
-
-        // The screen matches the same menu opened from scratch.
-        let (mut fresh, mut r2, mut fb2) = setup();
-        fresh.long_press(15);
-        tap_on(&mut fresh, MenuItem::Gauge(GaugeKind::Boost), 20);
-        fresh.long_press(25);
-        fresh.frame(30, &rd, &mut r2, &mut Canvas::new(&mut fb2, WIDTH, HEIGHT));
-        let diff = fb.iter().zip(&fb2).position(|(a, b)| a != b);
-        assert_eq!(diff.map(|i| (i % WIDTH, i / WIDTH)), None, "first differing pixel");
-    }
-
-    #[test]
-    fn settings_holds_demo_and_back_returns() {
-        let (mut app, _, _) = setup();
-        app.long_press(0);
-        assert_eq!(app.menu_page(), Some(&menu::MAIN));
-        assert_eq!(tap_on(&mut app, MenuItem::Open(&menu::SETTINGS), 10), None);
-        assert_eq!(app.menu_page(), Some(&menu::SETTINGS));
-        // DEMO toggles and stays on Settings.
-        tap_on(&mut app, MenuItem::Demo, 20);
-        assert!(app.demo() && app.menu_page() == Some(&menu::SETTINGS));
-        tap_on(&mut app, MenuItem::Demo, 30);
-        assert!(!app.demo() && app.menu_page() == Some(&menu::SETTINGS));
-        tap_on(&mut app, MenuItem::Back, 40);
-        assert_eq!(app.menu_page(), Some(&menu::MAIN));
-        assert_eq!(app.gauge(), GaugeKind::OilTemp);
-    }
-
-    #[test]
-    fn back_returns_to_the_page_as_it_was() {
-        let (mut app, _, _) = setup();
-        app.open_menu(&ROOT, 0);
-        app.drag(-10_000, 5);
-        let before = app.menu_button(MenuItem::Open(&MIDDLE));
-        tap_on(&mut app, MenuItem::Open(&MIDDLE), 10);
-        tap_on(&mut app, MenuItem::Open(&INNER), 20);
-        assert_eq!(app.menu_page(), Some(&INNER));
-        tap_on(&mut app, MenuItem::Back, 30);
-        assert_eq!(app.menu_page(), Some(&MIDDLE));
-        tap_on(&mut app, MenuItem::Back, 40);
-        assert_eq!(app.menu_page(), Some(&ROOT));
-        assert_eq!(app.menu_button(MenuItem::Open(&MIDDLE)), before);
-    }
-
-    #[test]
-    fn scrolled_page_changes_redraw_exactly() {
-        // Scrolling, pushing and popping over a scrolled page, and a DEMO
-        // toggle on top, a frame after each: the screen is always what
-        // drawing the page on top in one go gives.
-        let rd = Readings { oil_temp_f: Some(212.0), ..Default::default() };
-        let (mut app, mut r, mut fb) = setup();
-        app.frame(0, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        app.open_menu(&ROOT, 5);
-        app.frame(10, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        let mut t = 10;
-        let mut check = |app: &mut App, what: &str| {
-            t += 10;
-            app.frame(t, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-            assert_eq!(first_diff(&fb, &drawn_from_scratch(app)), None, "after {what}");
-        };
-        app.drag(-37, 15);
-        check(&mut app, "a short scroll");
-        app.drag(-10_000, 15);
-        check(&mut app, "scrolling to the end");
-        for item in [MenuItem::Open(&MIDDLE), MenuItem::Open(&INNER), MenuItem::Demo, MenuItem::Back, MenuItem::Back] {
-            tap_on(&mut app, item, 20);
-            check(&mut app, &alloc::format!("{item:?}"));
-        }
-        assert_eq!(app.menu_page(), Some(&ROOT));
-        app.drag(52, 30);
-        check(&mut app, "scrolling back up");
-    }
-
-    #[test]
-    fn leaving_from_settings_closes_everything() {
-        let (mut app, mut r, mut fb) = setup();
-        let rd = Readings::default();
-        // Tapping off the options.
-        app.long_press(0);
-        tap_on(&mut app, MenuItem::Open(&menu::SETTINGS), 10);
-        assert_eq!(tap_below_settings(&mut app, 20), None);
-        assert!(!app.menu_open());
-        app.long_press(30);
-        assert_eq!(app.menu_page(), Some(&menu::MAIN));
-        // The timeout.
-        tap_on(&mut app, MenuItem::Open(&menu::SETTINGS), 40);
-        app.frame(50, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        app.frame(40 + MENU_TIMEOUT_MS, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        assert!(!app.menu_open());
-        app.long_press(20_000);
-        assert_eq!(app.menu_page(), Some(&menu::MAIN));
-    }
-
-    #[test]
-    fn long_press_with_the_menu_open_keeps_the_page() {
-        let (mut app, _, _) = setup();
-        app.long_press(0);
-        tap_on(&mut app, MenuItem::Open(&menu::SETTINGS), 10);
-        app.long_press(5_000);
-        assert_eq!(app.menu_page(), Some(&menu::SETTINGS));
-    }
-
-    #[test]
-    fn toggling_demo_redraws_exactly() {
-        let rd = Readings { oil_temp_f: Some(212.0), ..Default::default() };
-        let (mut app, mut r, mut fb) = setup();
-        app.frame(0, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        app.long_press(5);
-        tap_on(&mut app, MenuItem::Open(&menu::SETTINGS), 6);
-        app.frame(10, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        // DEMO on, off and on, a frame after each: only the row is redrawn,
-        // and the screen is what drawing the page in one go gives.
-        for t in [20, 40, 60] {
-            tap_on(&mut app, MenuItem::Demo, t);
-            let dirty = app.frame(t + 10, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-            assert_ne!(dirty.bounds(), SCREEN, "a toggle redraws only the row");
-            assert_eq!(first_diff(&fb, &drawn_from_scratch(&app)), None, "after the toggle at {t}");
-        }
+        rig.tap(Target::Header);
+        assert_eq!(rig.frame().bounds(), SCREEN);
     }
 
     #[test]
     fn page_changes_redraw_exactly() {
-        let rd = Readings { oil_temp_f: Some(212.0), ..Default::default() };
-        let settings = MenuItem::Open(&menu::SETTINGS);
-        let (mut app, mut r, mut fb) = setup();
-        app.frame(0, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        app.long_press(5);
-        app.frame(10, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        // One change a frame: into Settings, back, and in again.
-        for (t, item) in [(20, settings), (40, MenuItem::Back), (60, settings)] {
-            tap_on(&mut app, item, t);
-            let dirty = app.frame(t + 10, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-            assert_ne!(dirty.bounds(), SCREEN, "a page change redraws only what moved");
-            assert_eq!(first_diff(&fb, &drawn_from_scratch(&app)), None, "after {item:?} at {t}");
-        }
-        // Several changes before one frame: ending on Settings, then on main.
-        let batches: [(u64, &[MenuItem], &Page); 2] = [
-            (80, &[MenuItem::Demo, MenuItem::Back, settings], &menu::SETTINGS),
-            (100, &[MenuItem::Demo, MenuItem::Back], &menu::MAIN),
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        // One change a frame, each redrawing only what moved: into the
+        // active gauge page, back, to HOT SWAP and into its page, a choice
+        // made (the gauge on screen stays), then to DEMO and on.
+        let steps = [
+            ("ACTIVE's value", Target::Value),
+            ("BACK", Target::Header),
+            ("sliding to HOT SWAP", Target::Row(1)),
+            ("HOT SWAP's value", Target::Value),
+            ("sliding to BOOST", Target::Row(1)),
+            ("SELECT", Target::Value),
+            ("sliding to DEMO", Target::Row(2)),
+            ("DEMO on", Target::Value),
         ];
-        for (t, taps, page) in batches {
-            for (i, &item) in taps.iter().enumerate() {
-                tap_on(&mut app, item, t + i as u64);
-            }
-            app.frame(t + 10, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-            assert_eq!(app.menu_page(), Some(page));
-            assert_eq!(first_diff(&fb, &drawn_from_scratch(&app)), None, "after the taps at {t}");
+        for (what, target) in steps {
+            rig.tap(target);
+            let dirty = rig.frame_exact(what);
+            assert_ne!(dirty.bounds(), SCREEN, "{what} redraws only what moved");
+            rig.settle();
+            rig.frame_exact(what);
         }
+        assert!(rig.app.demo());
+        assert_eq!(rig.app.hot_swap(), Some(Boost));
+        // Several changes before one frame: DEMO off, on and off, and on its
+        // way back to HOT SWAP...
+        for target in [Target::Value, Target::Value, Target::Value, Target::Row(1)] {
+            rig.tap(target);
+        }
+        rig.frame_exact("toggles and a slide");
+        assert!(!rig.app.demo());
+        // ...then into its page, back, and in again.
+        rig.settle();
+        for target in [Target::Value, Target::Header, Target::Value] {
+            rig.tap(target);
+        }
+        assert_eq!(rig.app.menu_page(), Some(&menu::HOT_SWAP_GAUGES));
+        rig.frame_exact("into a page and back and in again");
+    }
+
+    #[test]
+    fn reopening_before_a_frame_redraws_cleanly() {
+        // The menu is drawn, then two gestures arrive before the next frame:
+        // EXIT, and a long press opening it again.
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        rig.tap(Target::Header);
+        rig.app.long_press(rig.t);
+        assert_eq!(rig.frame().bounds(), SCREEN);
+        // The screen matches the same menu opened from scratch.
+        let mut fresh = Rig::new(OilTemp, None);
+        fresh.app.long_press(0);
+        fresh.t = rig.t - 10;
+        fresh.frame();
+        assert_eq!(first_diff(&rig.fb, &fresh.fb), None);
+    }
+
+    #[test]
+    fn back_returns_to_the_main_menu_as_it_was() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        rig.bring(HotSwap);
+        rig.tap(Target::Value);
+        assert_eq!(rig.app.menu_page(), Some(&menu::HOT_SWAP_GAUGES));
+        rig.tap(Target::Header);
+        assert_eq!(rig.app.menu_page(), Some(&menu::MAIN));
+        assert_eq!(rig.app.menu_selected(), Some(HotSwap));
+    }
+
+    #[test]
+    fn long_press_with_the_menu_open_keeps_the_page() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        rig.tap(Target::Value);
+        rig.app.long_press(rig.t + 5_000);
+        assert_eq!(rig.app.menu_page(), Some(&menu::ACTIVE_GAUGES));
+    }
+
+    #[test]
+    fn demo_toggles_in_place() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        rig.bring(Demo);
+        for on in [true, false, true] {
+            assert_eq!(rig.tap(Target::Value), None, "demo isn't saved");
+            assert_eq!(rig.app.demo(), on);
+            assert_eq!((rig.app.menu_page(), rig.app.menu_selected()), (Some(&menu::MAIN), Some(Demo)));
+            let dirty = rig.frame_exact("a toggle");
+            assert_ne!(dirty.bounds(), SCREEN, "a toggle redraws only the value");
+        }
+        assert_eq!(rig.app.gauge(), OilTemp);
     }
 
     #[test]
     fn demo_sweeps_from_turn_on_time() {
-        let (mut app, _, _) = setup();
-        app.long_press(5_000);
-        tap_on(&mut app, MenuItem::Open(&menu::SETTINGS), 5_000);
-        tap_on(&mut app, MenuItem::Demo, 5_000);
-        let rd = Readings::default();
-        assert_eq!(app.value(5_000, &rd), Some(120.0));
-        assert_eq!(app.value(20_000, &rd), Some(320.0));
-        assert_eq!(app.value(35_000, &rd), Some(120.0));
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        rig.bring(Demo);
+        rig.tap(Target::Value);
+        let (t, rd) = (rig.t, Readings::default());
+        assert_eq!(rig.app.value(t, &rd), Some(120.0));
+        assert_eq!(rig.app.value(t + 15_000, &rd), Some(320.0));
+        assert_eq!(rig.app.value(t + 30_000, &rd), Some(120.0));
     }
 
     #[test]
@@ -898,75 +994,40 @@ mod tests {
     #[test]
     fn boost_needs_both_pressures() {
         let rd = Readings { map_kpa: Some(170.45), baro_kpa: Some(101.5), ..Default::default() };
-        assert!((rd.get(GaugeKind::Boost).unwrap() - 10.0).abs() < 0.01);
+        assert!((rd.get(Boost).unwrap() - 10.0).abs() < 0.01);
         // Key on, engine off: the manifold is at atmosphere.
         let rd = Readings { map_kpa: Some(101.5), baro_kpa: Some(101.5), ..Default::default() };
-        assert_eq!(rd.get(GaugeKind::Boost), Some(0.0));
-        assert_eq!(Readings { map_kpa: Some(170.0), ..Default::default() }.get(GaugeKind::Boost), None);
-        assert_eq!(Readings { baro_kpa: Some(101.5), ..Default::default() }.get(GaugeKind::Boost), None);
+        assert_eq!(rd.get(Boost), Some(0.0));
+        assert_eq!(Readings { map_kpa: Some(170.0), ..Default::default() }.get(Boost), None);
+        assert_eq!(Readings { baro_kpa: Some(101.5), ..Default::default() }.get(Boost), None);
     }
 
     #[test]
     fn starts_with_the_saved_hot_swap() {
-        let backdrop = Box::leak(vec![0u16; WIDTH * HEIGHT].into_boxed_slice());
-        let app = App::new(GaugeKind::Boost, Some(GaugeKind::Coolant), backdrop);
-        assert_eq!((app.gauge(), app.active(), app.hot_swap()), (GaugeKind::Boost, GaugeKind::Boost, Some(GaugeKind::Coolant)));
+        let app = App::new(Boost, Some(Coolant), leak_pixels());
+        assert_eq!((app.gauge(), app.active(), app.hot_swap()), (Boost, Boost, Some(Coolant)));
     }
 
     #[test]
-    fn picking_a_hot_swap_gauge_returns_to_settings() {
-        let (mut app, _, _) = setup();
-        app.long_press(0);
-        tap_on(&mut app, MenuItem::Open(&menu::SETTINGS), 10);
-        assert_eq!(tap_on(&mut app, MenuItem::Open(&menu::HOT_SWAP), 20), None);
-        assert_eq!(app.menu_page(), Some(&menu::HOT_SWAP));
-        assert_eq!(tap_on_scrolled(&mut app, MenuItem::HotSwap(Some(GaugeKind::Tach)), 30), Some(Setting::HotSwap(Some(GaugeKind::Tach))));
-        assert_eq!(app.menu_page(), Some(&menu::SETTINGS));
-        assert_eq!((app.hot_swap(), app.gauge()), (Some(GaugeKind::Tach), GaugeKind::OilTemp));
-        // The same choice again saves nothing, but still goes back.
-        tap_on(&mut app, MenuItem::Open(&menu::HOT_SWAP), 40);
-        assert_eq!(tap_on_scrolled(&mut app, MenuItem::HotSwap(Some(GaugeKind::Tach)), 50), None);
-        assert_eq!(app.menu_page(), Some(&menu::SETTINGS));
+    fn picking_a_hot_swap_gauge_returns_to_the_main_menu() {
+        let mut rig = Rig::new(OilTemp, None);
+        assert_eq!(rig.choose_hot_swap(Some(Tach)), Some(Setting::HotSwap(Some(Tach))));
+        assert_eq!((rig.app.hot_swap(), rig.app.gauge()), (Some(Tach), OilTemp));
+        // The page opens on the choice; the same choice again saves nothing.
+        rig.open();
+        rig.bring(HotSwap);
+        rig.tap(Target::Value);
+        assert_eq!(rig.app.menu_selected(), Some(PickHotSwap(Some(Tach))));
+        assert_eq!(rig.tap(Target::Value), None);
+        assert_eq!((rig.app.menu_page(), rig.app.menu_selected()), (Some(&menu::MAIN), Some(HotSwap)));
+        rig.tap(Target::Header);
         // NONE clears it.
-        tap_on(&mut app, MenuItem::Open(&menu::HOT_SWAP), 60);
-        assert_eq!(tap_on_scrolled(&mut app, MenuItem::HotSwap(None), 70), Some(Setting::HotSwap(None)));
-        assert_eq!(app.hot_swap(), None);
-        // Tapping the value side of the HOT SWAP row opens the list too.
-        let (_, y) = app.menu_button(MenuItem::Open(&menu::HOT_SWAP)).unwrap();
-        app.tap(crate::px_i(420.0), y, 80);
-        assert_eq!(app.menu_page(), Some(&menu::HOT_SWAP));
-    }
-
-    #[test]
-    fn hot_swap_changes_redraw_exactly() {
-        use MenuItem::*;
-        let rd = Readings { oil_temp_f: Some(212.0), ..Default::default() };
-        let (mut app, mut r, mut fb) = setup();
-        app.frame(0, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        app.long_press(5);
-        tap_on(&mut app, Open(&menu::SETTINGS), 6);
-        app.frame(10, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        // One change a frame: into the list, pick TACH (scrolled), in again (opens scrolled to TACH), pick NONE.
-        let mut t = 10;
-        for item in [Open(&menu::HOT_SWAP), HotSwap(Some(GaugeKind::Tach)), Open(&menu::HOT_SWAP), HotSwap(None)] {
-            t += 20;
-            tap_on_scrolled(&mut app, item, t);
-            let dirty = app.frame(t + 10, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-            assert_ne!(dirty.bounds(), SCREEN, "after {item:?}");
-            assert_eq!(first_diff(&fb, &drawn_from_scratch(&app)), None, "after {item:?}");
-        }
-        // Several taps before one frame.
-        for (i, item) in [Open(&menu::HOT_SWAP), HotSwap(Some(GaugeKind::Coolant)), Demo, Open(&menu::HOT_SWAP), Back].into_iter().enumerate() {
-            tap_on_scrolled(&mut app, item, t + 20 + i as u64);
-        }
-        app.frame(t + 40, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        assert_eq!(app.menu_page(), Some(&menu::SETTINGS));
-        assert_eq!(first_diff(&fb, &drawn_from_scratch(&app)), None, "after the batch");
+        assert_eq!(rig.choose_hot_swap(None), Some(Setting::HotSwap(None)));
+        assert_eq!(rig.app.hot_swap(), None);
     }
 
     #[test]
     fn double_tap_swaps_to_the_hot_swap_gauge_and_back() {
-        use GaugeKind::*;
         let (mut app, mut r, mut fb) = setup_with(OilTemp, Some(Coolant));
         let rd = Readings::default();
         app.frame(0, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
@@ -982,7 +1043,6 @@ mod tests {
 
     #[test]
     fn taps_further_apart_dont_swap() {
-        use GaugeKind::*;
         let (mut app, _, _) = setup_with(OilTemp, Some(Coolant));
         tap_gauge(&mut app, 1_000);
         tap_gauge(&mut app, 1_000 + DOUBLE_TAP_MS + 1);
@@ -997,21 +1057,21 @@ mod tests {
 
     #[test]
     fn double_tap_needs_a_different_hot_swap_gauge() {
-        for hot_swap in [None, Some(GaugeKind::OilTemp)] {
-            let (mut app, _, _) = setup_with(GaugeKind::OilTemp, hot_swap);
+        for hot_swap in [None, Some(OilTemp)] {
+            let (mut app, _, _) = setup_with(OilTemp, hot_swap);
             tap_gauge(&mut app, 0);
             tap_gauge(&mut app, 100);
-            assert_eq!(app.gauge(), GaugeKind::OilTemp, "{hot_swap:?}");
+            assert_eq!(app.gauge(), OilTemp, "{hot_swap:?}");
         }
     }
 
     #[test]
     fn only_taps_on_the_gauge_count() {
-        use GaugeKind::*;
         let (mut app, _, _) = setup_with(OilTemp, Some(Coolant));
-        // A tap that closes the menu isn't the first of a double tap.
+        // The tap on EXIT isn't the first of a double tap.
         app.long_press(0);
-        app.tap(WIDTH as i32 * 15 / 16, HEIGHT as i32 / 2, 1_000);
+        let (x, y) = app.menu_button(Target::Header).unwrap();
+        app.tap(x, y, 1_000);
         assert!(!app.menu_open());
         tap_gauge(&mut app, 1_100);
         assert_eq!(app.gauge(), OilTemp);
@@ -1024,54 +1084,63 @@ mod tests {
     }
 
     #[test]
-    fn the_main_menu_sets_the_active_gauge_while_hot_swap_shows() {
-        use GaugeKind::*;
-        let (mut app, _, _) = setup_with(OilTemp, Some(Coolant));
-        tap_gauge(&mut app, 0);
-        tap_gauge(&mut app, 100);
-        app.long_press(200);
-        // The active gauge is the one lit, not the one on screen.
-        assert_eq!(app.menu_state().active, OilTemp);
-        assert_eq!(tap_on(&mut app, MenuItem::Gauge(Boost), 300), Some(Setting::Active(Boost)));
-        assert_eq!((app.gauge(), app.active(), app.hot_swap()), (Boost, Boost, Some(Coolant)));
-        // Picking the active gauge while the hot swap shows goes back to it, saving nothing.
-        tap_gauge(&mut app, 1_000);
-        tap_gauge(&mut app, 1_100);
-        assert_eq!(app.gauge(), Coolant);
-        app.long_press(1_200);
-        assert_eq!(tap_on(&mut app, MenuItem::Gauge(Boost), 1_300), None);
-        assert_eq!(app.gauge(), Boost);
+    fn the_active_page_sets_the_active_gauge_while_hot_swap_shows() {
+        let mut rig = Rig::new(OilTemp, Some(Coolant));
+        tap_gauge(&mut rig.app, 0);
+        tap_gauge(&mut rig.app, 100);
+        rig.t = 200;
+        assert_eq!(rig.app.gauge(), Coolant);
+        // The active gauge is the one the page opens on, not the one on screen.
+        rig.open();
+        rig.tap(Target::Value);
+        assert_eq!(rig.app.menu_selected(), Some(PickActive(OilTemp)));
+        rig.bring(PickActive(Boost));
+        assert_eq!(rig.tap(Target::Value), Some(Setting::Active(Boost)));
+        assert_eq!((rig.app.gauge(), rig.app.active(), rig.app.hot_swap()), (Boost, Boost, Some(Coolant)));
+        rig.tap(Target::Header);
+        // Selecting the active gauge while the hot swap shows goes back to it,
+        // saving nothing.
+        tap_gauge(&mut rig.app, rig.t + 1_000);
+        tap_gauge(&mut rig.app, rig.t + 1_100);
+        rig.t += 1_200;
+        assert_eq!(rig.app.gauge(), Coolant);
+        rig.open();
+        rig.tap(Target::Value);
+        assert_eq!(rig.tap(Target::Value), None);
+        assert_eq!(rig.app.gauge(), Boost);
+        assert_eq!(rig.frame().bounds(), SCREEN, "the backdrop shows BOOST");
     }
 
     #[test]
     fn changing_the_hot_swap_gauge_while_it_shows() {
-        use GaugeKind::*;
-        let (mut app, _, _) = setup_with(OilTemp, Some(Coolant));
-        let swap = |app: &mut App, t| {
-            tap_gauge(app, t);
-            tap_gauge(app, t + 100);
+        let mut rig = Rig::new(OilTemp, Some(Coolant));
+        let swap = |rig: &mut Rig| {
+            rig.t += 1_000;
+            tap_gauge(&mut rig.app, rig.t);
+            tap_gauge(&mut rig.app, rig.t + 100);
+            rig.t += 100;
         };
-        swap(&mut app, 0);
-        assert_eq!(app.gauge(), Coolant);
-        choose_hot_swap(&mut app, Some(Tach), 1_000);
-        assert_eq!(app.gauge(), Tach, "a new choice shows at once");
-        choose_hot_swap(&mut app, None, 2_000);
-        assert_eq!(app.gauge(), OilTemp, "NONE goes back to the active gauge");
-        choose_hot_swap(&mut app, Some(Coolant), 3_000);
-        swap(&mut app, 4_000);
-        choose_hot_swap(&mut app, Some(OilTemp), 5_000);
-        assert_eq!(app.gauge(), OilTemp, "choosing the active gauge goes back to it");
-        swap(&mut app, 6_000);
-        assert_eq!(app.gauge(), OilTemp);
+        swap(&mut rig);
+        assert_eq!(rig.app.gauge(), Coolant);
+        rig.choose_hot_swap(Some(Tach));
+        assert_eq!(rig.app.gauge(), Tach, "a new choice shows at once");
+        rig.choose_hot_swap(None);
+        assert_eq!(rig.app.gauge(), OilTemp, "NONE goes back to the active gauge");
+        rig.choose_hot_swap(Some(Coolant));
+        swap(&mut rig);
+        rig.choose_hot_swap(Some(OilTemp));
+        assert_eq!(rig.app.gauge(), OilTemp, "choosing the active gauge goes back to it");
+        swap(&mut rig);
+        assert_eq!(rig.app.gauge(), OilTemp);
     }
 
     #[test]
     fn swapping_restarts_the_demo_sweep() {
-        let (mut app, _, _) = setup_with(GaugeKind::OilTemp, Some(GaugeKind::Boost));
+        let (mut app, _, _) = setup_with(OilTemp, Some(Boost));
         app.set_demo(true, 0);
         tap_gauge(&mut app, 10_000);
         tap_gauge(&mut app, 10_100);
-        assert_eq!(app.gauge(), GaugeKind::Boost);
-        assert_eq!(app.value(10_100, &Readings::default()), Some(GaugeKind::Boost.spec().min()));
+        assert_eq!(app.gauge(), Boost);
+        assert_eq!(app.value(10_100, &Readings::default()), Some(Boost.spec().min()));
     }
 }

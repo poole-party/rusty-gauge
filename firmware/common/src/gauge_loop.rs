@@ -83,27 +83,26 @@ pub async fn run(panel: &mut impl Panel, mut settings: Settings, start_gauge: Ga
     }
 }
 
-/// For `scroll_bench`: the real menu pages fit without scrolling, so the
-/// bench opens a long page of its own.
+/// For `scroll_bench`: the real menu pages are short, so the bench opens a
+/// long page of its own.
 static BENCH: Page = Page {
-    label: "BENCH",
     rows: &[
-        MenuItem::Gauge(GaugeKind::Boost),
-        MenuItem::Gauge(GaugeKind::OilTemp),
-        MenuItem::Gauge(GaugeKind::Coolant),
-        MenuItem::Gauge(GaugeKind::Tach),
-        MenuItem::Gauge(GaugeKind::Boost),
-        MenuItem::Gauge(GaugeKind::OilTemp),
-        MenuItem::Gauge(GaugeKind::Coolant),
-        MenuItem::Gauge(GaugeKind::Tach),
-        MenuItem::Gauge(GaugeKind::Boost),
-        MenuItem::Gauge(GaugeKind::OilTemp),
+        MenuItem::PickActive(GaugeKind::Boost),
+        MenuItem::PickActive(GaugeKind::OilTemp),
+        MenuItem::PickActive(GaugeKind::Coolant),
+        MenuItem::PickActive(GaugeKind::Tach),
+        MenuItem::PickActive(GaugeKind::Boost),
+        MenuItem::PickActive(GaugeKind::OilTemp),
+        MenuItem::PickActive(GaugeKind::Coolant),
+        MenuItem::PickActive(GaugeKind::Tach),
+        MenuItem::PickActive(GaugeKind::Boost),
+        MenuItem::PickActive(GaugeKind::OilTemp),
     ],
 };
 
 /// For `scroll_bench`: keeps the menu open on [`BENCH`], as if a finger were
-/// on it, and drags it 12 px a frame (a brisk swipe), turning every 30 frames.
-/// That runs it from end to end.
+/// on it, and drags it 12 px a frame (a brisk swipe) through the selector,
+/// turning every 30 frames.
 fn scroll_bench(app: &mut App, frame: u32, now: u64) {
     if !app.menu_open() {
         app.open_menu(&BENCH, now);

@@ -73,8 +73,11 @@ Three layers, with logic pushed as far down as it can go so it is host-testable:
   `App::press/drag/long_press/tap/release`, calls
   `App::frame(now, &readings, &mut renderer, &mut canvas)`, which returns dirty `Rects`, and
   hands those to `Panel::present`. A setting change (`saved::Setting`: the active or hot swap
-  gauge) returned by `App::tap` is persisted with `Settings::save`. A double tap that swaps to the
-  hot swap gauge is handled inside `App` and saves nothing.
+  gauge) returned by `App::tap` is persisted with `Settings::save`. Only a tap on a gauge page's
+  `SELECT` returns one; leaving a page or the menu timing out saves nothing. A double tap that
+  swaps to the hot swap gauge is handled inside `App` and saves nothing.
+- `App::frame` also advances the menu's snap animation (`Menu::tick`), so a list slides into the
+  selector over `menu::SLIDE_MS` whether or not gestures arrive.
 - Boost is computed, not received: `Readings::boost_psi()` = MAP − baro. Either one missing
   means no reading.
 
@@ -94,8 +97,10 @@ size.
   updates produce exactly the same pixels as a full redraw. Keep that true, and call
   `Renderer::invalidate()` whenever something else draws over the screen (the menu does).
 - The readout updates at most every `READOUT_INTERVAL_MS` (100 ms), but a fault shows immediately.
-- When the menu opens it snapshots the dimmed gauge into `App`'s `backdrop`. Scroll frames restore
-  from that snapshot only where options moved.
+- When the menu opens it snapshots the dimmed gauge, with the fixed selector and the header's
+  line drawn over it, into `App`'s `backdrop`. Scroll frames restore from that snapshot only where labels and the value
+  were and are, then redraw the labels (black where they cross the selector). If the gauge on
+  screen changes while the menu stays open, the snapshot is retaken (a full redraw).
 
 ### Things that are deliberate on the ESP32-S3
 
@@ -113,9 +118,9 @@ size.
 
 Several places enumerate gauges together: `GaugeKind` (including `ALL` and the stable
 `to_u8`/`from_u8` codes persisted in flash; never renumber those) and its `GaugeSpec` in
-`gauges.rs`, the main page's rows (`MAIN`), the hot swap page's rows (`HOT_SWAP`) and
-`gauge_name` in `menu.rs`, a `Readings` field and `Readings::get` in `app.rs`, the task that fills
-that field, and the scenarios in `sim/src/main.rs`.
+`gauges.rs`, the gauge pages' rows (`ACTIVE_GAUGES`, `HOT_SWAP_GAUGES`) and `gauge_name` in
+`menu.rs`, a `Readings` field and `Readings::get` in `app.rs`, the task that fills that field, and
+the scenarios in `sim/src/main.rs`.
 
 ### Implementation planning
 - These gauges are designed for use in a USDM 2016 Mazda MX-5 Miata, commonly known as an ND1,

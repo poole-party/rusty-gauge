@@ -29,20 +29,24 @@ pins, power-up order and panel size.
 
   The thresholds are constants in `gauge-core/src/gauges.rs` (`OIL_*_F`, `COOLANT_*_F`,
   `TACH_SHIFT_RPM` and `TACH_REDLINE_RPM`).
-- **Hold a finger on the gauge for 1 s** to open the menu. The menu lists `BOOST`,
-  `OIL TEMP`, `COOLANT`, `TACH` and `SETTINGS`, with the active gauge lit in red. Tapping a
-  gauge makes it the active gauge, shows it and closes the menu. `SETTINGS` opens a page with
-  two settings, each with its value at the right:
-  - `DEMO`, showing `ON` (gold) or `OFF`, toggles demo mode and stays open.
-  - `HOT SWAP`, showing the chosen gauge (red) or `NONE`, opens a list of `NONE` and the
-    gauges with the current choice lit; picking one returns to Settings.
+- **Hold a finger on the gauge for 1 s** to open the menu. A red selector sits fixed across
+  the middle of the screen, running in from its left edge. Drag the options to slide them
+  under it; when the finger lifts, the nearest one snaps in. Tapping another option slides
+  it in. Once an option has settled in the selector, its value shows to the right in white,
+  and tapping the value acts:
+  - `ACTIVE` shows the active gauge; its value opens a page of the gauges.
+  - `HOT SWAP` shows the hot swap gauge or `NONE`; its value opens a page of `NONE` and the
+    gauges.
+  - `DEMO` shows `ON` or `OFF`; its value turns demo mode on or off.
 
-  `BACK` at the top returns to the page underneath, and on a page opened from another a tap
-  anywhere above the list counts as `BACK`. Tapping anywhere else off the options, or 8 s
-  without touching the screen, closes the menu. Each option's whole row is tappable, and a
-  setting's row across the screen's full width. Longer lists scroll with a drag, fading out at
-  the top or bottom while more is hidden beyond. A value too long to fit between the middle of
-  the screen and its right edge fades out towards the edge.
+  A gauge page opens with the current choice in the selector and shows `SELECT` beside it.
+  Only `SELECT` changes the gauge: it saves the choice and returns to the main menu, which
+  then shows the new value (a new active gauge also shows, dimmed, behind the menu). `BACK` at
+  the top of a gauge page returns without saving, and `EXIT` at the top of the main menu
+  closes it; a tap anywhere above the thin red line under them counts as the header. Taps
+  elsewhere do nothing.
+  After 15 s without touching the screen the menu closes, saving nothing. Options fade out
+  over 35 px as they near the line at the top or the bottom of the list.
 - **Double-tap the gauge** (two taps within 0.5 s) to switch between the active gauge and the
   hot swap gauge, and again to switch back. It does nothing while no hot swap gauge is chosen,
   or when it is the active gauge. A single tap does nothing.
@@ -364,11 +368,12 @@ check shows as an error.
     sweep touches about 2% of the screen per frame.
   - Shapes are anti-aliased with signed distance functions.
   - A test checks that incremental updates produce exactly the same pixels as a full redraw.
-- **Menu**: opening the menu snapshots the dimmed gauge into another PSRAM buffer. Scroll
-  frames copy from that snapshot and redraw only where options were and now are, reusing each
-  label's cached mask. A scroll frame renders in about 11 ms on the 2.1". Moving between
-  pages, or changing a setting, restores from the same snapshot, redrawing only where the old
-  and new page's options and values (and the BACK header) were and are.
+- **Menu**: opening the menu snapshots the dimmed gauge, with the fixed selector and the
+  header's line drawn over it, into another PSRAM buffer. Scroll frames copy from that snapshot and redraw only where
+  labels were and now are, reusing each label's cached mask and turning it black where it
+  crosses the selector. Moving between pages, or changing a setting, restores from the same
+  snapshot, redrawing only where the old and new page's labels, value and header were and are.
+  A new gauge chosen while the menu stays open retakes the snapshot.
 
 ## Adding a board
 

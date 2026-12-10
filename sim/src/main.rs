@@ -17,7 +17,7 @@ use gauge_core::{
     canvas::Canvas,
     color,
     gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, OIL_TEMP, TACH},
-    menu::{self, MenuItem},
+    menu::{SLIDE_MS, Target},
     render::{Renderer, View},
 };
 
@@ -62,43 +62,54 @@ fn main() {
         shots.push((name.to_string(), fb.clone()));
     }
 
-    // The menu, drawn by the real app state machine: the main page as it
-    // opens on oil temp (every option fits, so it doesn't scroll), then the
-    // Settings page under its BACK header with DEMO off and no hot swap
-    // gauge, the hot swap page, Settings again once COOLANT is picked, and
-    // with DEMO on.
+    // The menu, driven through the real app state machine: the main page as
+    // it opens (ACTIVE in the selector), the active gauge page, a slide caught
+    // partway, BOOST in the selector, then SELECT (the main page over the new
+    // gauge). Then HOT SWAP and its page, COOLANT in the selector and
+    // selected, and DEMO off and on.
     let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0) };
     let mut app = App::new(GaugeKind::OilTemp, None, leak_pixels());
     renderer.invalidate();
     app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
     app.long_press(10);
-    let mut t = 20;
-    let steps = [
-        ("menu", None),
-        ("menu_settings", Some(MenuItem::Open(&menu::SETTINGS))),
-        ("menu_hot_swap", Some(MenuItem::Open(&menu::HOT_SWAP))),
-        ("menu_settings_hot_swap", Some(MenuItem::HotSwap(Some(GaugeKind::Coolant)))),
-        ("menu_settings_demo", Some(MenuItem::Demo)),
+    use Target::{Header, Row, Value};
+    // Each step: its taps, then a frame `wait` ms later, kept if it's named.
+    let steps: &[(Option<&str>, &[Target], u64)] = &[
+        (Some("menu"), &[], 10),
+        (Some("menu_active"), &[Value], 10),
+        (Some("menu_active_sliding"), &[Row(0)], SLIDE_MS / 5),
+        (Some("menu_active_boost"), &[], SLIDE_MS),
+        (Some("menu_selected"), &[Value], 10),
+        (Some("menu_hot_swap"), &[Row(1)], SLIDE_MS),
+        (Some("menu_hot_swap_gauges"), &[Value], 10),
+        (None, &[Row(2)], SLIDE_MS),
+        (Some("menu_hot_swap_coolant"), &[Row(3)], SLIDE_MS),
+        (Some("menu_hot_swap_chosen"), &[Value], 10),
+        (Some("menu_demo"), &[Row(2)], SLIDE_MS),
+        (Some("menu_demo_on"), &[Value], 10),
+        // DEMO off again, and EXIT.
+        (None, &[Value, Header], 10),
     ];
-    for (name, tap) in steps {
-        if let Some(item) = tap {
-            let (x, y) = app.menu_button(item).expect("option in view");
+    let mut t = 20;
+    for &(name, taps, wait) in steps {
+        for &target in taps {
+            let (x, y) = app.menu_button(target).unwrap_or_else(|| panic!("{target:?} not on screen"));
             app.tap(x, y, t);
         }
+        t += wait;
         app.frame(t, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        shots.push((name.to_string(), fb.clone()));
+        if let Some(name) = name {
+            shots.push((name.to_string(), fb.clone()));
+        }
         t += 10;
     }
-    // Then demo off again, the menu closed (a tap below Settings' rows), and
-    // a double tap on the gauge: the hot swap gauge.
-    let (x, y) = app.menu_button(MenuItem::Demo).expect("option in view");
-    app.tap(x, y, t);
+    assert!(!app.menu_open(), "EXIT closed the menu");
+    // Then a double tap on the gauge: the hot swap gauge.
     let (cx, cy) = (WIDTH as i32 / 2, HEIGHT as i32 / 2);
-    app.tap(cx, cy + gauge_core::px_i(70.0), t + 10);
-    app.tap(cx, cy, t + 20);
-    app.tap(cx, cy, t + 20 + DOUBLE_TAP_MS);
+    app.tap(cx, cy, t);
+    app.tap(cx, cy, t + DOUBLE_TAP_MS);
     assert_eq!(app.gauge(), GaugeKind::Coolant, "the double tap swapped gauges");
-    app.frame(t + 30 + DOUBLE_TAP_MS, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
+    app.frame(t + 10 + DOUBLE_TAP_MS, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
     shots.push(("hot_swap_coolant".to_string(), fb.clone()));
 
     print_metrics();

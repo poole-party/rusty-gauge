@@ -90,13 +90,13 @@ static BENCH: Page = Page {
         MenuItem::PickActive(GaugeKind::Boost),
         MenuItem::PickActive(GaugeKind::OilTemp),
         MenuItem::PickActive(GaugeKind::Coolant),
+        MenuItem::PickActive(GaugeKind::IntakeTemp),
         MenuItem::PickActive(GaugeKind::Tach),
         MenuItem::PickActive(GaugeKind::Boost),
         MenuItem::PickActive(GaugeKind::OilTemp),
         MenuItem::PickActive(GaugeKind::Coolant),
+        MenuItem::PickActive(GaugeKind::IntakeTemp),
         MenuItem::PickActive(GaugeKind::Tach),
-        MenuItem::PickActive(GaugeKind::Boost),
-        MenuItem::PickActive(GaugeKind::OilTemp),
     ],
 };
 

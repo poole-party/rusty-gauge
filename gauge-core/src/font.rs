@@ -167,6 +167,19 @@ mod tests {
     }
 
     #[test]
+    fn x_is_clear_between_its_arms() {
+        // An X's arms meet in the middle, so the middle of its box's top edge and
+        // of its left edge have no ink. A glyph whose outline reaches outside the
+        // bitmap it was baked into comes out as a grey square instead.
+        for (name, font) in [("LABEL", &LABEL), ("GAUGE_NAME", &GAUGE_NAME), ("MENU", &MENU)] {
+            let m = font.mask("X", 0, 100, Align::Left);
+            let (w, h) = (m.rect.width() as usize, m.rect.height() as usize);
+            assert_eq!(m.data[w / 2], 0, "{name}: the middle of the X's top edge");
+            assert_eq!(m.data[h / 2 * w], 0, "{name}: the middle of the X's left edge");
+        }
+    }
+
+    #[test]
     fn digits_are_tabular_in_readout() {
         let adv = READOUT.glyph('0').unwrap().advance;
         for c in '0'..='9' {

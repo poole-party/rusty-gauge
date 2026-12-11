@@ -79,6 +79,7 @@ pub static ACTIVE_GAUGES: Page = Page {
         MenuItem::PickActive(GaugeKind::Boost),
         MenuItem::PickActive(GaugeKind::OilTemp),
         MenuItem::PickActive(GaugeKind::Coolant),
+        MenuItem::PickActive(GaugeKind::IntakeTemp),
         MenuItem::PickActive(GaugeKind::Tach),
     ],
 };
@@ -90,6 +91,7 @@ pub static HOT_SWAP_GAUGES: Page = Page {
         MenuItem::PickHotSwap(Some(GaugeKind::Boost)),
         MenuItem::PickHotSwap(Some(GaugeKind::OilTemp)),
         MenuItem::PickHotSwap(Some(GaugeKind::Coolant)),
+        MenuItem::PickHotSwap(Some(GaugeKind::IntakeTemp)),
         MenuItem::PickHotSwap(Some(GaugeKind::Tach)),
     ],
 };
@@ -151,10 +153,13 @@ const FADE_LEN: f32 = PITCH / 2.0;
 /// The column of labels follows the panel's curved left edge, kept inside
 /// this radius, lined up with the dial's outer edge.
 const LEFT_EDGE_R: f32 = dial::BLOCK_R_OUT;
-/// Space between the column's left edge and the start of each label, and
-/// between the end of the longest label and the selector's slanted edge
-/// across its middle.
-const LABEL_INSET: f32 = px(18.0);
+/// Space between the column's left edge and the start of each label; values
+/// end the same distance in from the right. On the selector's row that puts
+/// the text 20 px from the panel's edge.
+const LABEL_INSET: f32 = px(9.0);
+/// Space between the end of the longest label and the selector's slanted
+/// edge across its middle.
+const SELECTOR_GAP: f32 = px(18.0);
 /// How far the selector's right edge leans: pixels across per pixel down,
 /// its top running further right than its bottom (about 27° from upright).
 const SLANT: f32 = 0.5;
@@ -168,7 +173,7 @@ const BACKDROP_KEEP: u8 = 56;
 /// brightest red on screen.
 const SELECTOR: Color = color::rgb(0xC7, 0x17, 0x17);
 /// Half the stroke of a header's mark, to match the menu's letters.
-const MARK_HALF_W: f32 = px(2.75);
+const MARK_HALF_W: f32 = px(2.5);
 /// Space between a header's mark and its word.
 const MARK_GAP: f32 = px(14.0);
 /// How long the list takes to slide an option into the selector, in ms.
@@ -213,7 +218,7 @@ fn place(cy: f32) -> (i32, i32) {
 /// The selector: a band across the middle of the panel that comes in square
 /// from off the screen's left edge and ends in a straight edge leaning right,
 /// its top longer than its bottom, with slightly rounded corners. The edge
-/// crosses the band's middle LABEL_INSET past the longest label any page
+/// crosses the band's middle SELECTOR_GAP past the longest label any page
 /// shows in it, so the selector is the same on every page.
 struct Selector {
     /// Where the slanted edge would meet the top edge, were that corner sharp.
@@ -233,7 +238,7 @@ impl Selector {
         let ink_end = PAGES.iter().flat_map(|p| p.rows).map(|&it| font::MENU.ink_rect(label(it), text_x, baseline, Align::Left).x1).fold(text_x, i32::max);
         let (h, run) = (SELECTOR_HALF_H, 2.0 * SELECTOR_HALF_H * SLANT);
         let len = libm::hypotf(run, 2.0 * h);
-        let top_x = ink_end as f32 + LABEL_INSET + SLANT * h;
+        let top_x = ink_end as f32 + SELECTOR_GAP + SLANT * h;
         // The top corner's angle is under 90°, the bottom's over, so with one
         // radius the top would look the blunter. Instead both roundings start
         // the same distance from their corner along its edges: that distance
@@ -395,6 +400,7 @@ fn gauge_name(kind: GaugeKind) -> &'static str {
         GaugeKind::OilTemp => "OIL TEMP",
         GaugeKind::Tach => "TACH",
         GaugeKind::Coolant => "COOLANT",
+        GaugeKind::IntakeTemp => "INTAKE TEMP",
     }
 }
 
@@ -827,8 +833,8 @@ mod tests {
     #[test]
     fn the_pages() {
         assert_eq!(MAIN.rows, [Active, HotSwap, Demo]);
-        assert_eq!(ACTIVE_GAUGES.rows, [PickActive(Boost), PickActive(OilTemp), PickActive(Coolant), PickActive(Tach)]);
-        assert_eq!(HOT_SWAP_GAUGES.rows, [PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(OilTemp)), PickHotSwap(Some(Coolant)), PickHotSwap(Some(Tach))]);
+        assert_eq!(ACTIVE_GAUGES.rows, [PickActive(Boost), PickActive(OilTemp), PickActive(Coolant), PickActive(IntakeTemp), PickActive(Tach)]);
+        assert_eq!(HOT_SWAP_GAUGES.rows, [PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(OilTemp)), PickHotSwap(Some(Coolant)), PickHotSwap(Some(IntakeTemp)), PickHotSwap(Some(Tach))]);
         assert_eq!([label(Active), label(HotSwap), label(Demo)], ["ACTIVE", "HOT SWAP", "DEMO"]);
         assert_eq!([label(PickActive(Coolant)), label(PickHotSwap(None)), label(PickHotSwap(Some(Tach)))], ["COOLANT", "NONE", "TACH"]);
         assert_eq!([word(Header::Exit), word(Header::Back)], ["EXIT", "BACK"]);
@@ -1010,9 +1016,9 @@ mod tests {
         let lean = (reach(above) - reach(below)) / (below - above) as f32;
         assert!((lean - SLANT).abs() < 0.1, "leans {lean} px per row");
         assert!(reach(rows.start) > reach(rows.end - 1), "longer on top");
-        // The edge crosses the middle LABEL_INSET past the longest label.
+        // The edge crosses the middle SELECTOR_GAP past the longest label.
         let longest = all_labels().map(|t| font::MENU.ink_rect(t, text_x, baseline, Align::Left).x1).max().unwrap();
-        assert!((s.top_x - SLANT * SELECTOR_HALF_H - (longest as f32 + LABEL_INSET)).abs() < 1e-3);
+        assert!((s.top_x - SLANT * SELECTOR_HALF_H - (longest as f32 + SELECTOR_GAP)).abs() < 1e-3);
         // Both right corners are rounded, the sharper top one with the smaller
         // radius, so each rounding starts as far from its corner.
         let (top, bottom) = (s.top, s.bottom);
@@ -1131,9 +1137,21 @@ mod tests {
                     let mut fb = alloc::vec![color::BLACK; w * h];
                     let mut cv = Canvas::new(&mut fb, w, h);
                     let ink = font::MENU.draw(&mut cv, label(item), x, y, Align::Left, color::WHITE, SCREEN);
+                    let glyphs: Vec<Rect> = font::MENU.glyph_rects(label(item), x, y, Align::Left).collect();
+                    let channels = |c: Color| [c >> 11, (c >> 5) & 0x3F, c & 0x1F];
                     for y in ink.y0..ink.y1 {
                         for x in ink.x0..ink.x1 {
-                            assert_eq!(warm[y as usize * w + x as usize], cv.get(x, y), "{item:?} at ({x}, {y}), {sel} selected");
+                            let (cached, drawn) = (warm[y as usize * w + x as usize], cv.get(x, y));
+                            if glyphs.iter().filter(|g| g.contains(x, y)).count() > 1 {
+                                // Where two glyphs overlap (as in LA or TA), the
+                                // cached mask combines their coverage and blends
+                                // once, while draw blends each glyph in turn: the
+                                // two can round one step apart.
+                                let close = channels(cached).iter().zip(channels(drawn)).all(|(a, b)| a.abs_diff(b) <= 1);
+                                assert!(close, "{item:?} at ({x}, {y}), {sel} selected: {cached:04x} vs {drawn:04x}");
+                            } else {
+                                assert_eq!(cached, drawn, "{item:?} at ({x}, {y}), {sel} selected");
+                            }
                         }
                     }
                     checked.push(item);
@@ -1210,13 +1228,23 @@ mod tests {
     }
 
     #[test]
+    fn text_starts_20_px_from_the_panel_edge_on_the_selector_row() {
+        let (text_x, _) = place(CY);
+        assert!((text_x as f32 - px(20.0)).abs() <= 1.0, "labels start at {text_x}");
+    }
+
+    #[test]
     fn values_mirror_the_labels_right_of_center() {
         let mirrored = 2.0 * CX - place(CY).0 as f32;
+        // The selector reaches past the center. A value starting right of its
+        // rightmost point shares no column with it, and a tap anywhere on the
+        // value reaches it.
+        let selector_end = Selector::new().x1;
         for text in all_values() {
             let v = Value::new(text);
             assert_eq!(v.overflow, 0.0, "{text}");
             assert!((v.rect.x1 as f32 - mirrored).abs() <= 1.0, "{text}: {:?} vs {mirrored}", v.rect);
-            assert!(v.rect.x0 >= CX as i32, "{text}: {:?}", v.rect);
+            assert!(v.rect.x0 as f32 >= selector_end, "{text}: {:?} vs the selector's end {selector_end}", v.rect);
         }
     }
 

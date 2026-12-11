@@ -12,7 +12,10 @@
 
 use std::{env, fmt::Write as _, fs, path::PathBuf};
 
-use ab_glyph::{Font as _, FontRef, PxScale, ScaleFont as _, VariableFont as _, point};
+use ab_glyph::{
+    Font as _, FontRef, Glyph, OutlineCurve, OutlinedGlyph, Point, PxScale, Rect, ScaleFont as _, VariableFont as _,
+    point,
+};
 
 // Its own `#![allow(dead_code)]` covers the items only the library uses.
 #[path = "src/panel_size.rs"]
@@ -104,8 +107,8 @@ const SPECS: &[FontSpec] = &[
         name: "MENU",
         cap_px: 20.0,
         cap_ref: 'H',
-        wght: 700.0,
-        wdth: 100.0,
+        wght: 600.0,
+        wdth: 85.0,
         chars: "", // UPPER + extras, filled in below
         tabular_digits: false,
     },
@@ -118,6 +121,38 @@ fn chars_for(spec: &FontSpec) -> String {
         "MENU" => format!("{UPPER}:- "),
         _ => spec.chars.to_string(),
     }
+}
+
+/// `glyph`'s outline, bounded by where its curves really reach.
+///
+/// ab_glyph sizes a glyph's bitmap from the bounds ttf-parser reports, and for
+/// a varied glyph ttf-parser truncates them to whole font units towards zero:
+/// an edge at -0.7 units is reported at 0, so the outline can reach a sliver
+/// past the bitmap. The rasterizer keeps one running sum across the whole
+/// bitmap, so the part of an edge it loses there leaks into every pixel after
+/// it: MENU's X (wdth 85) came out as a grey square with the X inverted in it.
+/// Each curve stays within its points, so their box holds the whole outline.
+fn outline_glyph(font: &FontRef, glyph: Glyph) -> Option<OutlinedGlyph> {
+    let mut outline = font.outline(glyph.id)?;
+    let (mut lo, mut hi) = (point(f32::MAX, f32::MAX), point(f32::MIN, f32::MIN));
+    let mut take = |p: &Point| {
+        lo = point(lo.x.min(p.x), lo.y.min(p.y));
+        hi = point(hi.x.max(p.x), hi.y.max(p.y));
+    };
+    for curve in &outline.curves {
+        match curve {
+            OutlineCurve::Line(a, b) => [a, b].into_iter().for_each(&mut take),
+            OutlineCurve::Quad(a, b, c) => [a, b, c].into_iter().for_each(&mut take),
+            OutlineCurve::Cubic(a, b, c, d) => [a, b, c, d].into_iter().for_each(&mut take),
+        }
+    }
+    if outline.curves.is_empty() {
+        return None;
+    }
+    // Font units, y up; ab_glyph keeps the top in `min` and the bottom in `max`.
+    outline.bounds = Rect { min: point(lo.x, hi.y), max: point(hi.x, lo.y) };
+    let scale_factor = font.as_scaled(glyph.scale).scale_factor();
+    Some(OutlinedGlyph::new(glyph, outline, scale_factor))
 }
 
 /// 0..=1 coverage to a 4-bit level.
@@ -182,7 +217,7 @@ fn main() {
             };
 
             let glyph = id.with_scale_and_position(scale, point(shift, 0.0));
-            let (w, h, left, top, offset) = match font.outline_glyph(glyph) {
+            let (w, h, left, top, offset) = match outline_glyph(&font, glyph) {
                 Some(og) => {
                     let b = og.px_bounds();
                     let (w, h) = (b.width() as usize, b.height() as usize);

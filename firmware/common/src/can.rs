@@ -1,6 +1,7 @@
-//! Engine RPM, coolant temperature, and manifold and barometric pressure (for
-//! boost) from the car's CAN bus, through the ESP32-S3's built-in CAN
-//! controller (TWAI) and an external 3.3 V CAN transceiver.
+//! Engine RPM, coolant and intake air temperature, and manifold and
+//! barometric pressure (for boost) from the car's CAN bus, through the
+//! ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN
+//! transceiver.
 //!
 //! The controller runs in listen-only mode: it never transmits, not even the
 //! acknowledge bit, so it can't disturb the car's bus. The other nodes on the
@@ -42,23 +43,28 @@ const MAP_TAU_MS: f32 = 80.0;
 /// Barometric pressure smoothing. It arrives in 0.1 kPa steps and changes only
 /// with the weather and the altitude.
 const BARO_TAU_MS: f32 = 1000.0;
+/// Intake air temperature smoothing. It arrives in whole °C (1.8 °F steps)
+/// about 10 times a second; this blends the steps but still follows charge
+/// air temperature, which can climb within seconds during a pull.
+const INTAKE_TAU_MS: f32 = 500.0;
 
-/// Starts the CAN controller, listening to the RPM, coolant, MAP and
-/// barometric frames. The filter's masks also let through other IDs that
-/// differ from a pair only where the pair differs (16 for RPM and coolant, 64
-/// for MAP and barometric pressure, some of them busy); the decoders drop them.
+/// Starts the CAN controller, listening to the RPM, coolant, barometric, MAP
+/// and intake air temperature frames. The filter's masks also let through
+/// other IDs that differ from a group only where the group differs (128 for
+/// RPM, coolant and barometric pressure, 16 for MAP and intake air
+/// temperature, some of them busy); the decoders drop them.
 pub fn start(twai0: TWAI0<'static>, rx: impl InputPin + 'static) -> twai::Twai<'static, Async> {
     // `new_no_transceiver` only differs from `new` in the pin setup: it puts a
     // pull-up on RX (so the bus reads idle, not noise, when nothing is plugged
     // in) and makes TX open-drain, which doesn't matter with no TX pin.
     let mut config = TwaiConfiguration::new_no_transceiver(twai0, rx, NoPin, BaudRate::B500K, TwaiMode::ListenOnly)
         .into_async();
-    // Each part of the dual filter passes one pair of frames (data frames
-    // only), under a mask that ignores the bits where the pair differs.
+    // Each part of the dual filter passes one group of frames (data frames
+    // only), under a mask that ignores the bits where the group differs.
     let id = |raw| StandardId::new(raw).expect("11-bit id");
-    let [(a1, b1), (a2, b2)] = can::FILTER_PAIRS;
-    let (code1, mask1) = can::pair_filter(a1, b1);
-    let (code2, mask2) = can::pair_filter(a2, b2);
+    let [g1, g2] = can::FILTER_GROUPS;
+    let (code1, mask1) = can::group_filter(g1);
+    let (code2, mask2) = can::group_filter(g2);
     config.set_filter(DualStandardFilter::new_from_code_mask(
         id(code1),
         id(mask1),
@@ -162,6 +168,14 @@ pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
             |r, v| r.baro_kpa = v,
             can::BARO_TIMEOUT_MS,
             BARO_TAU_MS,
+        ),
+        Signal::new(
+            "intake air temp",
+            can::INTAKE_ID,
+            can::decode_intake_f,
+            |r, v| r.intake_f = v,
+            can::INTAKE_TIMEOUT_MS,
+            INTAKE_TAU_MS,
         ),
     ];
 

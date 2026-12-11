@@ -1,5 +1,5 @@
-//! Rusty Gauge: oil temperature, boost, tachometer and coolant temperature
-//! gauges for the Waveshare ESP32-S3-Touch-LCD-2.1.
+//! Rusty Gauge: oil temperature, boost, tachometer, coolant temperature and
+//! intake air temperature gauges for the Waveshare ESP32-S3-Touch-LCD-2.1.
 //!
 //! Bring-up order matters on this board: the TCA9554 expander must be set up
 //! first because it holds the panel and touch controller in reset and drives
@@ -181,7 +181,7 @@ async fn main(spawner: Spawner) -> ! {
     // Oil temperature through the ADS1115.
     spawner.spawn(sensor_task(Ads1115::new(I2cDevice::new(bus), Ads1115::DEFAULT_ADDR)).expect("spawn sensor task"));
 
-    // Engine RPM, coolant temperature and boost from the CAN bus.
+    // Engine RPM, coolant and intake air temperature, and boost from the CAN bus.
     spawner.spawn(can::can_task(can::start(peripherals.TWAI0, peripherals.GPIO44)).expect("spawn CAN task"));
 
     let opts = Options {

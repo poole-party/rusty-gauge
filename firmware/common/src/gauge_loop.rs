@@ -90,13 +90,13 @@ static BENCH: Page = Page {
         MenuItem::PickActive(GaugeKind::Boost),
         MenuItem::PickActive(GaugeKind::OilTemp),
         MenuItem::PickActive(GaugeKind::Coolant),
+        MenuItem::PickActive(GaugeKind::IntakeTemp),
         MenuItem::PickActive(GaugeKind::Tach),
         MenuItem::PickActive(GaugeKind::Boost),
         MenuItem::PickActive(GaugeKind::OilTemp),
         MenuItem::PickActive(GaugeKind::Coolant),
+        MenuItem::PickActive(GaugeKind::IntakeTemp),
         MenuItem::PickActive(GaugeKind::Tach),
-        MenuItem::PickActive(GaugeKind::Boost),
-        MenuItem::PickActive(GaugeKind::OilTemp),
     ],
 };
 
@@ -171,7 +171,7 @@ impl FrameStats {
             // log level hides the line: the counters must still reset.
             let panel_stats = panel.stats_since_last();
             info!(
-                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi (MAP {:?}, baro {:?} kPa), {:?} rpm, coolant {:?} °F | render avg {} us, worst {} us | {} full redraws, slowest {} us | {}",
+                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi (MAP {:?}, baro {:?} kPa), {:?} rpm, coolant {:?} °F, intake {:?} °F | render avg {} us, worst {} us | {} full redraws, slowest {} us | {}",
                 app.gauge(),
                 value,
                 readings.oil_temp_f,
@@ -180,6 +180,7 @@ impl FrameStats {
                 readings.baro_kpa,
                 readings.rpm,
                 readings.coolant_f,
+                readings.intake_f,
                 self.total_us / self.frames.max(1) as u64,
                 self.worst_us,
                 self.full_redraws,

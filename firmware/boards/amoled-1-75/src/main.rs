@@ -1,6 +1,6 @@
-//! Rusty Gauge: oil temperature, boost, tachometer and coolant temperature
-//! gauges for the Waveshare ESP32-S3-Touch-AMOLED-1.75 (466×466 round AMOLED,
-//! CO5300 over QSPI).
+//! Rusty Gauge: oil temperature, boost, tachometer, coolant temperature and
+//! intake air temperature gauges for the Waveshare ESP32-S3-Touch-AMOLED-1.75
+//! (466×466 round AMOLED, CO5300 over QSPI).
 //!
 //! Bring-up: PSRAM, the saved gauge, the I2C bus, then the panel (reset, init
 //! with brightness at zero), the first frame, and only then brightness. The
@@ -152,7 +152,7 @@ async fn main(spawner: Spawner) -> ! {
     let adc = EspAdc2::new(peripherals.ADC2, peripherals.GPIO16);
     spawner.spawn(sensor_task(adc).expect("spawn sensor task"));
 
-    // Engine RPM, coolant temperature and boost from the CAN bus.
+    // Engine RPM, coolant and intake air temperature, and boost from the CAN bus.
     spawner.spawn(can::can_task(can::start(peripherals.TWAI0, peripherals.GPIO44)).expect("spawn CAN task"));
 
     let opts = Options {

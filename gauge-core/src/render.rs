@@ -424,12 +424,12 @@ mod tests {
         libm::sqrtf(dx * dx + dy * dy)
     }
 
-    /// Readings `kind` can show beyond its scale. Coolant and boost come
-    /// straight off the CAN bus, so their readouts show whatever the decoders
-    /// yield: for coolant, every whole degree (the integer readout) from
-    /// −40 °F on a cold start to far past the top; for boost, every 0.1 psi
-    /// from the lowest MAP under the highest valid barometric pressure to the
-    /// highest MAP over the lowest.
+    /// Readings `kind` can show beyond its scale. Coolant, intake air and
+    /// boost come straight off the CAN bus, so their readouts show whatever
+    /// the decoders yield: for the temperatures, every whole degree (the
+    /// integer readout) from −40 °F on a cold start to far past the top; for
+    /// boost, every 0.1 psi from the lowest MAP under the highest valid
+    /// barometric pressure to the highest MAP over the lowest.
     fn off_scale_readings(kind: GaugeKind) -> Vec<Option<f32>> {
         use crate::can;
         match kind {
@@ -443,6 +443,11 @@ mod tests {
                 let lo = can::boost_psi(map(0), *can::BARO_VALID_KPA.end());
                 let hi = can::boost_psi(map(can::MAP_INVALID - 1), *can::BARO_VALID_KPA.start());
                 (libm::floorf(lo * 10.0) as i32..=libm::ceilf(hi * 10.0) as i32).map(|t| Some(t as f32 / 10.0)).collect()
+            }
+            GaugeKind::IntakeTemp => {
+                let decode = |raw| can::decode_intake_f(can::INTAKE_ID, &[0, 0, 0, 0, raw]).unwrap();
+                let (lo, hi) = (decode(0), decode(can::INTAKE_INVALID - 1));
+                (libm::floorf(lo) as i32..=libm::ceilf(hi) as i32).map(|f| Some(f as f32)).collect()
             }
             GaugeKind::OilTemp | GaugeKind::Tach => Vec::new(),
         }

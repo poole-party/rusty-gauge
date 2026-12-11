@@ -93,7 +93,8 @@ impl Font {
                     let byte = src[row * src_stride + col / 2];
                     let a4 = if col.is_multiple_of(2) { byte >> 4 } else { byte & 0x0F };
                     if a4 != 0 {
-                        // Where glyphs overlap, combine as draw's successive blends would.
+                        // Where glyphs overlap, combine as draw's successive blends would,
+                        // to within one step of rounding: draw rounds after each glyph.
                         let p = &mut data[(gy as usize + row) * stride + gx as usize + col];
                         let (a, b) = (*p as u32, a4 as u32 * 17);
                         *p = (a + b - a * b / 255) as u8;
@@ -162,6 +163,19 @@ mod tests {
                 let want = color::blend(color::BLACK, color::WHITE, mask.at(x, y));
                 assert_eq!(cv.get(x, y), want, "({x}, {y})");
             }
+        }
+    }
+
+    #[test]
+    fn x_is_clear_between_its_arms() {
+        // An X's arms meet in the middle, so the middle of its box's top edge and
+        // of its left edge have no ink. A glyph whose outline reaches outside the
+        // bitmap it was baked into comes out as a grey square instead.
+        for (name, font) in [("LABEL", &LABEL), ("GAUGE_NAME", &GAUGE_NAME), ("MENU", &MENU)] {
+            let m = font.mask("X", 0, 100, Align::Left);
+            let (w, h) = (m.rect.width() as usize, m.rect.height() as usize);
+            assert_eq!(m.data[w / 2], 0, "{name}: the middle of the X's top edge");
+            assert_eq!(m.data[h / 2 * w], 0, "{name}: the middle of the X's left edge");
         }
     }
 

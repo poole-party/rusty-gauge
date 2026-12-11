@@ -1,7 +1,7 @@
 # Rusty Gauge
 
-Oil temperature, boost, tachometer and coolant temperature gauges in Rust, for two round
-Waveshare boards with a built-in ESP32-S3:
+Oil temperature, boost, tachometer, coolant temperature and intake air temperature gauges in
+Rust, for two round Waveshare boards with a built-in ESP32-S3:
 
 - [**ESP32-S3-Touch-LCD-2.1**](https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-2.1): 480×480
   round IPS panel (ST7701S over 16-bit RGB), CST820 touch.
@@ -17,8 +17,9 @@ pins, power-up order and panel size.
 ## What it does
 
 - One gauge at a time, full screen: **oil temp** (120–320 °F), **boost** (−15 to +10 psi),
-  **coolant** temperature (120–270 °F) or **tach** (0–8000 RPM). Oil temp comes from an analog
-  sensor through an ADC; boost, coolant and RPM are read from the car's CAN bus.
+  **coolant** temperature (120–270 °F), **tach** (0–8000 RPM) or **intake air** temperature
+  (30–180 °F). Oil temp comes from an analog sensor through an ADC; boost, coolant, RPM and
+  intake air temperature are read from the car's CAN bus.
 - A 270° arc of 30 segments lights up over a grey track:
   - **Oil temp**: azure below 160 °F, green from 160, gold from 260, red from 285.
   - **Boost** grows out from 0 psi in both directions: red for vacuum, azure for boost.
@@ -26,9 +27,12 @@ pins, power-up order and panel size.
   - **Coolant**: azure below 160 °F, green from 160, gold from 220, red from 240. A warmed-up
     engine sits near the top of the arc.
   - **Tach**: azure, turning gold from 6200 RPM and red from 6800.
+  - **Intake air**: azure below 60 °F, green from 60, gold from 135, red from 150. Hot charge
+    air makes the engine prone to knock under boost; no ND figure for a safe limit was found,
+    so these are judgment calls to check against the tune.
 
   The thresholds are constants in `gauge-core/src/gauges.rs` (`OIL_*_F`, `COOLANT_*_F`,
-  `TACH_SHIFT_RPM` and `TACH_REDLINE_RPM`).
+  `TACH_SHIFT_RPM`, `TACH_REDLINE_RPM` and `INTAKE_*_F`).
 - **Hold a finger on the gauge for 1 s** to open the menu. A red selector sits fixed across
   the middle of the screen, running in from its left edge. Drag the options to slide them
   under it; when the finger lifts, the nearest one snaps in. Tapping another option slides
@@ -56,9 +60,9 @@ pins, power-up order and panel size.
 - The active gauge and the hot swap choice are remembered across power cycles; power-up always
   shows the active gauge. A double-tap switch isn't saved.
 - With no reading (ADC missing, open or shorted sensor, or no valid frame on the CAN bus for
-  500 ms for RPM or MAP, or 2 s for coolant or barometric pressure) the readout shows `- -` and
-  the segments go dark. On the 1.75" a shorted oil sensor reads as very hot instead (see its
-  section).
+  500 ms for RPM or MAP, 1 s for intake air temperature, or 2 s for coolant or barometric
+  pressure) the readout shows `- -` and the segments go dark. On the 1.75" a shorted oil
+  sensor reads as very hot instead (see its section).
 - On the AMOLED board the picture moves by up to 2 px every 90 s against burn-in.
 
 ## Repository layout
@@ -135,7 +139,7 @@ with the AXP2101 power chip at its defaults.
 
 The oil temperature probe and the CAN transceiver share the header's 3V3 and GND (more in
 [Wiring the oil temperature probe](#wiring-the-oil-temperature-probe) and
-[Tachometer and coolant temperature](#tachometer-and-coolant-temperature-can-bus)):
+[Tachometer, coolant and intake air temperature, and boost](#tachometer-coolant-and-intake-air-temperature-and-boost-can-bus)):
 
 ![Oil temperature probe and 4.7 kΩ divider wired to 3V3, GPIO16 and GND on the 1.75" board's 8-pin header](docs/amoled-1-75-oil-temp-wiring.svg)
 
@@ -227,18 +231,20 @@ wiring.
 - **Bench test:** put a second 4.7 kΩ resistor where the probe goes. The oil gauge should read
   about 194 °F (185–205 °F is fine). With the input left open it shows `- -`.
 
-### Tachometer, coolant temperature and boost (CAN bus)
+### Tachometer, coolant and intake air temperature, and boost (CAN bus)
 
-The tach, coolant and boost gauges read the MX-5 ND's high-speed CAN bus (500 kbit/s), using
-the ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN transceiver. The
-controller's hardware filter passes these four frames. Its two halves each match a pair of
-them under a mask, so they also pass other IDs that differ from a pair only where the pair
-differs (80 of the 2048 IDs in all, some of them busy); the decoders drop those:
+The tach, coolant, intake air and boost gauges read the MX-5 ND's high-speed CAN bus
+(500 kbit/s), using the ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN
+transceiver. The controller's hardware filter passes these five frames. Its two halves each
+match a group of them under a mask (RPM, coolant and barometric pressure in one; MAP and intake
+air temperature in the other), so they also pass other IDs that differ from a group only where
+the group differs (144 of the 2048 IDs in all, some of them busy); the decoders drop those:
 
 | Signal | Frame | Bytes | Encoding |
 |---|---|---|---|
 | Engine RPM | **0x202** | 0–1, big-endian | quarter-RPM units |
 | Coolant temperature | **0x420** | 0 | °C + 40, unsigned (the standard OBD-II encoding) |
+| Intake air temperature | **0x4FA** | 4 | °C + 40, unsigned; 0xFF is invalid. Sensor No. 1, in the MAF housing (after the intercooler on this car) |
 | Manifold absolute pressure | **0x0FD** | 6 | kPa − 2, unsigned; 0xFF is invalid |
 | Barometric pressure | **0x166** | low nibble of 4, then 5 (12 bits) | (kPa + 267) × 10, unsigned; outside 50–110 kPa counts as invalid |
 
@@ -260,7 +266,11 @@ a bench engine computer against its own readings in FORScan (issues
 [#8](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/8) for MAP and
 [#22](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/22) for barometric pressure).
 [gitgc/mx5-miata-nd2-obd-can](https://github.com/gitgc/mx5-miata-nd2-obd-can) confirms the MAP
-byte on 2020–2021 ND2s; barometric pressure has no second source. The decoding is in
+byte on 2020–2021 ND2s; barometric pressure has no second source. Intake air temperature is in
+the same DBC, checked on the bench against intake air temperature sensor No. 1
+([#1](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/1)), and the ND2 repo found it
+tracks the OBD-II reading within 1 °C. Sensor No. 2, in the manifold after the throttle, isn't
+broadcast ([#9](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/9)). The decoding is in
 `gauge-core/src/can.rs` and the driver in `firmware/common/src/can.rs`.
 
 **Checks on the car (boost):**
@@ -276,6 +286,18 @@ byte on 2020–2021 ND2s; barometric pressure has no second source. The decoding
    gauge shows `- -`.
 3. **A pull above about 2 psi.** Boost keeps climbing past +2 psi. If it stops there, the
    engine computer caps the broadcast at the stock sensor's 115 kPa.
+
+**Checks on the car (intake air):**
+
+1. **Key on after a cold soak** (engine off for some hours). Intake air reads within a few °F
+   of the outside air.
+2. **The serial log at startup** shows `CAN: receiving intake air temp (0x4fa)`, and its 10 s
+   line shows `intake` in °F.
+3. **Idle after a hot drive.** The reading climbs as the engine bay heats the charge pipe, then
+   falls once the car is moving again.
+4. **If it never appears, or sits at one value,** check the MAF connector: sensor No. 1 is in
+   the MAF housing. What the engine computer broadcasts with the sensor unplugged hasn't been
+   checked.
 
 The controller runs **listen-only**: it never transmits or acknowledges, so it can't
 disturb the car's bus. That's why only the transceiver's receive line is connected.

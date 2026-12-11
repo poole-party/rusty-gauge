@@ -1,6 +1,6 @@
 //! The gauges: ranges, scales, tick marks, labels, zone colors and readout
-//! formatting. Oil temp comes from an analog sensor; boost, the tachometer and
-//! coolant temperature are read off the CAN bus.
+//! formatting. Oil temp comes from an analog sensor; boost, the tachometer,
+//! coolant temperature and intake air temperature are read off the CAN bus.
 
 use alloc::format;
 use alloc::string::String;
@@ -14,10 +14,11 @@ pub enum GaugeKind {
     Boost,
     Tach,
     Coolant,
+    IntakeTemp,
 }
 
 impl GaugeKind {
-    pub const ALL: [GaugeKind; 4] = [GaugeKind::OilTemp, GaugeKind::Boost, GaugeKind::Tach, GaugeKind::Coolant];
+    pub const ALL: [GaugeKind; 5] = [GaugeKind::OilTemp, GaugeKind::Boost, GaugeKind::Tach, GaugeKind::Coolant, GaugeKind::IntakeTemp];
 
     pub fn spec(self) -> &'static GaugeSpec {
         match self {
@@ -25,6 +26,7 @@ impl GaugeKind {
             GaugeKind::Boost => &BOOST,
             GaugeKind::Tach => &TACH,
             GaugeKind::Coolant => &COOLANT,
+            GaugeKind::IntakeTemp => &INTAKE_TEMP,
         }
     }
 
@@ -35,6 +37,7 @@ impl GaugeKind {
             GaugeKind::Boost => 2,
             GaugeKind::Tach => 3,
             GaugeKind::Coolant => 4,
+            GaugeKind::IntakeTemp => 5,
         }
     }
 
@@ -44,6 +47,7 @@ impl GaugeKind {
             2 => Some(GaugeKind::Boost),
             3 => Some(GaugeKind::Tach),
             4 => Some(GaugeKind::Coolant),
+            5 => Some(GaugeKind::IntakeTemp),
             _ => None,
         }
     }
@@ -380,6 +384,63 @@ pub static COOLANT: GaugeSpec = GaugeSpec {
     zone_color: coolant_zone,
 };
 
+// ---------------------------------------------------------------------------
+// Intake air temperature: 30–180 °F from the CAN bus, read after the
+// intercooler. That is 5 °F per segment, so the thresholds, and any multiple
+// of 5 they move to, fall on segment boundaries. The bar is azure below 60 °F,
+// like the other temperatures while cold, and green from 60. Cold intake air
+// does the engine no harm; the azure only marks a cold day. Hot charge air
+// makes the engine prone to knock under boost (the 2.0 L runs 13:1
+// compression), and the ECU retards timing more the hotter it gets: the bar is
+// gold from 135 °F and red from 150 °F, where sustained heat risks knock
+// damage. No ND figure was found; these are judgment calls. Adjust them to the
+// tune's timing tables.
+
+pub const INTAKE_MIN_F: f32 = 30.0;
+pub const INTAKE_MAX_F: f32 = 180.0;
+pub const INTAKE_OPERATING_F: f32 = 60.0;
+pub const INTAKE_CAUTION_F: f32 = 135.0;
+pub const INTAKE_DANGER_F: f32 = 150.0;
+
+fn intake_zone(_: &GaugeSpec, start: f32) -> Color {
+    temp_zone(start, INTAKE_OPERATING_F, INTAKE_CAUTION_F, INTAKE_DANGER_F)
+}
+
+/// Numbered every 30 °F, with short ticks every 10 °F between.
+static INTAKE_TICKS: [Tick; 16] = [
+    major(30.0, "30"),
+    minor(40.0),
+    minor(50.0),
+    major(60.0, "60"),
+    minor(70.0),
+    minor(80.0),
+    major(90.0, "90"),
+    minor(100.0),
+    minor(110.0),
+    major(120.0, "120"),
+    minor(130.0),
+    minor(140.0),
+    major(150.0, "150"),
+    minor(160.0),
+    minor(170.0),
+    major(180.0, "180"),
+];
+
+pub static INTAKE_TEMP: GaugeSpec = GaugeSpec {
+    kind: GaugeKind::IntakeTemp,
+    scale: Scale { points: &[(INTAKE_MIN_F, dial::SWEEP_START_DEG), (INTAKE_MAX_F, dial::SWEEP_END_DEG)] },
+    anchor: INTAKE_MIN_F,
+    deadband: 0.0,
+    // Like the other temperatures, a reading below the scale still lights one
+    // segment, so a working gauge never looks like a fault.
+    min_lit: 1,
+    ticks: &INTAKE_TICKS,
+    bottom_label: "INTAKE AIR",
+    units: "\u{b0}F",
+    readout: ReadoutStyle::Integer,
+    zone_color: intake_zone,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,6 +531,42 @@ mod tests {
             let (_, end) = s.lit(Some(v));
             assert_eq!(s.segment_color(end - 1), c, "{v} \u{b0}F");
         }
+    }
+
+    #[test]
+    fn intake_zones_fall_on_segment_boundaries() {
+        let s = &INTAKE_TEMP;
+        // 150 °F over 30 segments: segment i starts at 30 + 5·i.
+        assert_eq!(s.segment_color(0), color::AZURE);
+        assert_eq!(s.segment_color(5), color::AZURE); // 55
+        assert_eq!(s.segment_color(6), color::GREEN); // 60
+        assert_eq!(s.segment_color(20), color::GREEN); // 130
+        assert_eq!(s.segment_color(21), color::GOLD); // 135
+        assert_eq!(s.segment_color(23), color::GOLD); // 145
+        assert_eq!(s.segment_color(24), color::RED); // 150
+        assert_eq!(s.segment_color(29), color::RED);
+        for (v, c) in [
+            (59.0, color::AZURE),
+            (61.0, color::GREEN),
+            (134.0, color::GREEN),
+            (136.0, color::GOLD),
+            (149.0, color::GOLD),
+            (151.0, color::RED),
+        ] {
+            let (_, end) = s.lit(Some(v));
+            assert_eq!(s.segment_color(end - 1), c, "{v} \u{b0}F");
+        }
+    }
+
+    #[test]
+    fn intake_lit_ranges() {
+        let s = &INTAKE_TEMP;
+        assert_eq!(s.lit(None), (0, 0));
+        assert_eq!(s.lit(Some(-10.0)), (0, 1)); // a winter start: one segment
+        assert_eq!(s.lit(Some(30.0)), (0, 1));
+        assert_eq!(s.lit(Some(105.0)), (0, 15));
+        assert_eq!(s.lit(Some(180.0)), (0, 30));
+        assert_eq!(s.lit(Some(300.0)), (0, 30));
     }
 
     #[test]

@@ -68,9 +68,9 @@ pub const COOLANT_OFFSET_C: f32 = -40.0;
 /// real overheat is never hidden.
 pub const COOLANT_INVALID: u8 = 0xFF;
 
-/// With no coolant frame for this long, the reading is treated as lost. None
-/// of the sources give 0x420's period; coolant temperature changes slowly, so
-/// a generous timeout costs nothing.
+/// With no coolant frame for this long, the reading is treated as lost. The
+/// ECU sends 0x420 about 10 times a second, but coolant temperature changes
+/// slowly, so a generous timeout costs nothing.
 pub const COOLANT_TIMEOUT_MS: u64 = 2000;
 
 /// Engine coolant temperature in °F from a frame, if `id` is the coolant frame
@@ -81,6 +81,39 @@ pub fn decode_coolant_f(id: u16, data: &[u8]) -> Option<f32> {
     }
     let &[raw, ..] = data else { return None };
     (raw != COOLANT_INVALID).then(|| c_to_f(raw as f32 + COOLANT_OFFSET_C))
+}
+
+// ---------------------------------------------------------------------------
+// Intake air temperature: 0x4FA, byte 4, in whole °C offset by 40, like
+// coolant. The ND DBC has it as `IAT_Sensor_No1`, which its author checked on
+// a bench ECU against intake air temperature sensor No. 1, the one before the
+// throttle (issue #1). The ND2 repo agrees on the byte and the offset, and
+// found it tracks OBD-II PID 0x0F within 1 °C; it also notes that 0x420 byte
+// 4, which some lists give as intake air temperature, is a status byte.
+// Sensor No. 2, in the manifold after the throttle, isn't on this bus (the ND
+// DBC's issue #9). Sensor No. 1 sits in the MAF housing; on this car that is
+// on the charge pipe after the intercooler, so it reads the air the engine
+// actually gets.
+
+/// The frame carrying intake air temperature (sensor No. 1).
+pub const INTAKE_ID: u16 = 0x4FA;
+pub const INTAKE_OFFSET_C: f32 = -40.0;
+/// Mazda's fill for a field that isn't valid, as for coolant. Every other
+/// value is shown, even off the top of the scale.
+pub const INTAKE_INVALID: u8 = 0xFF;
+
+/// With no intake air temperature frame for this long, the reading is treated
+/// as lost. The ECU sends 0x4FA about 10 times a second.
+pub const INTAKE_TIMEOUT_MS: u64 = 1000;
+
+/// Intake air temperature in °F from a frame, if `id` is the intake air
+/// temperature frame and its data is valid.
+pub fn decode_intake_f(id: u16, data: &[u8]) -> Option<f32> {
+    if id != INTAKE_ID {
+        return None;
+    }
+    let &[_, _, _, _, raw, ..] = data else { return None };
+    (raw != INTAKE_INVALID).then(|| c_to_f(raw as f32 + INTAKE_OFFSET_C))
 }
 
 // ---------------------------------------------------------------------------
@@ -163,18 +196,25 @@ pub fn boost_psi(map_kpa: f32, baro_kpa: f32) -> f32 {
 
 // ---------------------------------------------------------------------------
 // The controller's hardware filter. Its dual filter has two parts, each
-// matching an ID against a code under a mask, so each part takes a pair of the
-// frames above.
+// matching an ID against a code under a mask, so each part takes a group of the
+// frames above. The groups are chosen to let through as few other IDs as
+// possible: 128 + 16 of the 2048, and of the IDs seen on an ND1's bus, only
+// 0x200, 0x240, 0x340, 0x342 and 0x4FE besides these five.
 
-/// The frames the gauge decodes, in the pairs the two filter parts pass.
-pub const FILTER_PAIRS: [(u16, u16); 2] = [(RPM_ID, COOLANT_ID), (MAP_ID, BARO_ID)];
+/// The frames the gauge decodes, in the groups the two filter parts pass.
+pub const FILTER_GROUPS: [&[u16]; 2] = [&[RPM_ID, COOLANT_ID, BARO_ID], &[MAP_ID, INTAKE_ID]];
 
 /// A filter code and mask (a set mask bit must match the code) that pass the
-/// 11-bit IDs `a` and `b`. They also pass any ID that differs from `a` only in
-/// bits where `a` and `b` differ; the decoders drop those frames.
-pub const fn pair_filter(a: u16, b: u16) -> (u16, u16) {
-    let mask = !(a ^ b) & 0x7FF;
-    (a & mask, mask)
+/// 11-bit IDs in `ids`. They also pass any ID that differs from the first only
+/// in bits where some of `ids` differ; the decoders drop those frames.
+pub const fn group_filter(ids: &[u16]) -> (u16, u16) {
+    let mut mask = 0x7FF;
+    let mut i = 1;
+    while i < ids.len() {
+        mask &= !(ids[0] ^ ids[i]);
+        i += 1;
+    }
+    (ids[0] & mask, mask)
 }
 
 #[cfg(test)]
@@ -279,18 +319,35 @@ mod tests {
     }
 
     #[test]
+    fn decodes_intake_from_byte_4() {
+        // 75 → 35 °C → 95 °F; the other bytes don't matter.
+        assert_eq!(decode_intake_f(0x4FA, &[0x12, 0x34, 0x56, 0x78, 75, 0xAB, 0xCD, 0xEF]), Some(95.0));
+        assert_eq!(decode_intake_f(0x4FA, &[0, 0, 0, 0, 40, 0, 0, 0]), Some(32.0)); // 0 °C
+        assert_eq!(decode_intake_f(0x4FA, &[0, 0, 0, 0, 0]), Some(-40.0)); // 5 bytes suffice
+        assert_eq!(decode_intake_f(0x4FA, &[0, 0, 0, 0, 0xFE, 0, 0, 0]), Some(c_to_f(214.0))); // off the scale, still shown
+    }
+
+    #[test]
+    fn rejects_other_frames_and_bad_intake_data() {
+        assert_eq!(decode_intake_f(0x4FA, &[0, 0, 0, 0, 0xFF, 0, 0, 0]), None);
+        assert_eq!(decode_intake_f(0x4FA, &[0, 0, 0, 0]), None);
+        assert_eq!(decode_intake_f(0x4FA, &[]), None);
+        // 0x420 byte 4 is a status byte, not intake air temperature.
+        assert_eq!(decode_intake_f(0x420, &[0, 0, 0, 0, 75, 0, 0, 0]), None);
+    }
+
+    #[test]
     fn hardware_filter_passes_every_decoded_frame() {
-        for id in [RPM_ID, COOLANT_ID, MAP_ID, BARO_ID] {
-            let passes = FILTER_PAIRS.iter().any(|&(a, b)| {
-                let (code, mask) = pair_filter(a, b);
+        for id in [RPM_ID, COOLANT_ID, MAP_ID, BARO_ID, INTAKE_ID] {
+            let passes = FILTER_GROUPS.iter().any(|&ids| {
+                let (code, mask) = group_filter(ids);
                 id & mask == code
             });
             assert!(passes, "0x{id:03x} is filtered out");
         }
-        // Each half passes at most 64 of the 2048 IDs.
-        for (a, b) in FILTER_PAIRS {
-            let (_, mask) = pair_filter(a, b);
-            assert!(mask.count_ones() >= 5, "0x{a:03x}/0x{b:03x}: mask 0x{mask:03x}");
-        }
+        // A half passes every ID matching its code under its mask: 2 to the
+        // power of the bits the mask leaves free. 128 + 16 of the 2048.
+        let passed = |ids: &[u16]| 1u32 << (11 - group_filter(ids).1.count_ones());
+        assert_eq!(FILTER_GROUPS.iter().map(|&ids| passed(ids)).collect::<Vec<_>>(), [128, 16]);
     }
 }

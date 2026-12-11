@@ -16,7 +16,7 @@ use gauge_core::{
     app::{App, DOUBLE_TAP_MS, Readings},
     canvas::Canvas,
     color,
-    gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, OIL_TEMP, TACH},
+    gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, INTAKE_TEMP, OIL_TEMP, TACH},
     menu::{SLIDE_MS, Target},
     render::{Renderer, View},
 };
@@ -34,7 +34,7 @@ fn main() {
     let mut fb = vec![0u16; WIDTH * HEIGHT];
     let mut shots: Vec<(String, Vec<u16>)> = Vec::new();
 
-    let gauge_shots: [(&GaugeSpec, &str, Option<f32>, bool); 19] = [
+    let gauge_shots: [(&GaugeSpec, &str, Option<f32>, bool); 24] = [
         (&OIL_TEMP, "oil_120", Some(120.0), false),
         (&OIL_TEMP, "oil_167", Some(167.0), false),
         (&OIL_TEMP, "oil_265", Some(265.0), false),
@@ -54,6 +54,11 @@ fn main() {
         (&COOLANT, "coolant_197", Some(197.0), false),
         (&COOLANT, "coolant_228", Some(228.0), false),
         (&COOLANT, "coolant_246", Some(246.0), false),
+        (&INTAKE_TEMP, "intake_45", Some(45.0), false),
+        (&INTAKE_TEMP, "intake_97", Some(97.0), false),
+        (&INTAKE_TEMP, "intake_141", Some(141.0), false),
+        (&INTAKE_TEMP, "intake_156", Some(156.0), false),
+        (&INTAKE_TEMP, "intake_fault", None, false),
     ];
     for (spec, name, value, demo) in gauge_shots {
         renderer.invalidate();
@@ -67,7 +72,7 @@ fn main() {
     // partway, BOOST in the selector, then SELECT (the main page over the new
     // gauge). Then HOT SWAP and its page, COOLANT in the selector and
     // selected, and DEMO off and on.
-    let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0) };
+    let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0) };
     let mut app = App::new(GaugeKind::OilTemp, None, leak_pixels());
     renderer.invalidate();
     app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));

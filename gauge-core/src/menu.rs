@@ -151,10 +151,12 @@ const FADE_LEN: f32 = PITCH / 2.0;
 /// The column of labels follows the panel's curved left edge, kept inside
 /// this radius, lined up with the dial's outer edge.
 const LEFT_EDGE_R: f32 = dial::BLOCK_R_OUT;
-/// Space between the column's left edge and the start of each label; values
-/// end the same distance in from the right. On the selector's row that puts
-/// the text 20 px from the panel's edge.
+/// Space between the column's left edge and the start of each label. On the
+/// selector's row that puts the text 20 px from the panel's edge.
 const LABEL_INSET: f32 = px(9.0);
+/// The least space between a value and the selector's end, and between the
+/// value and the panel's edge.
+const VALUE_MARGIN: f32 = px(12.0);
 /// Space between the end of a page's longest label and the selector's
 /// slanted edge across its middle.
 const SELECTOR_GAP: f32 = px(18.0);
@@ -297,10 +299,11 @@ impl Selector {
     }
 }
 
-/// Where the value beside the selector shows `text`: right-aligned to
-/// `right`, which mirrors where labels start on the left, but never starting
-/// left of the selector's end. A value too long for that starts at the
-/// selector's end and fades out towards `right`, where it is cut off.
+/// Where the value beside the selector shows `text`: centered between the
+/// selector's end and the panel's edge, at least VALUE_MARGIN from each. A
+/// value too long for that starts VALUE_MARGIN past the selector's end and
+/// fades out towards `right`, VALUE_MARGIN in from the edge, where it is cut
+/// off.
 struct Value {
     /// Where the text is drawn from.
     text_x: i32,
@@ -316,12 +319,16 @@ struct Value {
 impl Value {
     /// `text` beside `selector`.
     fn new(text: &str, selector: &Selector) -> Self {
-        let right = 2.0 * CX - (column_left(CY) + LABEL_INSET);
+        // On the selector's row the round panel's edge is its right side.
+        let (left, right) = (selector.x1 + VALUE_MARGIN, crate::WIDTH as f32 - VALUE_MARGIN);
         let baseline = CY as i32 + font::MENU.cap_height / 2;
         let ink = font::MENU.ink_rect(text, 0, baseline, Align::Left);
-        let (start, end) = (libm::ceilf(selector.x1) as i32, libm::roundf(right) as i32);
-        let (text_x, overflow) = if end - ink.width() >= start {
-            (end - ink.x1, 0.0)
+        let (start, end) = (libm::ceilf(left) as i32, libm::roundf(right) as i32);
+        // The margins are equal, so the middle between them is the middle
+        // between the selector's end and the edge.
+        let centered = libm::roundf((left + right - (ink.x0 + ink.x1) as f32) / 2.0) as i32;
+        let (text_x, overflow) = if centered + ink.x0 >= start && centered + ink.x1 <= end {
+            (centered, 0.0)
         } else {
             let text_x = start - ink.x0;
             (text_x, (text_x + ink.x1) as f32 - right)
@@ -1285,19 +1292,23 @@ mod tests {
     }
 
     #[test]
-    fn values_mirror_the_labels_right_of_the_selector() {
-        let mirrored = 2.0 * CX - place(CY).0 as f32;
-        // A value starting right of its page's selector's rightmost point
-        // shares no column with it, and a tap anywhere on the value reaches
-        // it. On the main page, the longest gauge names start left of the
-        // center to fit.
+    fn values_center_between_the_selector_and_the_panels_edge() {
+        // Every value a page shows, the longest gauge names included, fits
+        // centered between its selector's end and the panel's edge, at least
+        // VALUE_MARGIN from each. Starting right of the selector's rightmost
+        // point, it shares no column with it, and a tap anywhere on the value
+        // reaches it.
+        let edge = crate::WIDTH as f32;
         for page in PAGES {
             let s = Selector::new(page);
+            let middle = (s.x1 + edge) / 2.0;
             for text in values_on(page) {
                 let v = Value::new(text, &s);
                 assert_eq!(v.overflow, 0.0, "{page:?}: {text}");
-                assert!((v.rect.x1 as f32 - mirrored).abs() <= 1.0, "{text}: {:?} vs {mirrored}", v.rect);
-                assert!(v.rect.x0 as f32 >= s.x1, "{text}: {:?} vs the selector's end {}", v.rect, s.x1);
+                let ink_middle = (v.rect.x0 + v.rect.x1) as f32 / 2.0;
+                assert!((ink_middle - middle).abs() <= 0.5, "{text}: {:?} centered on {ink_middle}, not {middle}", v.rect);
+                assert!(v.rect.x0 as f32 >= s.x1 + VALUE_MARGIN, "{text}: {:?} vs the selector's end {}", v.rect, s.x1);
+                assert!(v.rect.x1 as f32 <= edge - VALUE_MARGIN, "{text}: {:?} vs the panel's edge", v.rect);
             }
         }
     }
@@ -1307,7 +1318,8 @@ mod tests {
         let s = Selector::new(&MAIN);
         let v = Value::new("TIRE PRESSURES AND TEMPS", &s);
         assert!(v.overflow > FADE_LEN, "{}", v.overflow);
-        assert_eq!(v.rect.x0, libm::ceilf(s.x1) as i32, "{:?}", v.rect);
+        assert_eq!(v.rect.x0, libm::ceilf(s.x1 + VALUE_MARGIN) as i32, "{:?}", v.rect);
+        assert_eq!(v.right, crate::WIDTH as f32 - VALUE_MARGIN);
         assert!(v.rect.x1 as f32 <= v.right + 0.5);
         assert_eq!(v.opacity(v.rect.x0 as f32 + 0.5), 1.0);
         assert!(v.opacity(v.right - 0.5) < 0.05);

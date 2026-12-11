@@ -37,8 +37,8 @@ pins, power-up order and panel size.
   the middle of the screen, running in from its left edge just past the page's longest
   option, so the main page's short options leave room for long gauge names. Drag the options to slide them
   under it; when the finger lifts, the nearest one snaps in. Tapping another option slides
-  it in. Once an option has settled in the selector, its value shows to the right in white,
-  and tapping the value acts:
+  it in. Once an option has settled in the selector, its value shows in white, centered
+  between the selector's end and the screen's edge, and tapping the value acts:
   - `ACTIVE` shows the active gauge; its value opens a page of the gauges.
   - `HOT SWAP` shows the hot swap gauge or `NONE`; its value opens a page of `NONE` and the
     gauges.

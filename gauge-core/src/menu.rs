@@ -173,7 +173,7 @@ const BACKDROP_KEEP: u8 = 56;
 /// brightest red on screen.
 const SELECTOR: Color = color::rgb(0xC7, 0x17, 0x17);
 /// Half the stroke of a header's mark, to match the menu's letters.
-const MARK_HALF_W: f32 = px(2.75);
+const MARK_HALF_W: f32 = px(2.5);
 /// Space between a header's mark and its word.
 const MARK_GAP: f32 = px(14.0);
 /// How long the list takes to slide an option into the selector, in ms.

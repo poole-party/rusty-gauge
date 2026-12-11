@@ -1236,11 +1236,15 @@ mod tests {
     #[test]
     fn values_mirror_the_labels_right_of_center() {
         let mirrored = 2.0 * CX - place(CY).0 as f32;
+        // The selector reaches past the center. A value starting right of its
+        // rightmost point shares no column with it, and a tap anywhere on the
+        // value reaches it.
+        let selector_end = Selector::new().x1;
         for text in all_values() {
             let v = Value::new(text);
             assert_eq!(v.overflow, 0.0, "{text}");
             assert!((v.rect.x1 as f32 - mirrored).abs() <= 1.0, "{text}: {:?} vs {mirrored}", v.rect);
-            assert!(v.rect.x0 >= CX as i32, "{text}: {:?}", v.rect);
+            assert!(v.rect.x0 as f32 >= selector_end, "{text}: {:?} vs the selector's end {selector_end}", v.rect);
         }
     }
 

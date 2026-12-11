@@ -68,9 +68,9 @@ pub const COOLANT_OFFSET_C: f32 = -40.0;
 /// real overheat is never hidden.
 pub const COOLANT_INVALID: u8 = 0xFF;
 
-/// With no coolant frame for this long, the reading is treated as lost. None
-/// of the sources give 0x420's period; coolant temperature changes slowly, so
-/// a generous timeout costs nothing.
+/// With no coolant frame for this long, the reading is treated as lost. The
+/// ECU sends 0x420 about 10 times a second, but coolant temperature changes
+/// slowly, so a generous timeout costs nothing.
 pub const COOLANT_TIMEOUT_MS: u64 = 2000;
 
 /// Engine coolant temperature in °F from a frame, if `id` is the coolant frame

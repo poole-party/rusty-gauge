@@ -215,7 +215,7 @@ pub static OIL_TEMP: GaugeSpec = GaugeSpec {
     deadband: 0.0,
     min_lit: 1,
     ticks: &OIL_TICKS,
-    bottom_label: "OIL TEMP",
+    bottom_label: "OIL",
     units: "\u{b0}F",
     readout: ReadoutStyle::Integer,
     zone_color: oil_zone,

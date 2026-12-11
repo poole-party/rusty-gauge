@@ -70,7 +70,7 @@ fn main() {
     // The menu, driven through the real app state machine: the main page as
     // it opens (ACTIVE in the selector), the active gauge page, a slide caught
     // partway, BOOST in the selector, then SELECT (the main page over the new
-    // gauge). Then HOT SWAP and its page, COOLANT in the selector and
+    // gauge). Then HOT SWAP and its page, COOLANT TEMP in the selector and
     // selected, and DEMO off and on.
     let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0) };
     let mut app = App::new(GaugeKind::OilTemp, None, leak_pixels());

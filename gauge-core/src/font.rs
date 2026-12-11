@@ -93,7 +93,8 @@ impl Font {
                     let byte = src[row * src_stride + col / 2];
                     let a4 = if col.is_multiple_of(2) { byte >> 4 } else { byte & 0x0F };
                     if a4 != 0 {
-                        // Where glyphs overlap, combine as draw's successive blends would.
+                        // Where glyphs overlap, combine as draw's successive blends would,
+                        // to within one step of rounding: draw rounds after each glyph.
                         let p = &mut data[(gy as usize + row) * stride + gx as usize + col];
                         let (a, b) = (*p as u32, a4 as u32 * 17);
                         *p = (a + b - a * b / 255) as u8;

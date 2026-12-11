@@ -409,7 +409,7 @@ fn gauge_name(kind: GaugeKind) -> &'static str {
     match kind {
         GaugeKind::Boost => "BOOST",
         GaugeKind::OilTemp => "OIL TEMP",
-        GaugeKind::Tach => "TACH",
+        GaugeKind::Tach => "TACHOMETER",
         GaugeKind::Coolant => "COOLANT TEMP",
         GaugeKind::IntakeTemp => "INTAKE TEMP",
     }
@@ -871,7 +871,7 @@ mod tests {
         assert_eq!(ACTIVE_GAUGES.rows, [PickActive(Boost), PickActive(OilTemp), PickActive(Coolant), PickActive(IntakeTemp), PickActive(Tach)]);
         assert_eq!(HOT_SWAP_GAUGES.rows, [PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(OilTemp)), PickHotSwap(Some(Coolant)), PickHotSwap(Some(IntakeTemp)), PickHotSwap(Some(Tach))]);
         assert_eq!([label(Active), label(HotSwap), label(Demo)], ["ACTIVE", "HOT SWAP", "DEMO"]);
-        assert_eq!([label(PickActive(Coolant)), label(PickHotSwap(None)), label(PickHotSwap(Some(Tach)))], ["COOLANT TEMP", "NONE", "TACH"]);
+        assert_eq!([label(PickActive(Coolant)), label(PickHotSwap(None)), label(PickHotSwap(Some(Tach)))], ["COOLANT TEMP", "NONE", "TACHOMETER"]);
         assert_eq!([word(Header::Exit), word(Header::Back)], ["EXIT", "BACK"]);
         for kind in GaugeKind::ALL {
             assert!(ACTIVE_GAUGES.row(PickActive(kind)).is_some() && HOT_SWAP_GAUGES.row(PickHotSwap(Some(kind))).is_some(), "{kind:?}");
@@ -883,7 +883,7 @@ mod tests {
         let s = State { active: OilTemp, hot_swap: None, demo: false };
         assert_eq!([value(Active, &s), value(HotSwap, &s), value(Demo, &s)], ["OIL TEMP", "NONE", "OFF"]);
         let s = State { active: Tach, hot_swap: Some(Coolant), demo: true };
-        assert_eq!([value(Active, &s), value(HotSwap, &s), value(Demo, &s)], ["TACH", "COOLANT TEMP", "ON"]);
+        assert_eq!([value(Active, &s), value(HotSwap, &s), value(Demo, &s)], ["TACHOMETER", "COOLANT TEMP", "ON"]);
         assert_eq!([value(PickActive(Boost), &s), value(PickHotSwap(None), &s)], ["SELECT", "SELECT"]);
     }
 

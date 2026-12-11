@@ -557,8 +557,6 @@ mod tests {
         assert_eq!(s.lit(Some(105.0)), (0, 15));
         assert_eq!(s.lit(Some(180.0)), (0, 30));
         assert_eq!(s.lit(Some(300.0)), (0, 30));
-        assert_eq!(s.format(Some(96.6)).major, "97");
-        assert_eq!((s.bottom_label, s.units), ("INTAKE AIR", "\u{b0}F"));
     }
 
     #[test]

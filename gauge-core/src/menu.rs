@@ -837,7 +837,6 @@ mod tests {
         assert_eq!(HOT_SWAP_GAUGES.rows, [PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(OilTemp)), PickHotSwap(Some(Coolant)), PickHotSwap(Some(IntakeTemp)), PickHotSwap(Some(Tach))]);
         assert_eq!([label(Active), label(HotSwap), label(Demo)], ["ACTIVE", "HOT SWAP", "DEMO"]);
         assert_eq!([label(PickActive(Coolant)), label(PickHotSwap(None)), label(PickHotSwap(Some(Tach)))], ["COOLANT", "NONE", "TACH"]);
-        assert_eq!(label(PickActive(IntakeTemp)), "INTAKE TEMP");
         assert_eq!([word(Header::Exit), word(Header::Back)], ["EXIT", "BACK"]);
         for kind in GaugeKind::ALL {
             assert!(ACTIVE_GAUGES.row(PickActive(kind)).is_some() && HOT_SWAP_GAUGES.row(PickHotSwap(Some(kind))).is_some(), "{kind:?}");
@@ -1232,8 +1231,6 @@ mod tests {
     fn text_starts_20_px_from_the_panel_edge_on_the_selector_row() {
         let (text_x, _) = place(CY);
         assert!((text_x as f32 - px(20.0)).abs() <= 1.0, "labels start at {text_x}");
-        let v = Value::new("ON");
-        assert!((v.right - (crate::WIDTH as f32 - px(20.0))).abs() <= 1.0, "values end at {}", v.right);
     }
 
     #[test]

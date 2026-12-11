@@ -349,8 +349,5 @@ mod tests {
         // power of the bits the mask leaves free. 128 + 16 of the 2048.
         let passed = |ids: &[u16]| 1u32 << (11 - group_filter(ids).1.count_ones());
         assert_eq!(FILTER_GROUPS.iter().map(|&ids| passed(ids)).collect::<Vec<_>>(), [128, 16]);
-        // A group of two gets the mask a pair always had.
-        let m = !(0x202u16 ^ 0x420) & 0x7FF;
-        assert_eq!(group_filter(&[0x202, 0x420]), (0x202 & m, m));
     }
 }

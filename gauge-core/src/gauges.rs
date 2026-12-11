@@ -387,8 +387,9 @@ pub static COOLANT: GaugeSpec = GaugeSpec {
 // ---------------------------------------------------------------------------
 // Intake air temperature: 30–180 °F from the CAN bus, read after the
 // intercooler. That is 5 °F per segment, so the thresholds, and any multiple
-// of 5 they move to, fall on segment boundaries. Cold intake air is good and
-// needs no warming up, so the bar is green from the bottom. Hot charge air
+// of 5 they move to, fall on segment boundaries. The bar is azure below 60 °F,
+// like the other temperatures while cold, and green from 60. Cold intake air
+// does the engine no harm; the azure only marks a cold day. Hot charge air
 // makes the engine prone to knock under boost (the 2.0 L runs 13:1
 // compression), and the ECU retards timing more the hotter it gets: the bar is
 // gold from 135 °F and red from 150 °F, where sustained heat risks knock
@@ -397,12 +398,12 @@ pub static COOLANT: GaugeSpec = GaugeSpec {
 
 pub const INTAKE_MIN_F: f32 = 30.0;
 pub const INTAKE_MAX_F: f32 = 180.0;
+pub const INTAKE_OPERATING_F: f32 = 60.0;
 pub const INTAKE_CAUTION_F: f32 = 135.0;
 pub const INTAKE_DANGER_F: f32 = 150.0;
 
 fn intake_zone(_: &GaugeSpec, start: f32) -> Color {
-    // Operating from the bottom of the scale: green, never azure.
-    temp_zone(start, INTAKE_MIN_F, INTAKE_CAUTION_F, INTAKE_DANGER_F)
+    temp_zone(start, INTAKE_OPERATING_F, INTAKE_CAUTION_F, INTAKE_DANGER_F)
 }
 
 /// Numbered every 30 °F, with short ticks every 10 °F between.
@@ -535,14 +536,23 @@ mod tests {
     #[test]
     fn intake_zones_fall_on_segment_boundaries() {
         let s = &INTAKE_TEMP;
-        // 150 °F over 30 segments: segment i starts at 30 + 5·i. Green from the bottom: no azure.
-        assert_eq!(s.segment_color(0), color::GREEN);
+        // 150 °F over 30 segments: segment i starts at 30 + 5·i.
+        assert_eq!(s.segment_color(0), color::AZURE);
+        assert_eq!(s.segment_color(5), color::AZURE); // 55
+        assert_eq!(s.segment_color(6), color::GREEN); // 60
         assert_eq!(s.segment_color(20), color::GREEN); // 130
         assert_eq!(s.segment_color(21), color::GOLD); // 135
         assert_eq!(s.segment_color(23), color::GOLD); // 145
         assert_eq!(s.segment_color(24), color::RED); // 150
         assert_eq!(s.segment_color(29), color::RED);
-        for (v, c) in [(134.0, color::GREEN), (136.0, color::GOLD), (149.0, color::GOLD), (151.0, color::RED)] {
+        for (v, c) in [
+            (59.0, color::AZURE),
+            (61.0, color::GREEN),
+            (134.0, color::GREEN),
+            (136.0, color::GOLD),
+            (149.0, color::GOLD),
+            (151.0, color::RED),
+        ] {
             let (_, end) = s.lit(Some(v));
             assert_eq!(s.segment_color(end - 1), c, "{v} \u{b0}F");
         }

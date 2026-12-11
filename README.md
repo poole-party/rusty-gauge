@@ -27,9 +27,9 @@ pins, power-up order and panel size.
   - **Coolant**: azure below 160 °F, green from 160, gold from 220, red from 240. A warmed-up
     engine sits near the top of the arc.
   - **Tach**: azure, turning gold from 6200 RPM and red from 6800.
-  - **Intake air**: green, gold from 135 °F, red from 150. Hot charge air makes the engine
-    prone to knock under boost; no ND figure for a safe limit was found, so these are
-    judgment calls to check against the tune.
+  - **Intake air**: azure below 60 °F, green from 60, gold from 135, red from 150. Hot charge
+    air makes the engine prone to knock under boost; no ND figure for a safe limit was found,
+    so these are judgment calls to check against the tune.
 
   The thresholds are constants in `gauge-core/src/gauges.rs` (`OIL_*_F`, `COOLANT_*_F`,
   `TACH_SHIFT_RPM`, `TACH_REDLINE_RPM` and `INTAKE_*_F`).

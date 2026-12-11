@@ -97,10 +97,13 @@ size.
   updates produce exactly the same pixels as a full redraw. Keep that true, and call
   `Renderer::invalidate()` whenever something else draws over the screen (the menu does).
 - The readout updates at most every `READOUT_INTERVAL_MS` (100 ms), but a fault shows immediately.
-- When the menu opens it snapshots the dimmed gauge, with the fixed selector and the header's
-  line drawn over it, into `App`'s `backdrop`. Scroll frames restore from that snapshot only where labels and the value
-  were and are, then redraw the labels (black where they cross the selector). If the gauge on
-  screen changes while the menu stays open, the snapshot is retaken (a full redraw).
+- When the menu opens it snapshots the dimmed gauge, with the header's line drawn over it,
+  into `App`'s `backdrop`. The selector is not in the snapshot: its length follows each page's
+  longest label, so `Menu::draw` draws it into every dirty rect. Scroll frames restore from
+  that snapshot only where labels and the value were and are, then redraw the selector and the
+  labels (black where they cross the selector). A page change also redraws the old and new
+  selectors' area. If the gauge on screen changes while the menu stays open, the snapshot is
+  retaken (a full redraw).
 
 ### Things that are deliberate on the ESP32-S3
 

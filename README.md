@@ -34,7 +34,8 @@ pins, power-up order and panel size.
   The thresholds are constants in `gauge-core/src/gauges.rs` (`OIL_*_F`, `COOLANT_*_F`,
   `TACH_SHIFT_RPM`, `TACH_REDLINE_RPM` and `INTAKE_*_F`).
 - **Hold a finger on the gauge for 1 s** to open the menu. A red selector sits fixed across
-  the middle of the screen, running in from its left edge. Drag the options to slide them
+  the middle of the screen, running in from its left edge just past the page's longest
+  option, so the main page's short options leave room for long gauge names. Drag the options to slide them
   under it; when the finger lifts, the nearest one snaps in. Tapping another option slides
   it in. Once an option has settled in the selector, its value shows to the right in white,
   and tapping the value acts:
@@ -390,12 +391,14 @@ check shows as an error.
     sweep touches about 2% of the screen per frame.
   - Shapes are anti-aliased with signed distance functions.
   - A test checks that incremental updates produce exactly the same pixels as a full redraw.
-- **Menu**: opening the menu snapshots the dimmed gauge, with the fixed selector and the
-  header's line drawn over it, into another PSRAM buffer. Scroll frames copy from that snapshot and redraw only where
-  labels were and now are, reusing each label's cached mask and turning it black where it
-  crosses the selector. Moving between pages, or changing a setting, restores from the same
-  snapshot, redrawing only where the old and new page's labels, value and header were and are.
-  A new gauge chosen while the menu stays open retakes the snapshot.
+- **Menu**: opening the menu snapshots the dimmed gauge, with the header's line drawn over
+  it, into another PSRAM buffer. The selector isn't in the snapshot, because its length
+  follows each page's labels. Scroll frames copy from that snapshot and redraw only where
+  labels were and now are: the selector there first, then each label from its cached mask,
+  turned black where it crosses the selector. Moving between pages, or changing a setting,
+  restores from the same snapshot, redrawing only where the old and new page's labels, value,
+  header and selector were and are. A new gauge chosen while the menu stays open retakes the
+  snapshot.
 
 ## Adding a board
 

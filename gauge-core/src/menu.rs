@@ -1,5 +1,6 @@
 //! The touch menu: pages of options in a column hugging the left edge of the
-//! round panel, over a dimmed gauge, with a fixed selector across the middle.
+//! round panel, over a dimmed gauge, with a fixed selector across the middle,
+//! as long as the page's labels need.
 //!
 //! The options slide under the selector with a drag and, once the finger
 //! lifts, snap into it; tapping an option's row slides it in. Once an option
@@ -96,9 +97,6 @@ pub static HOT_SWAP_GAUGES: Page = Page {
     ],
 };
 
-/// Every page, for sizing the selector to the longest label it can hold.
-const PAGES: [&Page; 3] = [&MAIN, &ACTIVE_GAUGES, &HOT_SWAP_GAUGES];
-
 /// The fixed header at the top of a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Header {
@@ -157,8 +155,8 @@ const LEFT_EDGE_R: f32 = dial::BLOCK_R_OUT;
 /// end the same distance in from the right. On the selector's row that puts
 /// the text 20 px from the panel's edge.
 const LABEL_INSET: f32 = px(9.0);
-/// Space between the end of the longest label and the selector's slanted
-/// edge across its middle.
+/// Space between the end of a page's longest label and the selector's
+/// slanted edge across its middle.
 const SELECTOR_GAP: f32 = px(18.0);
 /// How far the selector's right edge leans: pixels across per pixel down,
 /// its top running further right than its bottom (about 27° from upright).
@@ -179,18 +177,13 @@ const MARK_GAP: f32 = px(14.0);
 /// How long the list takes to slide an option into the selector, in ms.
 pub const SLIDE_MS: u64 = 200;
 
-/// Dims the whole screen and draws the selector and the header's line over
-/// it: the part of the menu that never moves while it is open, ready for the
-/// rest to go over it.
+/// Dims the whole screen and draws the header's line over it: the part of
+/// the menu that never changes while it is open, ready for the rest to go
+/// over it. The selector, sized to each page's labels, goes with the rest.
 pub fn draw_backdrop(cv: &mut Canvas) {
     let all = cv.bounds();
     cv.dim(all, BACKDROP_KEEP);
     cv.fill_rect(rule_rect(), SELECTOR);
-    let s = Selector::new();
-    cv.shade(s.bounds(), all, |x, y| {
-        let a = s.covers(x, y);
-        (a != 0).then_some((SELECTOR, a))
-    });
 }
 
 /// The line between the header and the list: whole rows, right across the
@@ -218,8 +211,9 @@ fn place(cy: f32) -> (i32, i32) {
 /// The selector: a band across the middle of the panel that comes in square
 /// from off the screen's left edge and ends in a straight edge leaning right,
 /// its top longer than its bottom, with slightly rounded corners. The edge
-/// crosses the band's middle SELECTOR_GAP past the longest label any page
-/// shows in it, so the selector is the same on every page.
+/// crosses the band's middle SELECTOR_GAP past the longest label on its page,
+/// so a page of short labels, like the main one, leaves room for long values.
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Selector {
     /// Where the slanted edge would meet the top edge, were that corner sharp.
     top_x: f32,
@@ -233,9 +227,10 @@ struct Selector {
 }
 
 impl Selector {
-    fn new() -> Self {
+    /// The selector on `page`.
+    fn new(page: &Page) -> Self {
         let (text_x, baseline) = place(CY);
-        let ink_end = PAGES.iter().flat_map(|p| p.rows).map(|&it| font::MENU.ink_rect(label(it), text_x, baseline, Align::Left).x1).fold(text_x, i32::max);
+        let ink_end = page.rows.iter().map(|&it| font::MENU.ink_rect(label(it), text_x, baseline, Align::Left).x1).fold(text_x, i32::max);
         let (h, run) = (SELECTOR_HALF_H, 2.0 * SELECTOR_HALF_H * SLANT);
         let len = libm::hypotf(run, 2.0 * h);
         let top_x = ink_end as f32 + SELECTOR_GAP + SLANT * h;
@@ -292,12 +287,20 @@ impl Selector {
     fn bounds(&self) -> Rect {
         Rect::bounding(0.0, CY - SELECTOR_HALF_H, self.x1, CY + SELECTOR_HALF_H).expand(1)
     }
+
+    /// Draws it, clipped to `clip`.
+    fn draw(&self, cv: &mut Canvas, clip: Rect) {
+        cv.shade(self.bounds(), clip, |x, y| {
+            let a = self.covers(x, y);
+            (a != 0).then_some((SELECTOR, a))
+        });
+    }
 }
 
 /// Where the value beside the selector shows `text`: right-aligned to
 /// `right`, which mirrors where labels start on the left, but never starting
-/// left of the middle of the panel. A value too long for that starts at the
-/// middle and fades out towards `right`, where it is cut off.
+/// left of the selector's end. A value too long for that starts at the
+/// selector's end and fades out towards `right`, where it is cut off.
 struct Value {
     /// Where the text is drawn from.
     text_x: i32,
@@ -311,11 +314,12 @@ struct Value {
 }
 
 impl Value {
-    fn new(text: &str) -> Self {
+    /// `text` beside `selector`.
+    fn new(text: &str, selector: &Selector) -> Self {
         let right = 2.0 * CX - (column_left(CY) + LABEL_INSET);
         let baseline = CY as i32 + font::MENU.cap_height / 2;
         let ink = font::MENU.ink_rect(text, 0, baseline, Align::Left);
-        let (start, end) = (libm::roundf(CX) as i32, libm::roundf(right) as i32);
+        let (start, end) = (libm::ceilf(selector.x1) as i32, libm::roundf(right) as i32);
         let (text_x, overflow) = if end - ink.width() >= start {
             (end - ink.x1, 0.0)
         } else {
@@ -399,7 +403,7 @@ fn gauge_name(kind: GaugeKind) -> &'static str {
         GaugeKind::Boost => "BOOST",
         GaugeKind::OilTemp => "OIL TEMP",
         GaugeKind::Tach => "TACH",
-        GaugeKind::Coolant => "COOLANT",
+        GaugeKind::Coolant => "COOLANT TEMP",
         GaugeKind::IntakeTemp => "INTAKE TEMP",
     }
 }
@@ -612,6 +616,11 @@ impl Menu {
         Heading::new(self.header).rect()
     }
 
+    /// The selector, sized to this page's labels.
+    fn selector(&self) -> Selector {
+        Selector::new(self.page)
+    }
+
     /// Every pixel option `i`'s label draws on, between the limits.
     fn label_rect(&self, i: usize) -> Rect {
         let (x, y) = place(self.row_y(i));
@@ -622,7 +631,7 @@ impl Menu {
     /// an option has settled there.
     fn placed_value(&self, state: &State) -> Option<(Value, &'static str)> {
         let text = value(self.settled()?, state);
-        Some((Value::new(text), text))
+        Some((Value::new(text, &self.selector()), text))
     }
 
     /// Every pixel the value beside the selector draws on in `state`; nothing
@@ -658,7 +667,7 @@ impl Menu {
             return None;
         }
         if (-PITCH / 2.0..PITCH / 2.0).contains(&(y - CY)) {
-            return (self.settled().is_some() && x > Selector::new().x1).then_some(Target::Value);
+            return (self.settled().is_some() && x > self.selector().x1).then_some(Target::Value);
         }
         let i = libm::floorf((y - CY + self.offset) / PITCH + 0.5);
         (i >= 0.0 && (i as usize) < self.page.rows.len()).then_some(Target::Row(i as usize))
@@ -666,13 +675,18 @@ impl Menu {
 
     /// What to redraw to turn `old`, on screen as drawn in `old_state`, into
     /// this menu in `state`: where each label and the value were and now are,
-    /// and the header if it changed. Everywhere else shows the backdrop (the
-    /// dimmed gauge and the selector) either way.
+    /// and the header and the selector where either changed. Everywhere else
+    /// is the same either way.
     pub fn changes(&self, old: &Menu, old_state: &State, state: &State) -> Rects {
         let mut rects = Rects::EMPTY;
         if old.header != self.header {
             rects.add(old.header_rect());
             rects.add(self.header_rect());
+        }
+        let (old_selector, selector) = (old.selector(), self.selector());
+        if old_selector != selector {
+            rects.add(old_selector.bounds());
+            rects.add(selector.bounds());
         }
         for (m, state) in [(old, old_state), (self, state)] {
             for i in m.in_view() {
@@ -683,10 +697,14 @@ impl Menu {
         rects
     }
 
-    /// Draws the header, the options and the value over the backdrop, clipped
-    /// to `clips`, with the value `state` gives. `labels` keeps their text
-    /// from one frame to the next.
+    /// Draws the selector, the header, the options and the value over the
+    /// backdrop, clipped to `clips`, with the value `state` gives. `labels`
+    /// keeps their text from one frame to the next.
     pub fn draw(&self, cv: &mut Canvas, labels: &mut Labels, state: &State, clips: &[Rect]) {
+        let selector = self.selector();
+        for &clip in clips {
+            selector.draw(cv, clip);
+        }
         let heading = Heading::new(self.header);
         let bounds = heading.rect();
         if clips.iter().any(|c| c.intersects(&bounds)) {
@@ -695,7 +713,6 @@ impl Menu {
                 Self::draw_heading(cv, &heading, &text, clip.intersect(&bounds));
             }
         }
-        let selector = Selector::new();
         for i in self.in_view() {
             let bounds = self.label_rect(i);
             if clips.iter().any(|c| c.intersects(&bounds)) {
@@ -819,14 +836,25 @@ mod tests {
         m
     }
 
-    /// Every label any page can show, and every value.
-    fn all_labels() -> impl Iterator<Item = &'static str> {
-        PAGES.into_iter().flat_map(|p| p.rows).map(|&it| label(it))
-    }
+    /// Every page the menu shows.
+    const PAGES: [&Page; 3] = [&MAIN, &ACTIVE_GAUGES, &HOT_SWAP_GAUGES];
 
-    fn all_values() -> Vec<&'static str> {
-        let mut values = alloc::vec!["SELECT", "ON", "OFF", "NONE"];
-        values.extend(GaugeKind::ALL.map(gauge_name));
+    /// Every value `page` can show beside its selector, whatever the state.
+    fn values_on(page: &Page) -> Vec<&'static str> {
+        let mut values = Vec::new();
+        for active in GaugeKind::ALL {
+            for hot_swap in core::iter::once(None).chain(GaugeKind::ALL.map(Some)) {
+                for demo in [false, true] {
+                    let state = State { active, hot_swap, demo };
+                    for &item in page.rows {
+                        let text = value(item, &state);
+                        if !values.contains(&text) {
+                            values.push(text);
+                        }
+                    }
+                }
+            }
+        }
         values
     }
 
@@ -836,7 +864,7 @@ mod tests {
         assert_eq!(ACTIVE_GAUGES.rows, [PickActive(Boost), PickActive(OilTemp), PickActive(Coolant), PickActive(IntakeTemp), PickActive(Tach)]);
         assert_eq!(HOT_SWAP_GAUGES.rows, [PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(OilTemp)), PickHotSwap(Some(Coolant)), PickHotSwap(Some(IntakeTemp)), PickHotSwap(Some(Tach))]);
         assert_eq!([label(Active), label(HotSwap), label(Demo)], ["ACTIVE", "HOT SWAP", "DEMO"]);
-        assert_eq!([label(PickActive(Coolant)), label(PickHotSwap(None)), label(PickHotSwap(Some(Tach)))], ["COOLANT", "NONE", "TACH"]);
+        assert_eq!([label(PickActive(Coolant)), label(PickHotSwap(None)), label(PickHotSwap(Some(Tach)))], ["COOLANT TEMP", "NONE", "TACH"]);
         assert_eq!([word(Header::Exit), word(Header::Back)], ["EXIT", "BACK"]);
         for kind in GaugeKind::ALL {
             assert!(ACTIVE_GAUGES.row(PickActive(kind)).is_some() && HOT_SWAP_GAUGES.row(PickHotSwap(Some(kind))).is_some(), "{kind:?}");
@@ -848,7 +876,7 @@ mod tests {
         let s = State { active: OilTemp, hot_swap: None, demo: false };
         assert_eq!([value(Active, &s), value(HotSwap, &s), value(Demo, &s)], ["OIL TEMP", "NONE", "OFF"]);
         let s = State { active: Tach, hot_swap: Some(Coolant), demo: true };
-        assert_eq!([value(Active, &s), value(HotSwap, &s), value(Demo, &s)], ["TACH", "COOLANT", "ON"]);
+        assert_eq!([value(Active, &s), value(HotSwap, &s), value(Demo, &s)], ["TACH", "COOLANT TEMP", "ON"]);
         assert_eq!([value(PickActive(Boost), &s), value(PickHotSwap(None), &s)], ["SELECT", "SELECT"]);
     }
 
@@ -909,7 +937,7 @@ mod tests {
     #[test]
     fn hit_testing() {
         let m = at(&LONG, 2);
-        let s = Selector::new();
+        let s = m.selector();
         let (cy, below) = (CY as i32, (CY + PITCH) as i32);
         // Above the list, all the way across, is the header.
         for x in [2, CX as i32, crate::WIDTH as i32 - 3] {
@@ -991,47 +1019,70 @@ mod tests {
     }
 
     #[test]
-    fn the_selector_runs_square_off_the_left_edge_and_holds_every_label() {
+    fn the_selector_runs_square_off_the_left_edge_and_holds_its_pages_labels() {
         let (w, h) = (crate::WIDTH, crate::HEIGHT);
-        let mut fb = alloc::vec![color::BLACK; w * h];
+        let (text_x, baseline) = place(CY);
+        for page in PAGES {
+            let mut fb = alloc::vec![color::BLACK; w * h];
+            let mut cv = Canvas::new(&mut fb, w, h);
+            draw_backdrop(&mut cv);
+            let s = Selector::new(page);
+            s.draw(&mut cv, SCREEN);
+            // Solid from the screen's edge to where its slanted end begins, at
+            // full height on every row it covers completely: no rounding at the
+            // left. And nothing past its end.
+            let rows = libm::ceilf(CY - SELECTOR_HALF_H) as i32..libm::floorf(CY + SELECTOR_HALF_H) as i32;
+            assert!(rows.len() as f32 >= 2.0 * SELECTOR_HALF_H - 1.0);
+            for y in rows.clone() {
+                for x in 0..libm::floorf(s.straight_to()) as i32 {
+                    assert_eq!(cv.get(x, y), SELECTOR, "{page:?}: ({x}, {y})");
+                }
+                assert_eq!(cv.get(libm::ceilf(s.x1) as i32 + 1, y), color::BLACK, "{page:?}: past its end at {y}");
+            }
+            // Its end is a straight edge leaning right: away from the corners,
+            // each row reaches SLANT pixels further right than the one below.
+            let reach = |y: i32| (0..w as i32).rev().find(|&x| cv.get(x, y) == SELECTOR).unwrap() as f32;
+            let (above, below) = (CY as i32 - px(10.0) as i32, CY as i32 + px(10.0) as i32);
+            let lean = (reach(above) - reach(below)) / (below - above) as f32;
+            assert!((lean - SLANT).abs() < 0.1, "{page:?}: leans {lean} px per row");
+            assert!(reach(rows.start) > reach(rows.end - 1), "{page:?}: longer on top");
+            // The edge crosses the middle SELECTOR_GAP past the page's longest label.
+            let longest = page.rows.iter().map(|&it| font::MENU.ink_rect(label(it), text_x, baseline, Align::Left).x1).max().unwrap();
+            assert!((s.top_x - SLANT * SELECTOR_HALF_H - (longest as f32 + SELECTOR_GAP)).abs() < 1e-3, "{page:?}");
+            // Both right corners are rounded, the sharper top one with the smaller
+            // radius, so each rounding starts as far from its corner.
+            let (top, bottom) = (s.top, s.bottom);
+            assert!(0.0 < top.2 && top.2 < bottom.2, "radii {} and {}", top.2, bottom.2);
+            let bottom_corner_x = s.top_x - 2.0 * SELECTOR_HALF_H * SLANT;
+            assert!(((s.top_x - top.0) - (bottom_corner_x - bottom.0)).abs() < 1e-3);
+            assert!(s.covers(s.top_x - 0.5, CY - SELECTOR_HALF_H + 0.5) < 128, "the top corner is cut");
+            assert!(s.covers(bottom_corner_x - 0.5, CY + SELECTOR_HALF_H - 0.5) < 255, "the bottom corner is cut");
+            // Its end stays well inside the panel, and clear of every value
+            // the page shows.
+            let r = w.min(h) as f32 / 2.0 - px(4.0);
+            assert!(libm::hypotf(s.x1 - CX, SELECTOR_HALF_H) < r, "{page:?}");
+            for text in values_on(page) {
+                assert!(Value::new(text, &s).rect.x0 as f32 > s.x1, "{page:?}: {text}");
+            }
+        }
+        // The main page's short labels leave room for the gauges' long names
+        // as values: its selector ends well short of the gauge pages'.
+        assert!(Selector::new(&MAIN).x1 + px(40.0) < Selector::new(&ACTIVE_GAUGES).x1);
+        assert_eq!(Selector::new(&ACTIVE_GAUGES), Selector::new(&HOT_SWAP_GAUGES));
+    }
+
+    #[test]
+    fn the_backdrop_leaves_the_selector_to_the_page() {
+        // The backdrop is only the dimmed screen and the header's line: the
+        // selector's band shows the dimmed screen, up to the panel's edge.
+        let (w, h) = (crate::WIDTH, crate::HEIGHT);
+        let mut fb = alloc::vec![color::WHITE; w * h];
         let mut cv = Canvas::new(&mut fb, w, h);
         draw_backdrop(&mut cv);
-        let s = Selector::new();
-        let (text_x, baseline) = place(CY);
-        // Solid from the screen's edge to where its slanted end begins, at
-        // full height on every row it covers completely: no rounding at the
-        // left. And nothing past its end.
-        let rows = libm::ceilf(CY - SELECTOR_HALF_H) as i32..libm::floorf(CY + SELECTOR_HALF_H) as i32;
-        assert!(rows.len() as f32 >= 2.0 * SELECTOR_HALF_H - 1.0);
-        for y in rows.clone() {
-            for x in 0..libm::floorf(s.straight_to()) as i32 {
-                assert_eq!(cv.get(x, y), SELECTOR, "({x}, {y})");
-            }
-            assert_eq!(cv.get(libm::ceilf(s.x1) as i32 + 1, y), color::BLACK, "past its end at {y}");
-        }
-        // Its end is a straight edge leaning right: away from the corners,
-        // each row reaches SLANT pixels further right than the one below.
-        let reach = |y: i32| (0..w as i32).rev().find(|&x| cv.get(x, y) == SELECTOR).unwrap() as f32;
-        let (above, below) = (CY as i32 - px(10.0) as i32, CY as i32 + px(10.0) as i32);
-        let lean = (reach(above) - reach(below)) / (below - above) as f32;
-        assert!((lean - SLANT).abs() < 0.1, "leans {lean} px per row");
-        assert!(reach(rows.start) > reach(rows.end - 1), "longer on top");
-        // The edge crosses the middle SELECTOR_GAP past the longest label.
-        let longest = all_labels().map(|t| font::MENU.ink_rect(t, text_x, baseline, Align::Left).x1).max().unwrap();
-        assert!((s.top_x - SLANT * SELECTOR_HALF_H - (longest as f32 + SELECTOR_GAP)).abs() < 1e-3);
-        // Both right corners are rounded, the sharper top one with the smaller
-        // radius, so each rounding starts as far from its corner.
-        let (top, bottom) = (s.top, s.bottom);
-        assert!(0.0 < top.2 && top.2 < bottom.2, "radii {} and {}", top.2, bottom.2);
-        let bottom_corner_x = s.top_x - 2.0 * SELECTOR_HALF_H * SLANT;
-        assert!(((s.top_x - top.0) - (bottom_corner_x - bottom.0)).abs() < 1e-3);
-        assert!(s.covers(s.top_x - 0.5, CY - SELECTOR_HALF_H + 0.5) < 128, "the top corner is cut");
-        assert!(s.covers(bottom_corner_x - 0.5, CY + SELECTOR_HALF_H - 0.5) < 255, "the bottom corner is cut");
-        // Its end stays well inside the panel, and clear of every value.
-        let r = w.min(h) as f32 / 2.0 - px(4.0);
-        assert!(libm::hypotf(s.x1 - CX, SELECTOR_HALF_H) < r);
-        for text in all_values() {
-            assert!(Value::new(text).rect.x0 as f32 > s.x1, "{text}");
+        let dimmed = cv.get(0, 0);
+        assert_ne!(dimmed, SELECTOR);
+        for x in 0..w as i32 {
+            assert_eq!(cv.get(x, CY as i32), dimmed, "({x}, {CY})");
         }
     }
 
@@ -1039,7 +1090,7 @@ mod tests {
     fn labels_turn_black_inside_the_selector() {
         // Partway through a slide, with labels across the selector's edges.
         let (w, h) = (crate::WIDTH, crate::HEIGHT);
-        let s = Selector::new();
+        let s = Selector::new(&ACTIVE_GAUGES);
         for offset in [0.4 * PITCH, 0.6 * PITCH, 1.2 * PITCH] {
             let m = held_at(&ACTIVE_GAUGES, offset);
             let mut fb = alloc::vec![color::BLACK; w * h];
@@ -1234,40 +1285,47 @@ mod tests {
     }
 
     #[test]
-    fn values_mirror_the_labels_right_of_center() {
+    fn values_mirror_the_labels_right_of_the_selector() {
         let mirrored = 2.0 * CX - place(CY).0 as f32;
-        // The selector reaches past the center. A value starting right of its
-        // rightmost point shares no column with it, and a tap anywhere on the
-        // value reaches it.
-        let selector_end = Selector::new().x1;
-        for text in all_values() {
-            let v = Value::new(text);
-            assert_eq!(v.overflow, 0.0, "{text}");
-            assert!((v.rect.x1 as f32 - mirrored).abs() <= 1.0, "{text}: {:?} vs {mirrored}", v.rect);
-            assert!(v.rect.x0 as f32 >= selector_end, "{text}: {:?} vs the selector's end {selector_end}", v.rect);
+        // A value starting right of its page's selector's rightmost point
+        // shares no column with it, and a tap anywhere on the value reaches
+        // it. On the main page, the longest gauge names start left of the
+        // center to fit.
+        for page in PAGES {
+            let s = Selector::new(page);
+            for text in values_on(page) {
+                let v = Value::new(text, &s);
+                assert_eq!(v.overflow, 0.0, "{page:?}: {text}");
+                assert!((v.rect.x1 as f32 - mirrored).abs() <= 1.0, "{text}: {:?} vs {mirrored}", v.rect);
+                assert!(v.rect.x0 as f32 >= s.x1, "{text}: {:?} vs the selector's end {}", v.rect, s.x1);
+            }
         }
     }
 
     #[test]
-    fn long_values_start_at_the_centerline_and_fade_off_the_right() {
-        let v = Value::new("TIRE PRESSURES");
+    fn long_values_start_at_the_selector_and_fade_off_the_right() {
+        let s = Selector::new(&MAIN);
+        let v = Value::new("TIRE PRESSURES AND TEMPS", &s);
         assert!(v.overflow > FADE_LEN, "{}", v.overflow);
-        assert!((v.rect.x0 - CX as i32).abs() <= 1, "{:?}", v.rect);
+        assert_eq!(v.rect.x0, libm::ceilf(s.x1) as i32, "{:?}", v.rect);
         assert!(v.rect.x1 as f32 <= v.right + 0.5);
-        assert_eq!(v.opacity(CX + 0.5), 1.0);
+        assert_eq!(v.opacity(v.rect.x0 as f32 + 0.5), 1.0);
         assert!(v.opacity(v.right - 0.5) < 0.05);
         // A value that fits doesn't fade.
-        let short = Value::new("ON");
+        let short = Value::new("ON", &s);
         assert_eq!(short.opacity(short.right - 0.5), 1.0);
     }
 
     #[test]
     fn values_stay_inside_the_panel() {
         let r = crate::WIDTH.min(crate::HEIGHT) as f32 / 2.0 - px(4.0);
-        for text in all_values() {
-            let b = Value::new(text).rect;
-            for (x, y) in [(b.x0, b.y0), (b.x1, b.y0), (b.x0, b.y1), (b.x1, b.y1)] {
-                assert!(libm::hypotf(x as f32 - CX, y as f32 - CY) < r, "{text}: ({x}, {y})");
+        for page in PAGES {
+            let s = Selector::new(page);
+            for text in values_on(page) {
+                let b = Value::new(text, &s).rect;
+                for (x, y) in [(b.x0, b.y0), (b.x1, b.y0), (b.x0, b.y1), (b.x1, b.y1)] {
+                    assert!(libm::hypotf(x as f32 - CX, y as f32 - CY) < r, "{text}: ({x}, {y})");
+                }
             }
         }
     }

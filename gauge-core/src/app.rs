@@ -414,7 +414,7 @@ impl App {
                 None => {
                     // The menu dims what's on screen, so bring the gauge up
                     // to date first. Keep the dimmed gauge, with the
-                    // selector over it, for scrolling.
+                    // header's line over it, for scrolling.
                     self.draw_gauge(now_ms, readings, r, cv);
                     menu::draw_backdrop(cv);
                     self.backdrop.copy_from_slice(cv.pixels());
@@ -425,7 +425,8 @@ impl App {
                 Some((old, old_state)) => {
                     // Scrolled, toggled or changed page: put back the
                     // backdrop where the options and value were and now
-                    // are, then draw them there anew.
+                    // are, and the selector if its length changed, then
+                    // draw them there anew.
                     let dirty = menu.changes(&old, &old_state, &state);
                     for &area in dirty.as_slice() {
                         cv.copy_rect_from(self.backdrop, area);

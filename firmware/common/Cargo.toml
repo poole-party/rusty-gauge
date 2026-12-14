@@ -32,6 +32,7 @@ embassy-executor = { workspace = true }
 embassy-time = { workspace = true }
 embassy-sync = { workspace = true }
 embassy-embedded-hal = { workspace = true }
+embassy-futures = { workspace = true }
 embedded-hal-async = { workspace = true }
 allocator-api2 = { workspace = true }
 critical-section = { workspace = true }

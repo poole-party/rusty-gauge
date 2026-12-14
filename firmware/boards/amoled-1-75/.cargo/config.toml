@@ -11,6 +11,12 @@ target-dir = "target"
 # gauge-core sizes its layout and fonts for this. `force` wins over a
 # GAUGE_PANEL_SIZE left set in the shell (e.g. from running the simulator).
 GAUGE_PANEL_SIZE = { value = "466x466", force = true }
+# 64-byte data cache lines (esp-hal's default is 32): each PSRAM miss brings in
+# twice as much, which speeds the long runs of pixels drawing and packing read
+# and write. Nothing on this board DMAs to or from PSRAM, so nothing depends
+# on the line size. The 2.1" streams its framebuffers from PSRAM by DMA, so it
+# stays at the default.
+ESP_HAL_CONFIG_DATA_CACHE_LINE_SIZE = "64B"
 
 [target.xtensa-esp32s3-none-elf]
 # QIO at 80 MHz rather than espflash's default DIO at 40 MHz, as on the 2.1":

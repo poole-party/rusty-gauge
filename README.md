@@ -26,13 +26,24 @@ pins, power-up order and panel size.
     Vacuum gets a compressed first third of the arc (90°).
   - **Coolant**: azure below 160 °F, green from 160, gold from 220, red from 240. A warmed-up
     engine sits near the top of the arc.
-  - **Tach**: azure, turning gold from 6200 RPM and red from 6800.
+  - **Tach**: azure, turning gold from 6200 RPM and red from 6800. The shift dots (below)
+    flash the same colors.
   - **Intake air**: azure below 60 °F, green from 60, gold from 135, red from 150. Hot charge
     air makes the engine prone to knock under boost; no ND figure for a safe limit was found,
     so these are judgment calls to check against the tune.
 
   The thresholds are constants in `gauge-core/src/gauges.rs` (`OIL_*_F`, `COOLANT_*_F`,
   `TACH_SHIFT_RPM`, `TACH_REDLINE_RPM` and `INTAKE_*_F`).
+- **Shift light**: six dots in the gap at the bottom of the dial, three each side of the
+  gauge's name, dim until the RPM nears the shift point. They count down to it, lighting green
+  in pairs from the outside in at 5000, 5400 and 5800 RPM. From 6200 RPM all six flash gold,
+  and from 6800 red, four times a second (dim on the off beat). Each threshold has 100 RPM of
+  hysteresis: a pair goes out 100 RPM below where it lit, the flash stops below 6100, and red
+  turns back to gold below 6700, so an engine held at one doesn't make them flicker.
+  `SHIFT SHOW` in the menu picks where they show: on every gauge, from the RPM on the CAN bus;
+  only on the tach (the default), where they follow what the tach shows, demo sweep included;
+  or nowhere. With no RPM reading they stay dim, as they do under the open menu. The
+  countdown's thresholds are `COUNTDOWN_RPM` in `gauge-core/src/shift.rs`.
 - **Hold a finger on the gauge for 1 s** to open the menu. A red selector sits fixed across
   the middle of the screen, running in from its left edge just past the page's longest
   option, so the main page's short options leave room for long gauge names. Drag the options to slide them
@@ -42,7 +53,14 @@ pins, power-up order and panel size.
   - `ACTIVE` shows the active gauge; its value opens a page of the gauges.
   - `HOT SWAP` shows the hot swap gauge or `NONE`; its value opens a page of `NONE` and the
     gauges.
+  - `SHIFT SHOW` shows `ALL GAUGES`, `TACH ONLY` or `OFF`; its value steps to the next one and
+    saves it.
   - `DEMO` shows `ON` or `OFF`; its value turns demo mode on or off.
+
+  The main page shows three of its four options at once, so `DEMO`, the least used, needs a
+  drag. `SHIFT SHOW` makes the main page's selector longer, so `COOLANT TEMP` doesn't fit there
+  as a value. It fades out at both ends of its space (gone 10 px short of the screen's edge)
+  and scrolls back and forth to show its end, holding 1.5 s at each end.
 
   A gauge page opens with the current choice in the selector and shows `SELECT` beside it.
   Only `SELECT` changes the gauge: it saves the choice and returns to the main menu, which
@@ -58,8 +76,8 @@ pins, power-up order and panel size.
 - **Demo mode** sweeps the gauge on screen from minimum to maximum and back every 30 s,
   starting again from the bottom when the gauge changes. A gold disc with a `D` shows below the
   gauge's name while it is on. Demo always starts off at power-up.
-- The active gauge and the hot swap choice are remembered across power cycles; power-up always
-  shows the active gauge. A double-tap switch isn't saved.
+- The active gauge, the hot swap choice and `SHIFT SHOW` are remembered across power cycles;
+  power-up always shows the active gauge. A double-tap switch isn't saved.
 - With no reading (ADC missing, open or shorted sensor, or no valid frame on the CAN bus for
   500 ms for RPM or MAP, 1 s for intake air temperature, or 2 s for coolant or barometric
   pressure) the readout shows `- -` and the segments go dark. On the 1.75" a shorted oil
@@ -156,11 +174,16 @@ to about 3.1 V. A shorted oil sensor would put 3.3 V on GPIO16, where the ADC sa
 
 - **Display**: the CO5300 keeps its own copy of the frame, so nothing streams continuously.
   The CPU draws into one framebuffer in PSRAM, and only the windows that changed go out over
-  QSPI (80 MHz, four data lines), packed into an internal-RAM buffer for the DMA.
+  QSPI (80 MHz, four data lines). The CPU packs the pixels (high byte first, two at a time)
+  into one half of an internal-RAM buffer while the DMA sends the other half.
   - Each update starts on the panel's tearing-effect (TE) signal, at the start of its
-    blanking, so small updates finish before the scan reaches them and the readout never
-    tears. If TE doesn't come within 25 ms the update goes out anyway; the log counts these as
-    TE misses.
+    blanking, so small updates finish before the scan reaches them and never tear. An update
+    that takes longer than a refresh (a gauge change, a pixel shift move) can tear for one
+    refresh (17 ms). If TE doesn't come within 25 ms the update goes out anyway; the log counts
+    these as TE misses.
+  - 64-byte data cache lines (`.cargo/config.toml`; esp-hal's default is 32) speed the long
+    runs of PSRAM pixels that drawing and packing read and write. Nothing on this board DMAs
+    to or from PSRAM, so nothing depends on the line size.
   - Panel init sequence from Waveshare's BSP. The visible area starts 6 columns into the
     controller's memory.
 - **Burn-in protection**: AMOLED pixels wear with use, and a gauge face keeps the same ticks
@@ -367,10 +390,14 @@ Both boards flash with **QIO at 80 MHz**; the `cargo run` runner does this. On t
 espflash's default, DIO at 40 MHz, makes the picture jump while the gauge animates (see its
 design notes). If you call espflash yourself, pass `--flash-mode qio --flash-freq 80mhz`.
 
-Every 10 s the serial log reports the readings, render timing, full redraws and the panel's
-own numbers: late frames on the 2.1"; pushes, the slowest push and TE misses on the 1.75". In
-demo mode it also logs each turn of the sweep, about 15 000 ms apart. Ctrl+C closes the
-monitor.
+Every 10 s the serial log reports the readings, render timing, full redraws and the panel's own
+numbers: late frames on the 2.1"; on the 1.75", windows sent, the slowest update (every window
+of one frame, from the TE edge on), the longest wait for TE, and TE misses. It ends with the
+slowest whole pass of the frame loop (drawing and presenting a frame) and how much of it was
+drawing, and the number of frames, and warns when a pass runs over the 30 fps budget. On the
+1.75", a pass that moves the picture for burn-in protection (logged as `pixel shift`, every
+90 s) sends the whole screen. In demo mode it also logs each turn of the sweep, about 15 000 ms
+apart. Ctrl+C closes the monitor.
 
 **Editor:** open a board's folder (for example `firmware/boards/amoled-1-75`) rather than
 `firmware/`, so rust-analyzer reads that board's `.cargo/config.toml` and builds gauge-core
@@ -387,10 +414,18 @@ check shows as an error.
   rectangular panel the dial fills the height.
 - **Rendering**: each gauge's static face (track, ticks, numbers, labels) is drawn once into
   a PSRAM buffer.
-  - Each frame recomposes only the regions whose segments, readout or badge changed. A demo
-    sweep touches about 2% of the screen per frame.
+  - Each frame recomposes only the regions whose segments, shift dots, readout or badge
+    changed. A demo sweep touches about 2% of the screen per frame.
+  - The lit part of the track is cut out a row at a time, each lit slice adding only its own
+    pixels, so the cost follows the lit track's area rather than its bounding box.
   - Shapes are anti-aliased with signed distance functions.
   - A test checks that incremental updates produce exactly the same pixels as a full redraw.
+- **Shift light**: the dots are drawn over the face each frame rather than into it, so SHIFT
+  SHOW needs no new face. A change redraws only the dots that changed, each in its own small
+  rectangle, so the flash costs next to nothing. They sit on the blocks' ring, 12° apart; the
+  gauge's name sits high enough that the widest, `INTAKE AIR`, clears the middle pair. A test
+  checks that they keep 8 px (at the 480 px design size) from every name, tick number, segment
+  and each other, and stay on screen through the pixel shift.
 - **Menu**: opening the menu snapshots the dimmed gauge, with the header's line drawn over
   it, into another PSRAM buffer. The selector isn't in the snapshot, because its length
   follows each page's labels. Scroll frames copy from that snapshot and redraw only where
@@ -398,7 +433,7 @@ check shows as an error.
   turned black where it crosses the selector. Moving between pages, or changing a setting,
   restores from the same snapshot, redrawing only where the old and new page's labels, value,
   header and selector were and are. A new gauge chosen while the menu stays open retakes the
-  snapshot.
+  snapshot, as does a `SHIFT SHOW` step that puts the dots on the gauge or takes them off.
 
 ## Adding a board
 
@@ -408,7 +443,7 @@ check shows as an error.
    differ). Update the size check in its `main.rs`.
 3. In `main.rs`, set the pins and the power-up order: PSRAM, settings, buses, panel, first
    frame, brightness, then the touch, sensor and CAN tasks and the shared frame loop
-   (`gauge_firmware::gauge_loop::run`).
+   (`gauge_firmware::gauge_loop::run`, given the settings as loaded).
 4. Reuse the drivers in `firmware/common/`, or add one there for a new chip: a display
    implements `Panel`, a touch controller `TouchController`, an ADC `SensorSource`.
 5. Embassy tasks can't be generic, so the board declares small `#[task]` wrappers that call

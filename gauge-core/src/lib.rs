@@ -28,6 +28,7 @@ pub mod raster;
 pub mod render;
 pub mod saved;
 pub mod sensor;
+pub mod shift;
 pub mod touch;
 pub mod window;
 

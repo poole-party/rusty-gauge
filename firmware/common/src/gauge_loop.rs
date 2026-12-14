@@ -2,13 +2,15 @@
 //! a frame drawn and shown at a steady rate, stats logged every 10 s.
 
 use embassy_time::{Duration, Instant, Ticker};
-use gauge_core::{HEIGHT, WIDTH, app::App, canvas::Canvas, gauges::GaugeKind, menu::{MenuItem, Page}, render::Renderer, touch::Gesture};
+use gauge_core::{HEIGHT, WIDTH, app::App, canvas::Canvas, gauges::GaugeKind, geom::SCREEN, menu::{MenuItem, Page}, render::Renderer, saved::Saved, touch::Gesture};
 use log::{info, warn};
 
 use crate::{panel::Panel, psram::alloc_pixels, sensors, settings::Settings, touch::GESTURES};
 
 /// UI frame rate.
 const FPS: u64 = 30;
+/// One frame's time: the ticker's period, and each pass's budget.
+const FRAME: Duration = Duration::from_hz(FPS);
 
 /// Start-up choices the board makes (usually from its cargo features).
 pub struct Options {
@@ -20,21 +22,25 @@ pub struct Options {
     pub scroll_bench: bool,
 }
 
-/// Runs the gauge forever, starting on `start_gauge` with `hot_swap` as the
-/// gauge a double tap swaps to.
-pub async fn run(panel: &mut impl Panel, mut settings: Settings, start_gauge: GaugeKind, hot_swap: Option<GaugeKind>, opts: Options) -> ! {
+/// Runs the gauge forever with the settings `saved` in flash: on the active
+/// gauge (oil temp until one is saved), with its hot swap gauge and SHIFT SHOW.
+pub async fn run(panel: &mut impl Panel, mut settings: Settings, saved: Saved, opts: Options) -> ! {
+    let start_gauge = saved.active.unwrap_or(GaugeKind::OilTemp);
+    let shift_show = saved.shift_show.unwrap_or_default();
+    info!("starting on {start_gauge:?}, hot swap {:?}, shift show {shift_show:?}", saved.hot_swap);
     let mut renderer = Renderer::new(alloc_pixels());
-    let mut app = App::new(start_gauge, hot_swap, alloc_pixels());
+    let mut app = App::new(start_gauge, saved.hot_swap, shift_show, alloc_pixels());
     if opts.boot_demo {
         app.set_demo(true, Instant::now().as_millis());
     }
 
-    let mut ticker = Ticker::every(Duration::from_hz(FPS));
+    let mut ticker = Ticker::every(FRAME);
     let mut stats = FrameStats::default();
     let mut brightness_set = false;
     let mut bench_frame = 0u32;
     loop {
-        let now = Instant::now().as_millis();
+        let loop_started = Instant::now();
+        let now = loop_started.as_millis();
         if opts.scroll_bench {
             scroll_bench(&mut app, bench_frame, now);
             bench_frame += 1;
@@ -65,10 +71,11 @@ pub async fn run(panel: &mut impl Panel, mut settings: Settings, start_gauge: Ga
         let dirty = app.frame(now, &readings, &mut renderer, &mut Canvas::new(panel.back_pixels(), WIDTH, HEIGHT));
         let render_time = started.elapsed();
         // On an RGB panel this waits for the next vertical sync (up to one
-        // panel frame) to swap buffers.
+        // panel frame) to swap buffers; the 1.75" waits for its TE edge.
         panel.present(dirty.as_slice()).await;
-        let full_redraw = dirty.bounds() == gauge_core::geom::SCREEN;
-        stats.record(render_time, full_redraw, now, &app, &readings, panel);
+        let full_redraw = dirty.as_slice() == [SCREEN];
+        let frame = Frame { render: render_time, whole: loop_started.elapsed(), full_redraw };
+        stats.record(frame, now, &app, &readings, panel);
 
         if !brightness_set {
             panel.set_brightness(opts.brightness_pct).await;
@@ -112,6 +119,16 @@ fn scroll_bench(app: &mut App, frame: u32, now: u64) {
     app.drag(dy, now);
 }
 
+/// One pass of the frame loop, for [`FrameStats`].
+struct Frame {
+    /// Drawing the frame (`App::frame`).
+    render: Duration,
+    /// The whole pass: gestures, drawing and presenting it. Over the frame
+    /// period, the loop falls behind.
+    whole: Duration,
+    full_redraw: bool,
+}
+
 /// Logs render timing and the gauge state every few seconds. In demo mode it
 /// also logs when the sweep reaches each end, to check the 30 s period.
 ///
@@ -124,6 +141,10 @@ struct FrameStats {
     worst_us: u64,
     full_redraws: u32,
     full_worst_us: u64,
+    /// The slowest whole pass of the loop, full redraws aside.
+    loop_worst_us: u64,
+    /// How long that pass spent drawing; the rest was presenting.
+    loop_worst_render_us: u64,
     last_log_ms: u64,
     last_value: Option<f32>,
     /// Direction of the demo sweep, once known: `true` while rising.
@@ -132,23 +153,20 @@ struct FrameStats {
 }
 
 impl FrameStats {
-    fn record(
-        &mut self,
-        took: Duration,
-        full_redraw: bool,
-        now_ms: u64,
-        app: &App,
-        readings: &gauge_core::app::Readings,
-        panel: &mut impl Panel,
-    ) {
-        let us = took.as_micros();
-        if full_redraw {
+    fn record(&mut self, frame: Frame, now_ms: u64, app: &App, readings: &gauge_core::app::Readings, panel: &mut impl Panel) {
+        let us = frame.render.as_micros();
+        if frame.full_redraw {
             self.full_redraws += 1;
             self.full_worst_us = self.full_worst_us.max(us);
         } else {
             self.frames += 1;
             self.total_us += us;
             self.worst_us = self.worst_us.max(us);
+            let whole = frame.whole.as_micros();
+            if whole > self.loop_worst_us {
+                self.loop_worst_us = whole;
+                self.loop_worst_render_us = us;
+            }
         }
 
         let value = app.value(now_ms, readings);
@@ -171,7 +189,7 @@ impl FrameStats {
             // log level hides the line: the counters must still reset.
             let panel_stats = panel.stats_since_last();
             info!(
-                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi (MAP {:?}, baro {:?} kPa), {:?} rpm, coolant {:?} °F, intake {:?} °F | render avg {} us, worst {} us | {} full redraws, slowest {} us | {}",
+                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi (MAP {:?}, baro {:?} kPa), {:?} rpm, coolant {:?} °F, intake {:?} °F | render avg {} us, worst {} us | {} full redraws, slowest {} us | {} | loop worst {} us (drawing {} us), {} frames",
                 app.gauge(),
                 value,
                 readings.oil_temp_f,
@@ -186,9 +204,12 @@ impl FrameStats {
                 self.full_redraws,
                 self.full_worst_us,
                 panel_stats,
+                self.loop_worst_us,
+                self.loop_worst_render_us,
+                self.frames + self.full_redraws,
             );
-            if self.worst_us > 1_000_000 / FPS {
-                warn!("frames are taking longer than the {FPS} fps budget");
+            if self.loop_worst_us > FRAME.as_micros() {
+                warn!("a pass of the frame loop (drawing and presenting) took longer than the {FPS} fps budget");
             }
             *self = Self {
                 last_log_ms: now_ms,

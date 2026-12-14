@@ -73,11 +73,18 @@ Three layers, with logic pushed as far down as it can go so it is host-testable:
   `App::press/drag/long_press/tap/release`, calls
   `App::frame(now, &readings, &mut renderer, &mut canvas)`, which returns dirty `Rects`, and
   hands those to `Panel::present`. A setting change (`saved::Setting`: the active or hot swap
-  gauge) returned by `App::tap` is persisted with `Settings::save`. Only a tap on a gauge page's
-  `SELECT` returns one; leaving a page or the menu timing out saves nothing. A double tap that
-  swaps to the hot swap gauge is handled inside `App` and saves nothing.
+  gauge, or SHIFT SHOW) returned by `App::tap` is persisted with `Settings::save`. Only a tap on
+  a gauge page's `SELECT` or on SHIFT SHOW's value returns one; leaving a page or the menu
+  timing out saves nothing. A double tap that swaps to the hot swap gauge is handled inside
+  `App` and saves nothing. A full redraw is a dirty list of exactly `[SCREEN]`; `gauge_loop`
+  resets its ticker after one, so test for exactly that rather than `bounds() == SCREEN`.
 - `App::frame` also advances the menu's snap animation (`Menu::tick`), so a list slides into the
-  selector over `menu::SLIDE_MS` whether or not gestures arrive.
+  selector over `menu::SLIDE_MS` whether or not gestures arrive. The same tick scrolls a value
+  too long for its space, from its start each time an option settles or a page comes back.
+- `App::frame` feeds the RPM to the shift light (`shift::ShiftLight`) every frame, menu open or
+  not: on the tach, the value it shows (demo sweep included); on other gauges, `readings.rpm`.
+  `ShiftLight::dots` turns that into the six shift dots' colors, which `App` puts in the
+  renderer's `View` where SHIFT SHOW applies (`None` elsewhere, all dim under the menu).
 - Boost is computed, not received: `Readings::boost_psi()` = MAP − baro. Either one missing
   means no reading.
 
@@ -92,18 +99,24 @@ size.
 
 ### Rendering invariants
 
-- `Renderer` draws each gauge's static face once into a PSRAM buffer. Each frame then rebuilds only
-  the regions whose segments, readout or demo badge changed. A test requires that incremental
-  updates produce exactly the same pixels as a full redraw. Keep that true, and call
+- `Renderer` draws each gauge's static face once into a PSRAM buffer, then each frame
+  recomposes only the regions whose segments, shift dots, readout or badge changed (face, lit
+  track cut out, lit blocks, dots, readout, badge). A test requires that incremental updates
+  produce exactly the same pixels as a full redraw. Keep that true, and call
   `Renderer::invalidate()` whenever something else draws over the screen (the menu does).
 - The readout updates at most every `READOUT_INTERVAL_MS` (100 ms), but a fault shows immediately.
+- The shift dots are drawn over the face, not into it; a dot change returns only the changed
+  dots' rects. `NAME_BASELINE` is set so the widest name (INTAKE AIR) clears them, and a test
+  checks every name, tick number and segment at the panel size; rerun it at both sizes after
+  moving any of them.
 - When the menu opens it snapshots the dimmed gauge, with the header's line drawn over it,
   into `App`'s `backdrop`. The selector is not in the snapshot: its length follows each page's
   longest label, so `Menu::draw` draws it into every dirty rect. Scroll frames restore from
-  that snapshot only where labels and the value were and are, then redraw the selector and the
-  labels (black where they cross the selector). A page change also redraws the old and new
-  selectors' area. If the gauge on screen changes while the menu stays open, the snapshot is
-  retaken (a full redraw).
+  that snapshot only where labels and the value were and are (only the value's, when just the
+  value scrolls), then redraw the selector and the labels (black where they cross the
+  selector). A page change also redraws the old and new
+  selectors' area. If the gauge on screen changes while the menu stays open, or a SHIFT SHOW
+  step puts the dots on it or takes them off, the snapshot is retaken (a full redraw).
 
 ### Things that are deliberate on the ESP32-S3
 
@@ -116,6 +129,8 @@ size.
 - `esp-println` is built without its `critical-section` feature (see `firmware/Cargo.toml`), so
   logging doesn't hold interrupts off and delay the RGB panel's vsync handling. Don't re-enable it.
 - The CAN controller runs listen-only and must never transmit on the car's bus.
+- The 1.75" builds with 64-byte data cache lines (its `.cargo/config.toml`), for PSRAM speed. It
+  never DMAs from PSRAM; the 2.1" does (its framebuffers), so it keeps esp-hal's 32 bytes.
 
 ### Adding a gauge
 

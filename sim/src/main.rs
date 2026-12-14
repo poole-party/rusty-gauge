@@ -15,10 +15,11 @@ use gauge_core::{
     HEIGHT, WIDTH,
     app::{App, DOUBLE_TAP_MS, Readings},
     canvas::Canvas,
-    color,
+    color::{self, Color},
     gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, INTAKE_TEMP, OIL_TEMP, TACH},
-    menu::{SLIDE_MS, Target},
+    menu::{SLIDE_MS, Target, VALUE_HOLD_MS},
     render::{Renderer, View},
+    shift::{DOTS, ShiftLight, ShiftShow},
 };
 
 /// One folder per panel size, so screens for different panels sit side by
@@ -34,36 +35,46 @@ fn main() {
     let mut fb = vec![0u16; WIDTH * HEIGHT];
     let mut shots: Vec<(String, Vec<u16>)> = Vec::new();
 
-    let gauge_shots: [(&GaugeSpec, &str, Option<f32>, bool); 24] = [
-        (&OIL_TEMP, "oil_120", Some(120.0), false),
-        (&OIL_TEMP, "oil_167", Some(167.0), false),
-        (&OIL_TEMP, "oil_265", Some(265.0), false),
-        (&OIL_TEMP, "oil_300", Some(300.0), false),
-        (&OIL_TEMP, "oil_fault", None, false),
-        (&BOOST, "boost_-15", Some(-15.0), false),
-        (&BOOST, "boost_-5.2", Some(-5.2), false),
-        (&BOOST, "boost_0", Some(0.0), false),
-        (&BOOST, "boost_4.5", Some(4.5), false),
-        (&BOOST, "boost_10", Some(10.0), false),
-        (&BOOST, "boost_demo", Some(-12.4), true),
-        (&TACH, "tach_850", Some(850.0), false),
-        (&TACH, "tach_4200", Some(4200.0), false),
-        (&TACH, "tach_7300", Some(7300.0), false),
-        (&TACH, "tach_fault", None, false),
-        (&COOLANT, "coolant_95", Some(95.0), false),
-        (&COOLANT, "coolant_197", Some(197.0), false),
-        (&COOLANT, "coolant_228", Some(228.0), false),
-        (&COOLANT, "coolant_246", Some(246.0), false),
-        (&INTAKE_TEMP, "intake_45", Some(45.0), false),
-        (&INTAKE_TEMP, "intake_97", Some(97.0), false),
-        (&INTAKE_TEMP, "intake_141", Some(141.0), false),
-        (&INTAKE_TEMP, "intake_156", Some(156.0), false),
-        (&INTAKE_TEMP, "intake_fault", None, false),
+    // Each: the gauge, the file name, the value, the demo badge, and the
+    // shift dots, if they show. TACH ONLY (the default) shows them on every
+    // tach screen; ALL GAUGES on the others with "dots" in their name.
+    type Shot = (&'static GaugeSpec, &'static str, Option<f32>, bool, Option<[Color; DOTS]>);
+    let gauge_shots: [Shot; 30] = [
+        (&OIL_TEMP, "oil_120", Some(120.0), false, None),
+        (&OIL_TEMP, "oil_167", Some(167.0), false, None),
+        (&OIL_TEMP, "oil_265", Some(265.0), false, None),
+        (&OIL_TEMP, "oil_300", Some(300.0), false, None),
+        (&OIL_TEMP, "oil_fault", None, false, None),
+        (&BOOST, "boost_-15", Some(-15.0), false, None),
+        (&BOOST, "boost_-5.2", Some(-5.2), false, None),
+        (&BOOST, "boost_0", Some(0.0), false, None),
+        (&BOOST, "boost_4.5", Some(4.5), false, None),
+        (&BOOST, "boost_4.5_dots", Some(4.5), false, Some(dots(Some(6450.0)))),
+        (&BOOST, "boost_10", Some(10.0), false, None),
+        (&BOOST, "boost_demo", Some(-12.4), true, None),
+        (&TACH, "tach_850", Some(850.0), false, Some(dots(Some(850.0)))),
+        (&TACH, "tach_4200", Some(4200.0), false, Some(dots(Some(4200.0)))),
+        (&TACH, "tach_5600", Some(5600.0), false, Some(dots(Some(5600.0)))),
+        (&TACH, "tach_6450", Some(6450.0), false, Some(dots(Some(6450.0)))),
+        (&TACH, "tach_7000", Some(7000.0), false, Some(dots(Some(7000.0)))),
+        (&TACH, "tach_7300", Some(7300.0), false, Some(dots(Some(7300.0)))),
+        (&TACH, "tach_fault", None, false, Some(dots(None))),
+        (&COOLANT, "coolant_95", Some(95.0), false, None),
+        (&COOLANT, "coolant_197", Some(197.0), false, None),
+        (&COOLANT, "coolant_197_dots", Some(197.0), false, Some(dots(Some(5000.0)))),
+        (&COOLANT, "coolant_228", Some(228.0), false, None),
+        (&COOLANT, "coolant_246", Some(246.0), false, None),
+        (&INTAKE_TEMP, "intake_45", Some(45.0), false, None),
+        (&INTAKE_TEMP, "intake_97", Some(97.0), false, None),
+        (&INTAKE_TEMP, "intake_97_dots", Some(97.0), false, Some(dots(Some(5900.0)))),
+        (&INTAKE_TEMP, "intake_141", Some(141.0), false, None),
+        (&INTAKE_TEMP, "intake_156", Some(156.0), false, None),
+        (&INTAKE_TEMP, "intake_fault", None, false, None),
     ];
-    for (spec, name, value, demo) in gauge_shots {
+    for (spec, name, value, demo, dots) in gauge_shots {
         renderer.invalidate();
         let mut cv = Canvas::new(&mut fb, WIDTH, HEIGHT);
-        renderer.draw(&mut cv, spec, View::new(spec, value, value, demo));
+        renderer.draw(&mut cv, spec, View::new(spec, value, value, demo).with_dots(dots));
         shots.push((name.to_string(), fb.clone()));
     }
 
@@ -71,9 +82,12 @@ fn main() {
     // it opens (ACTIVE in the selector), the active gauge page, a slide caught
     // partway, BOOST in the selector, then SELECT (the main page over the new
     // gauge). Then HOT SWAP and its page, COOLANT TEMP in the selector and
-    // selected, and DEMO off and on.
+    // selected (back on the main page, where COOLANT TEMP is too long to fit
+    // beside SHIFT SHOW's longer selector: it fades at its end, then scrolls
+    // to show it), SHIFT SHOW stepped through OFF and ALL GAUGES back to TACH
+    // ONLY, and DEMO off and on.
     let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0) };
-    let mut app = App::new(GaugeKind::OilTemp, None, leak_pixels());
+    let mut app = App::new(GaugeKind::OilTemp, None, ShiftShow::default(), leak_pixels());
     renderer.invalidate();
     app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
     app.long_press(10);
@@ -90,7 +104,12 @@ fn main() {
         (None, &[Row(2)], SLIDE_MS),
         (Some("menu_hot_swap_coolant"), &[Row(3)], SLIDE_MS),
         (Some("menu_hot_swap_chosen"), &[Value], 10),
-        (Some("menu_demo"), &[Row(2)], SLIDE_MS),
+        (Some("menu_hot_swap_chosen_scrolled"), &[], VALUE_HOLD_MS + 2_000),
+        (Some("menu_shift_show"), &[Row(2)], SLIDE_MS),
+        (Some("menu_shift_show_off"), &[Value], 10),
+        (Some("menu_shift_show_all"), &[Value], 10),
+        (None, &[Value], 10),
+        (Some("menu_demo"), &[Row(3)], SLIDE_MS),
         (Some("menu_demo_on"), &[Value], 10),
         // DEMO off again, and EXIT.
         (None, &[Value, Header], 10),
@@ -130,6 +149,13 @@ fn main() {
     }
 }
 
+/// The shift dots at `rpm`, on the flash's "on" half.
+fn dots(rpm: Option<f32>) -> [Color; DOTS] {
+    let mut light = ShiftLight::default();
+    light.update(rpm, 0);
+    light.dots(0)
+}
+
 /// A full-screen pixel buffer that lives for the rest of the program.
 fn leak_pixels() -> &'static mut [u16] {
     Box::leak(vec![0u16; WIDTH * HEIGHT].into_boxed_slice())
@@ -154,7 +180,7 @@ fn print_metrics() {
 fn sweep(renderer: &mut Renderer, fb: &mut [u16]) {
     let dir = out_dir().join("sweep");
     std::fs::create_dir_all(&dir).unwrap();
-    let mut app = App::new(GaugeKind::Boost, None, leak_pixels());
+    let mut app = App::new(GaugeKind::Boost, None, ShiftShow::default(), leak_pixels());
     app.set_demo(true, 0);
     renderer.invalidate();
     let rd = Readings::default();

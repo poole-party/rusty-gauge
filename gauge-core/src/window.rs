@@ -63,11 +63,7 @@ pub fn pack_be(
         if (0..fb_h).contains(&sy) && mid > 0 {
             row_out[..lead].fill(0);
             let src_start = sy as usize * fb_size.0 + (in_x0 - dx) as usize;
-            let src = &fb[src_start..src_start + mid / 2];
-            let (pairs, _) = row_out[lead..lead + mid].as_chunks_mut::<2>();
-            for (o, &px) in pairs.iter_mut().zip(src) {
-                *o = px.to_be_bytes();
-            }
+            pack_row(&fb[src_start..src_start + mid / 2], &mut row_out[lead..lead + mid]);
             row_out[lead + mid..].fill(0);
         } else {
             row_out.fill(0);
@@ -75,6 +71,29 @@ pub fn pack_be(
         n += row_bytes;
     }
     n
+}
+
+/// Writes `src` into `out` (twice as many bytes) high byte first. Where both
+/// start 4-byte aligned, as they do unless the picture is moved by an odd
+/// number of columns, it takes two pixels at a time: on the ESP32-S3 a word
+/// load and store instead of a halfword load and two byte stores per pixel.
+fn pack_row(src: &[u16], out: &mut [u8]) {
+    // SAFETY: plain integers either way; `align_to` only hands out aligned
+    // middles.
+    let (src_head, src_words, _) = unsafe { src.align_to::<u32>() };
+    let (out_head, out_words, _) = unsafe { out.align_to_mut::<u32>() };
+    let mut done = 0;
+    if cfg!(target_endian = "little") && src_head.is_empty() && out_head.is_empty() {
+        // Each word holds two pixels; swap the bytes of each half.
+        for (o, &w) in out_words.iter_mut().zip(src_words) {
+            *o = ((w >> 8) & 0x00FF_00FF) | ((w & 0x00FF_00FF) << 8);
+        }
+        done = src_words.len().min(out_words.len()) * 2;
+    }
+    let (pairs, _) = out[done * 2..].as_chunks_mut::<2>();
+    for (o, &px) in pairs.iter_mut().zip(&src[done..]) {
+        *o = px.to_be_bytes();
+    }
 }
 
 #[cfg(test)]
@@ -133,6 +152,52 @@ mod tests {
         let mut out = [0xEEu8; 4];
         assert_eq!(pack_be(&fb, (4, 3), 2..4, 0..1, (-2, 0), &mut out), 4);
         assert_eq!(out, [0, 0, 0, 0]); // sources x = 4, 5: past the right edge
+    }
+
+    /// What [`pack_be`] must write, one pixel at a time.
+    fn pack_reference(fb: &[u16], (w, h): (usize, usize), xs: Range<i32>, rows: Range<i32>, (dx, dy): (i32, i32)) -> Vec<u8> {
+        let mut out = Vec::new();
+        for y in rows {
+            for x in xs.clone() {
+                let (sx, sy) = (x - dx, y - dy);
+                let inside = (0..w as i32).contains(&sx) && (0..h as i32).contains(&sy);
+                let px = if inside { fb[sy as usize * w + sx as usize] } else { 0 };
+                out.extend_from_slice(&px.to_be_bytes());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn pack_be_matches_packing_one_pixel_at_a_time() {
+        // Odd and even frame widths, window starts, widths, shifts and output
+        // offsets, so pixels are both 4-byte aligned and not, in and out.
+        for (w, h) in [(10, 6), (9, 5)] {
+            // Backed by u32s: 4-byte aligned, as the firmware's buffers are.
+            let mut fb32 = vec![0u32; w * h / 2 + 1];
+            // SAFETY: u16 has no invalid values and a stricter alignment than needed.
+            let fb = &mut unsafe { fb32.align_to_mut::<u16>() }.1[..w * h];
+            for (i, px) in fb.iter_mut().enumerate() {
+                *px = (i as u16).wrapping_mul(0x9E37) ^ 0x0102;
+            }
+            let mut out32 = vec![0u32; 64];
+            // SAFETY: as above.
+            let out_all = unsafe { out32.align_to_mut::<u8>() }.1;
+            for x0 in 0..4 {
+                for width in [1, 2, 5, 6, 9] {
+                    let xs = x0..(x0 + width).min(w as i32);
+                    for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (2, 1), (-2, -1), (3, 0)] {
+                        for off in 0..4 {
+                            let want = pack_reference(fb, (w, h), xs.clone(), 0..h as i32, (dx, dy));
+                            let out = &mut out_all[off..];
+                            out.fill(0xEE);
+                            let n = pack_be(fb, (w, h), xs.clone(), 0..h as i32, (dx, dy), out);
+                            assert_eq!(&out[..n], &want[..], "frame {w}x{h}, xs {xs:?}, shift ({dx}, {dy}), offset {off}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -114,6 +114,14 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Blends `c` at coverage `a` into the pixel at `(x, y)`, which must be
+    /// inside the canvas.
+    #[inline(always)]
+    pub fn blend_at(&mut self, x: i32, y: i32, c: Color, a: u8) {
+        let p = &mut self.buf[self.idx(x, y)];
+        *p = color::blend(*p, c, a);
+    }
+
     /// Darkens every pixel of `r`: `keep` = 255 leaves it unchanged.
     pub fn dim(&mut self, r: Rect, keep: u8) {
         let r = r.intersect(&self.bounds());

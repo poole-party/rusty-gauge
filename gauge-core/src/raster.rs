@@ -48,6 +48,13 @@ pub fn sdf_block(rho: f32, theta: f32, r_mid: f32, half_h: f32, mid: f32, half: 
     rounded(qx, qy, radius)
 }
 
+/// SDF of a disc of radius `r` centered on `(cx, cy)`.
+#[inline(always)]
+pub fn sdf_disc(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> f32 {
+    let (dx, dy) = (x - cx, y - cy);
+    libm::sqrtf(dx * dx + dy * dy) - r
+}
+
 /// SDF of an axis-aligned rounded rectangle centered on `(cx, cy)`.
 #[inline(always)]
 pub fn sdf_round_rect(x: f32, y: f32, cx: f32, cy: f32, half_w: f32, half_h: f32, radius: f32) -> f32 {

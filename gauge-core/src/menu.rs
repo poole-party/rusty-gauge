@@ -6,8 +6,8 @@
 //! lifts, snap into it; tapping an option's row slides it in. Once an option
 //! has settled in the selector, its value shows to the right, and tapping the
 //! value acts: on the main page it opens the gauge page for ACTIVE or HOT SWAP,
-//! or turns DEMO on or off; on a gauge page, SELECT makes the option in the
-//! selector that gauge and goes back.
+//! steps SHIFT SHOW to its next choice, or turns DEMO on or off; on a gauge
+//! page, SELECT makes the option in the selector that gauge and goes back.
 //!
 //! Every page has a fixed header at the top: EXIT on the page the menu opens
 //! on, which closes it, and BACK on a page opened from another, above a thin
@@ -25,6 +25,7 @@ use crate::gauges::GaugeKind;
 use crate::geom::{Rect, Rects};
 use crate::px;
 use crate::raster::{Mask, coverage, sdf_segment};
+use crate::shift::ShiftShow;
 
 /// An option on a page, and what tapping its value does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +34,8 @@ pub enum MenuItem {
     Active,
     /// The hot swap gauge. Its value opens [`HOT_SWAP_GAUGES`].
     HotSwap,
+    /// Which gauges show the shift light. Its value steps to the next choice.
+    ShiftShow,
     /// Demo mode. Its value turns it on or off.
     Demo,
     /// A choice of active gauge. Its value, SELECT, makes it the active gauge
@@ -72,7 +75,7 @@ impl core::fmt::Debug for Page {
 }
 
 /// The page the menu opens on.
-pub static MAIN: Page = Page { rows: &[MenuItem::Active, MenuItem::HotSwap, MenuItem::Demo] };
+pub static MAIN: Page = Page { rows: &[MenuItem::Active, MenuItem::HotSwap, MenuItem::ShiftShow, MenuItem::Demo] };
 
 /// The choices for the active gauge.
 pub static ACTIVE_GAUGES: Page = Page {
@@ -125,6 +128,8 @@ pub struct State {
     /// The gauge a double tap swaps to, if one is chosen.
     pub hot_swap: Option<GaugeKind>,
     pub demo: bool,
+    /// Which gauges show the shift light.
+    pub shift_show: ShiftShow,
 }
 
 // Sizes at the 480 px design size, scaled to the panel.
@@ -145,8 +150,7 @@ const RULE_W: f32 = px(2.0);
 /// screen and the line.
 const HEADER_Y: f32 = (VIEW_TOP - RULE_W) / 2.0 + px(8.0);
 /// Options fade out over this distance into each limit, the same at the top
-/// and bottom and for every option, wherever the list is; and a value too
-/// long for its space fades over it into the right one.
+/// and bottom and for every option, wherever the list is.
 const FADE_LEN: f32 = PITCH / 2.0;
 /// The column of labels follows the panel's curved left edge, kept inside
 /// this radius, lined up with the dial's outer edge.
@@ -154,9 +158,18 @@ const LEFT_EDGE_R: f32 = dial::BLOCK_R_OUT;
 /// Space between the column's left edge and the start of each label. On the
 /// selector's row that puts the text 20 px from the panel's edge.
 const LABEL_INSET: f32 = px(9.0);
-/// The least space between a value and the selector's end, and between the
-/// value and the panel's edge.
+/// The least space between a value and the selector's end, and between a
+/// value that fits and the panel's edge. A value too long for its space
+/// fades out over this distance at each end, however far it overflows.
 const VALUE_MARGIN: f32 = px(12.0);
+/// How far in from the panel's edge a value too long for its space has
+/// faded out completely, and is cut off.
+const VALUE_GONE_INSET: f32 = px(10.0);
+/// A value too long for its space scrolls back and forth this fast, in
+/// pixels per second, to show its end,
+const VALUE_SCROLL_PX_PER_S: f32 = px(30.0);
+/// holding this long at each end.
+pub const VALUE_HOLD_MS: u64 = 1_500;
 /// Space between the end of a page's longest label and the selector's
 /// slanted edge across its middle.
 const SELECTOR_GAP: f32 = px(18.0);
@@ -302,46 +315,52 @@ impl Selector {
 /// Where the value beside the selector shows `text`: centered between the
 /// selector's end and the panel's edge, at least VALUE_MARGIN from each. A
 /// value too long for that starts VALUE_MARGIN past the selector's end and
-/// fades out towards `right`, VALUE_MARGIN in from the edge, where it is cut
-/// off.
+/// scrolls between there and where its end shows in full. It fades out over
+/// VALUE_MARGIN at each end of its space, gone at the selector's end and
+/// VALUE_GONE_INSET in from the panel's edge, where it is cut off.
 struct Value {
     /// Where the text is drawn from.
     text_x: i32,
     baseline: i32,
-    /// The right limit.
-    right: f32,
-    /// How far the text would run past `right`; 0 when it fits.
-    overflow: f32,
-    /// Every pixel the value draws on: its ink, cut off at `right`.
+    /// Where a value too long for its space has faded out on its left and
+    /// right; None when it fits.
+    gone: Option<(f32, f32)>,
+    /// Every pixel the value draws on: its ink, cut off where it is gone.
     rect: Rect,
+    /// How far it scrolls left to show its end; 0 when it fits.
+    travel: i32,
 }
 
 impl Value {
-    /// `text` beside `selector`.
-    fn new(text: &str, selector: &Selector) -> Self {
+    /// `text` beside `selector`, scrolled `scroll` pixels left, but no
+    /// further than it travels.
+    fn new(text: &str, selector: &Selector, scroll: i32) -> Self {
         // On the selector's row the round panel's edge is its right side.
-        let (left, right) = (selector.x1 + VALUE_MARGIN, crate::WIDTH as f32 - VALUE_MARGIN);
+        let edge = crate::WIDTH as f32;
+        let (left, right) = (selector.x1 + VALUE_MARGIN, edge - VALUE_MARGIN);
         let baseline = CY as i32 + font::MENU.cap_height / 2;
         let ink = font::MENU.ink_rect(text, 0, baseline, Align::Left);
         let (start, end) = (libm::ceilf(left) as i32, libm::roundf(right) as i32);
         // The margins are equal, so the middle between them is the middle
         // between the selector's end and the edge.
         let centered = libm::roundf((left + right - (ink.x0 + ink.x1) as f32) / 2.0) as i32;
-        let (text_x, overflow) = if centered + ink.x0 >= start && centered + ink.x1 <= end {
-            (centered, 0.0)
-        } else {
-            let text_x = start - ink.x0;
-            (text_x, (text_x + ink.x1) as f32 - right)
-        };
+        if centered + ink.x0 >= start && centered + ink.x1 <= end {
+            return Value { text_x: centered, baseline, gone: None, rect: ink.offset(centered, 0), travel: 0 };
+        }
+        let gone = (selector.x1, edge - VALUE_GONE_INSET);
+        let home = start - ink.x0;
+        // Far enough left that its end comes out of the right fade.
+        let travel = (home + ink.x1 - libm::floorf(gone.1 - VALUE_MARGIN) as i32).max(0);
+        let text_x = home - scroll.clamp(0, travel);
         let ink = ink.offset(text_x, 0);
-        let rect = Rect::new(ink.x0, ink.y0, ink.x1.min(end), ink.y1);
-        Value { text_x, baseline, right, overflow, rect }
+        let (x0, x1) = (ink.x0.max(libm::ceilf(gone.0) as i32), ink.x1.min(libm::roundf(gone.1) as i32));
+        Value { text_x, baseline, gone: Some(gone), rect: Rect::new(x0, ink.y0, x1, ink.y1), travel }
     }
 
-    /// How opaque the value is at `x`, from 0 to 1: the list's fade towards a
-    /// limit, here the right one, deepening with the overflow.
+    /// How opaque the value is at `x`, from 0 to 1: when it overflows, faded
+    /// towards where it is gone at each end.
     fn opacity(&self, x: f32) -> f32 {
-        edge_opacity(self.overflow, self.right - x)
+        self.gone.map_or(1.0, |(left, right)| fade(x - left, VALUE_MARGIN) * fade(right - x, VALUE_MARGIN))
     }
 }
 
@@ -420,6 +439,7 @@ fn label(item: MenuItem) -> &'static str {
     match item {
         MenuItem::Active => "ACTIVE",
         MenuItem::HotSwap => "HOT SWAP",
+        MenuItem::ShiftShow => "SHIFT SHOW",
         MenuItem::Demo => "DEMO",
         MenuItem::PickActive(kind) | MenuItem::PickHotSwap(Some(kind)) => gauge_name(kind),
         MenuItem::PickHotSwap(None) => "NONE",
@@ -439,6 +459,11 @@ fn value(item: MenuItem, state: &State) -> &'static str {
     match item {
         MenuItem::Active => gauge_name(state.active),
         MenuItem::HotSwap => state.hot_swap.map_or("NONE", gauge_name),
+        MenuItem::ShiftShow => match state.shift_show {
+            ShiftShow::AllGauges => "ALL GAUGES",
+            ShiftShow::TachOnly => "TACH ONLY",
+            ShiftShow::Off => "OFF",
+        },
         MenuItem::Demo if state.demo => "ON",
         MenuItem::Demo => "OFF",
         MenuItem::PickActive(_) | MenuItem::PickHotSwap(_) => "SELECT",
@@ -451,7 +476,7 @@ fn current(item: MenuItem, state: &State) -> bool {
     match item {
         MenuItem::PickActive(kind) => kind == state.active,
         MenuItem::PickHotSwap(kind) => kind == state.hot_swap,
-        MenuItem::Active | MenuItem::HotSwap | MenuItem::Demo => false,
+        MenuItem::Active | MenuItem::HotSwap | MenuItem::ShiftShow | MenuItem::Demo => false,
     }
 }
 
@@ -481,17 +506,33 @@ impl Labels {
     }
 }
 
-/// Opacity `dist` pixels inside a limit, fading over FADE_LEN.
-fn fade(dist: f32) -> f32 {
-    (dist / FADE_LEN).clamp(0.0, 1.0)
+/// Opacity `dist` pixels inside a limit, fading over `len`. Past the fade it
+/// skips the division, which on the ESP32-S3 is a library call: an
+/// overflowing value asks this for every pixel it inks.
+fn fade(dist: f32, len: f32) -> f32 {
+    if dist >= len { 1.0 } else { (dist / len).clamp(0.0, 1.0) }
 }
 
-/// Opacity `dist` pixels inside a limit that has `hidden` pixels of text
-/// beyond it: the fade deepens with the overflow up to FADE_LEN, so a value
-/// that only just overflows only just fades.
-fn edge_opacity(hidden: f32, dist: f32) -> f32 {
-    let strength = (hidden.max(0.0) / FADE_LEN).min(1.0);
-    1.0 - strength * (1.0 - fade(dist))
+/// How far a value that scrolls `travel` pixels has scrolled `elapsed_ms`
+/// after it showed: it holds VALUE_HOLD_MS at its start, moves out at
+/// VALUE_SCROLL_PX_PER_S, holds at the far end, comes back as fast, and goes
+/// round again.
+fn scroll_at(elapsed_ms: u64, travel: i32) -> i32 {
+    if travel <= 0 {
+        return 0;
+    }
+    let move_ms = libm::ceilf(travel as f32 * 1000.0 / VALUE_SCROLL_PX_PER_S) as u64;
+    let moved = |ms: u64| ((ms as f32 * VALUE_SCROLL_PX_PER_S / 1000.0) as i32).min(travel);
+    let t = elapsed_ms % (2 * (VALUE_HOLD_MS + move_ms));
+    if t < VALUE_HOLD_MS {
+        0
+    } else if t < VALUE_HOLD_MS + move_ms {
+        moved(t - VALUE_HOLD_MS)
+    } else if t < 2 * VALUE_HOLD_MS + move_ms {
+        travel
+    } else {
+        travel - moved(t - 2 * VALUE_HOLD_MS - move_ms)
+    }
 }
 
 /// The list sliding from one offset to another, from `start_ms`.
@@ -514,6 +555,11 @@ pub struct Menu {
     held: bool,
     /// The list is sliding an option into the selector.
     slide: Option<Slide>,
+    /// When the option in the selector settled there, once a tick has seen
+    /// it: what the value's scroll runs from.
+    settled_ms: Option<u64>,
+    /// How far the value has scrolled left, in whole pixels.
+    scroll: i32,
 }
 
 impl Menu {
@@ -531,7 +577,7 @@ impl Menu {
     /// one; otherwise its first option.
     fn new(page: &'static Page, state: &State, header: Header) -> Self {
         let i = page.rows.iter().position(|&it| current(it, state)).unwrap_or(0);
-        Self { page, header, offset: i as f32 * PITCH, held: false, slide: None }
+        Self { page, header, offset: i as f32 * PITCH, held: false, slide: None, settled_ms: None, scroll: 0 }
     }
 
     pub fn page(&self) -> &'static Page {
@@ -562,6 +608,7 @@ impl Menu {
     pub fn drag(&mut self, dy: i32) {
         self.held = true;
         self.slide = None;
+        self.restart_value();
         self.offset = (self.offset - dy as f32).clamp(0.0, self.max_offset());
     }
 
@@ -576,21 +623,34 @@ impl Menu {
     /// Starts sliding option `i` into the selector, taking [`SLIDE_MS`].
     pub fn slide_to(&mut self, i: usize, now_ms: u64) {
         self.held = false;
+        self.restart_value();
         let to = i.min(self.page.rows.len().saturating_sub(1)) as f32 * PITCH;
         self.slide = (to != self.offset).then_some(Slide { from: self.offset, to, start_ms: now_ms });
     }
 
-    /// Moves a slide on to where it is at `now_ms`, easing out as it ends.
-    pub fn tick(&mut self, now_ms: u64) {
-        let Some(s) = self.slide else { return };
-        let t = now_ms.saturating_sub(s.start_ms) as f32 / SLIDE_MS as f32;
-        if t >= 1.0 {
-            self.offset = s.to;
-            self.slide = None;
-        } else {
-            let rest = 1.0 - t;
-            self.offset = s.from + (s.to - s.from) * (1.0 - rest * rest * rest);
+    /// Moves a slide on to where it is at `now_ms`, easing out as it ends,
+    /// and scrolls the value `state` gives once an option has settled.
+    pub fn tick(&mut self, now_ms: u64, state: &State) {
+        if let Some(s) = self.slide {
+            let t = now_ms.saturating_sub(s.start_ms) as f32 / SLIDE_MS as f32;
+            if t >= 1.0 {
+                self.offset = s.to;
+                self.slide = None;
+            } else {
+                let rest = 1.0 - t;
+                self.offset = s.from + (s.to - s.from) * (1.0 - rest * rest * rest);
+            }
         }
+        if let Some((v, _)) = self.placed_value(state) {
+            let since = *self.settled_ms.get_or_insert(now_ms);
+            self.scroll = scroll_at(now_ms.saturating_sub(since), v.travel);
+        }
+    }
+
+    /// Puts the value back at its start, to scroll from there once an option
+    /// has settled and the next tick sees it.
+    pub fn restart_value(&mut self) {
+        (self.settled_ms, self.scroll) = (None, 0);
     }
 
     /// The middle of option `i`'s row: exactly the selector's middle when
@@ -615,7 +675,7 @@ impl Menu {
     /// How opaque the list is at height `y`, from 0 to 1: it fades into
     /// both limits, the same wherever it has moved to.
     fn opacity(&self, y: f32) -> f32 {
-        fade(y - VIEW_TOP) * fade(VIEW_BOTTOM - y)
+        fade(y - VIEW_TOP, FADE_LEN) * fade(VIEW_BOTTOM - y, FADE_LEN)
     }
 
     /// Every pixel the header draws on.
@@ -638,7 +698,7 @@ impl Menu {
     /// an option has settled there.
     fn placed_value(&self, state: &State) -> Option<(Value, &'static str)> {
         let text = value(self.settled()?, state);
-        Some((Value::new(text, &self.selector()), text))
+        Some((Value::new(text, &self.selector(), self.scroll), text))
     }
 
     /// Every pixel the value beside the selector draws on in `state`; nothing
@@ -681,9 +741,10 @@ impl Menu {
     }
 
     /// What to redraw to turn `old`, on screen as drawn in `old_state`, into
-    /// this menu in `state`: where each label and the value were and now are,
-    /// and the header and the selector where either changed. Everywhere else
-    /// is the same either way.
+    /// this menu in `state`: where the value was and now is, where each label
+    /// was and now is if the list moved or the page changed, and the header
+    /// and the selector where either changed. Everywhere else is the same
+    /// either way.
     pub fn changes(&self, old: &Menu, old_state: &State, state: &State) -> Rects {
         let mut rects = Rects::EMPTY;
         if old.header != self.header {
@@ -695,9 +756,14 @@ impl Menu {
             rects.add(old_selector.bounds());
             rects.add(selector.bounds());
         }
+        // The labels move only with the list or a new page; a scrolling
+        // value leaves them be.
+        let labels_moved = old.page != self.page || old.offset != self.offset;
         for (m, state) in [(old, old_state), (self, state)] {
-            for i in m.in_view() {
-                rects.add(m.label_rect(i));
+            if labels_moved {
+                for i in m.in_view() {
+                    rects.add(m.label_rect(i));
+                }
             }
             rects.add(m.value_rect(state));
         }
@@ -776,8 +842,8 @@ impl Menu {
         });
     }
 
-    /// The value beside the selector: white, fading towards the right limit
-    /// when it overflows.
+    /// The value beside the selector: white, fading towards both ends of its
+    /// space when it overflows.
     fn draw_value(cv: &mut Canvas, v: &Value, text: &Placed, clip: Rect) {
         cv.shade(text.rect(), clip, |x, y| {
             let a = text.at(x, y) as u32;
@@ -808,6 +874,7 @@ impl Placed<'_> {
 mod tests {
     use super::*;
     use crate::geom::SCREEN;
+    use crate::shift::ShiftShow;
     use GaugeKind::*;
     use MenuItem::*;
 
@@ -826,7 +893,7 @@ mod tests {
     };
 
     fn st(active: GaugeKind) -> State {
-        State { active, hot_swap: None, demo: false }
+        State { active, hot_swap: None, demo: false, shift_show: ShiftShow::default() }
     }
 
     /// `page` under BACK with option `i` settled in the selector.
@@ -852,11 +919,13 @@ mod tests {
         for active in GaugeKind::ALL {
             for hot_swap in core::iter::once(None).chain(GaugeKind::ALL.map(Some)) {
                 for demo in [false, true] {
-                    let state = State { active, hot_swap, demo };
-                    for &item in page.rows {
-                        let text = value(item, &state);
-                        if !values.contains(&text) {
-                            values.push(text);
+                    for shift_show in ShiftShow::ALL {
+                        let state = State { active, hot_swap, demo, shift_show };
+                        for &item in page.rows {
+                            let text = value(item, &state);
+                            if !values.contains(&text) {
+                                values.push(text);
+                            }
                         }
                     }
                 }
@@ -867,10 +936,10 @@ mod tests {
 
     #[test]
     fn the_pages() {
-        assert_eq!(MAIN.rows, [Active, HotSwap, Demo]);
+        assert_eq!(MAIN.rows, [Active, HotSwap, MenuItem::ShiftShow, Demo]);
         assert_eq!(ACTIVE_GAUGES.rows, [PickActive(Boost), PickActive(OilTemp), PickActive(Coolant), PickActive(IntakeTemp), PickActive(Tach)]);
         assert_eq!(HOT_SWAP_GAUGES.rows, [PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(OilTemp)), PickHotSwap(Some(Coolant)), PickHotSwap(Some(IntakeTemp)), PickHotSwap(Some(Tach))]);
-        assert_eq!([label(Active), label(HotSwap), label(Demo)], ["ACTIVE", "HOT SWAP", "DEMO"]);
+        assert_eq!([label(Active), label(HotSwap), label(MenuItem::ShiftShow), label(Demo)], ["ACTIVE", "HOT SWAP", "SHIFT SHOW", "DEMO"]);
         assert_eq!([label(PickActive(Coolant)), label(PickHotSwap(None)), label(PickHotSwap(Some(Tach)))], ["COOLANT TEMP", "NONE", "TACHOMETER"]);
         assert_eq!([word(Header::Exit), word(Header::Back)], ["EXIT", "BACK"]);
         for kind in GaugeKind::ALL {
@@ -880,10 +949,12 @@ mod tests {
 
     #[test]
     fn the_values() {
-        let s = State { active: OilTemp, hot_swap: None, demo: false };
-        assert_eq!([value(Active, &s), value(HotSwap, &s), value(Demo, &s)], ["OIL TEMP", "NONE", "OFF"]);
-        let s = State { active: Tach, hot_swap: Some(Coolant), demo: true };
-        assert_eq!([value(Active, &s), value(HotSwap, &s), value(Demo, &s)], ["TACHOMETER", "COOLANT TEMP", "ON"]);
+        let s = State { active: OilTemp, hot_swap: None, demo: false, shift_show: ShiftShow::AllGauges };
+        assert_eq!([value(Active, &s), value(HotSwap, &s), value(MenuItem::ShiftShow, &s), value(Demo, &s)], ["OIL TEMP", "NONE", "ALL GAUGES", "OFF"]);
+        let s = State { active: Tach, hot_swap: Some(Coolant), demo: true, shift_show: ShiftShow::TachOnly };
+        assert_eq!([value(Active, &s), value(HotSwap, &s), value(MenuItem::ShiftShow, &s), value(Demo, &s)], ["TACHOMETER", "COOLANT TEMP", "TACH ONLY", "ON"]);
+        let s = State { shift_show: ShiftShow::Off, ..s };
+        assert_eq!(value(MenuItem::ShiftShow, &s), "OFF");
         assert_eq!([value(PickActive(Boost), &s), value(PickHotSwap(None), &s)], ["SELECT", "SELECT"]);
     }
 
@@ -927,11 +998,11 @@ mod tests {
             m.release(1_000);
             assert_eq!(m.settled(), None, "still sliding");
             // Eased: more than halfway there at half the time.
-            m.tick(1_000 + SLIDE_MS / 2);
+            m.tick(1_000 + SLIDE_MS / 2, &st(Boost));
             let to = nearest as f32 * PITCH;
             assert!((m.offset - to).abs() < (from - to).abs() / 2.0, "{} from {from} to {to}", m.offset);
             assert_eq!(m.settled(), None);
-            m.tick(1_000 + SLIDE_MS);
+            m.tick(1_000 + SLIDE_MS, &st(Boost));
             assert_eq!((m.offset, m.settled()), (to, Some(LONG.rows[nearest])));
         }
         // Lifting with an option already in the selector starts nothing.
@@ -1018,11 +1089,13 @@ mod tests {
                 assert_eq!(other.opacity(y), m.opacity(y), "{y}");
             }
         }
-        // The main page opens with all its options on screen: the first in
-        // the selector, and the rest where a tap reaches them.
+        // The main page opens with the first option in the selector and the
+        // next two where a tap reaches them. Four rows don't fit, so DEMO,
+        // the least used, needs a drag.
         let m = Menu::root(&MAIN, &st(Boost));
         assert_eq!(m.row_y(0), CY);
-        assert!((1..MAIN.rows.len()).all(|i| m.button_center(Target::Row(i), &st(Boost)).is_some()));
+        assert!((1..3).all(|i| m.button_center(Target::Row(i), &st(Boost)).is_some()));
+        assert!(m.button_center(Target::Row(3), &st(Boost)).is_none());
     }
 
     #[test]
@@ -1285,8 +1358,8 @@ mod tests {
 
     #[test]
     fn values_center_between_the_selector_and_the_panels_edge() {
-        // Every value a page shows, the longest gauge names included, fits
-        // centered between its selector's end and the panel's edge, at least
+        // Every value a page shows, the longest gauge names included (but one,
+        // below), fits centered between its selector's end and the panel's edge, at least
         // VALUE_MARGIN from each. Starting right of the selector's rightmost
         // point, it shares no column with it, and a tap anywhere on the value
         // reaches it.
@@ -1295,8 +1368,15 @@ mod tests {
             let s = Selector::new(page);
             let middle = (s.x1 + edge) / 2.0;
             for text in values_on(page) {
-                let v = Value::new(text, &s);
-                assert_eq!(v.overflow, 0.0, "{page:?}: {text}");
+                let v = Value::new(text, &s, 0);
+                // SHIFT SHOW lengthens the main page's selector. Rather than
+                // shorten the label or the gauge's name, COOLANT TEMP fades
+                // there as a value too long to fit.
+                if core::ptr::eq(page, &MAIN) && text == "COOLANT TEMP" {
+                    assert!(v.gone.is_some());
+                    continue;
+                }
+                assert_eq!(v.gone, None, "{page:?}: {text}");
                 let ink_middle = (v.rect.x0 + v.rect.x1) as f32 / 2.0;
                 assert!((ink_middle - middle).abs() <= 0.5, "{text}: {:?} centered on {ink_middle}, not {middle}", v.rect);
                 assert!(v.rect.x0 as f32 >= s.x1 + VALUE_MARGIN, "{text}: {:?} vs the selector's end {}", v.rect, s.x1);
@@ -1305,19 +1385,104 @@ mod tests {
         }
     }
 
+    /// A value too long for its space starts VALUE_MARGIN past the selector
+    /// and, wherever it has scrolled to, fades out over VALUE_MARGIN at each
+    /// end: gone at the selector's rightmost point and 10 px from the panel's
+    /// edge, where it is cut off. The fades are the same however far it
+    /// overflows.
     #[test]
-    fn long_values_start_at_the_selector_and_fade_off_the_right() {
+    fn overflowing_values_fade_alike_at_both_ends() {
         let s = Selector::new(&MAIN);
-        let v = Value::new("TIRE PRESSURES AND TEMPS", &s);
-        assert!(v.overflow > FADE_LEN, "{}", v.overflow);
-        assert_eq!(v.rect.x0, libm::ceilf(s.x1 + VALUE_MARGIN) as i32, "{:?}", v.rect);
-        assert_eq!(v.right, crate::WIDTH as f32 - VALUE_MARGIN);
-        assert!(v.rect.x1 as f32 <= v.right + 0.5);
-        assert_eq!(v.opacity(v.rect.x0 as f32 + 0.5), 1.0);
-        assert!(v.opacity(v.right - 0.5) < 0.05);
-        // A value that fits doesn't fade.
-        let short = Value::new("ON", &s);
-        assert_eq!(short.opacity(short.right - 0.5), 1.0);
+        let (left_gone, right_gone) = (s.x1, crate::WIDTH as f32 - px(10.0));
+        let long = |scroll| Value::new("TIRE PRESSURES AND TEMPS", &s, scroll);
+        let coolant = |scroll| Value::new("COOLANT TEMP", &s, scroll); // only just too long
+        assert_eq!(coolant(0).rect.x0, libm::ceilf(s.x1 + VALUE_MARGIN) as i32, "{:?}", coolant(0).rect);
+        assert_eq!(long(0).rect.x0, coolant(0).rect.x0);
+        for scroll in [0, 1, 7, 20, i32::MAX] {
+            for v in [long(scroll), coolant(scroll)] {
+                assert_eq!((v.opacity(left_gone), v.opacity(right_gone)), (0.0, 0.0), "scrolled {scroll}");
+                assert_eq!(v.opacity(left_gone + VALUE_MARGIN + 0.5), 1.0, "scrolled {scroll}");
+                assert_eq!(v.opacity(right_gone - VALUE_MARGIN - 0.5), 1.0, "scrolled {scroll}");
+                assert!(v.rect.x0 >= libm::ceilf(left_gone) as i32 && v.rect.x1 <= libm::roundf(right_gone) as i32, "{:?}", v.rect);
+            }
+            for x in (0..crate::WIDTH).map(|x| x as f32 + 0.5) {
+                assert_eq!(long(scroll).opacity(x), coolant(scroll).opacity(x), "at {x}, scrolled {scroll}");
+            }
+        }
+        // A value that fits neither fades nor scrolls.
+        let short = |scroll| Value::new("ON", &s, scroll);
+        assert_eq!((short(0).travel, short(9).rect), (0, short(0).rect));
+        assert_eq!((short(0).opacity(left_gone), short(0).opacity(right_gone)), (1.0, 1.0));
+    }
+
+    /// A value too long for its space scrolls left until its end has come out
+    /// of the fade, and no further.
+    #[test]
+    fn long_values_scroll_until_their_end_shows_in_full() {
+        let s = Selector::new(&MAIN);
+        let opaque = crate::WIDTH as f32 - px(10.0) - VALUE_MARGIN;
+        for text in ["COOLANT TEMP", "TIRE PRESSURES AND TEMPS"] {
+            let home = Value::new(text, &s, 0);
+            assert!(home.travel > 0, "{text}");
+            assert_eq!(Value::new(text, &s, 5).text_x, home.text_x - 5, "{text}");
+            let far = Value::new(text, &s, i32::MAX);
+            assert_eq!(far.text_x, home.text_x - home.travel, "{text}");
+            let end = font::MENU.ink_rect(text, far.text_x, far.baseline, Align::Left).x1;
+            assert!(end as f32 <= opaque && end as f32 > opaque - 1.0, "{text} ends at {end}, opaque to {opaque}");
+            assert_eq!(far.rect.x1, end, "{text}: not cut off");
+        }
+    }
+
+    /// The scroll holds at the start for VALUE_HOLD_MS, moves out to the far
+    /// end at VALUE_SCROLL_PX_PER_S, holds there as long, comes back as fast,
+    /// and goes round again; never more than a pixel a frame at 30 fps.
+    #[test]
+    fn the_scroll_holds_at_each_end_and_moves_a_pixel_a_frame() {
+        assert!((0..20_000).all(|t| scroll_at(t, 0) == 0), "a value that fits never moves");
+        let travel = 32;
+        let at = |t| scroll_at(t, travel);
+        let (hold, move_ms) = (VALUE_HOLD_MS, (travel as f32 * 1000.0 / VALUE_SCROLL_PX_PER_S) as u64);
+        assert!((0..=hold).all(|t| at(t) == 0), "held at the start");
+        let out = (hold..20_000).find(|&t| at(t) == travel).unwrap();
+        assert!(out.abs_diff(hold + move_ms) <= 1, "out at {out}, not {}", hold + move_ms);
+        assert!((out..out + hold).all(|t| at(t) == travel), "held at the far end");
+        let back = (out..20_000).find(|&t| at(t) == 0).unwrap();
+        assert!(back.abs_diff(out + hold + move_ms) <= 1, "back at {back}, not {}", out + hold + move_ms);
+        assert!((back..back + hold).all(|t| at(t) == 0), "held at the start again");
+        let cycle = (back..20_000).find(|&t| at(t) == travel).unwrap() - out;
+        assert!((0..cycle).all(|t| at(t + cycle) == at(t)), "round again every {cycle} ms");
+        assert!((0..cycle).all(|t| (0..=travel).contains(&at(t)) && at(t + 33).abs_diff(at(t)) <= 1));
+    }
+
+    /// Once an option has settled in the selector, a value too long for its
+    /// space holds, then scrolls; each step redraws only where it was and is.
+    /// It starts over each time an option settles.
+    #[test]
+    fn the_value_scrolls_once_settled_and_starts_over_after_a_slide() {
+        let s = st(Coolant);
+        let mut m = Menu::root(&MAIN, &s); // ACTIVE: COOLANT TEMP, too long here
+        let text_x = |m: &Menu| m.placed_value(&s).unwrap().0.text_x;
+        let home = text_x(&m);
+        m.tick(1_000, &s);
+        m.tick(1_000 + VALUE_HOLD_MS + 500, &s);
+        assert!(text_x(&m) < home, "scrolled");
+        let before = m;
+        m.tick(1_000 + VALUE_HOLD_MS + 600, &s);
+        let dirty = m.changes(&before, &s, &s);
+        assert_eq!(dirty.as_slice(), &[before.value_rect(&s).union(&m.value_rect(&s))]);
+        // Away and back: the value starts over, from where it was, and holds.
+        let t = 1_000 + VALUE_HOLD_MS + 600;
+        m.slide_to(1, t);
+        m.tick(t + SLIDE_MS, &s);
+        m.slide_to(0, t + SLIDE_MS);
+        m.tick(t + SLIDE_MS + 10, &s);
+        assert!(m.placed_value(&s).is_none(), "sliding");
+        m.tick(t + 2 * SLIDE_MS, &s);
+        assert_eq!(text_x(&m), home, "settled again");
+        m.tick(t + 2 * SLIDE_MS + VALUE_HOLD_MS, &s);
+        assert_eq!(text_x(&m), home, "held");
+        m.tick(t + 2 * SLIDE_MS + VALUE_HOLD_MS + 500, &s);
+        assert!(text_x(&m) < home, "scrolling again");
     }
 
     #[test]
@@ -1326,7 +1491,7 @@ mod tests {
         for page in PAGES {
             let s = Selector::new(page);
             for text in values_on(page) {
-                let b = Value::new(text, &s).rect;
+                let b = Value::new(text, &s, 0).rect;
                 for (x, y) in [(b.x0, b.y0), (b.x1, b.y0), (b.x0, b.y1), (b.x1, b.y1)] {
                     assert!(libm::hypotf(x as f32 - CX, y as f32 - CY) < r, "{text}: ({x}, {y})");
                 }
@@ -1374,7 +1539,7 @@ mod tests {
             // no value, and no row while it crosses the selector.
             let mut sliding = at(page, 0);
             sliding.slide_to(last, 0);
-            sliding.tick(SLIDE_MS / 3);
+            sliding.tick(SLIDE_MS / 3, &st(Boost));
             for m in [held_at(page, last as f32 * PITCH / 2.0 + PITCH / 4.0), sliding] {
                 assert_eq!(m.button_center(Target::Value, &s), None, "{page:?}");
                 for i in 0..=last {

@@ -11,10 +11,11 @@ use crate::canvas::Canvas;
 use crate::color::Color;
 use crate::demo;
 use crate::gauges::GaugeKind;
-use crate::geom::{Rect, Rects, SCREEN};
+use crate::geom::{Rects, SCREEN};
 use crate::menu::{self, Header, Menu, MenuItem, Page, State, Target};
 use crate::render::{Renderer, View};
 use crate::saved::Setting;
+use crate::shift::{DIM, DOTS, ShiftLight, ShiftShow};
 
 /// The readout changes at most this often, so the digits stay legible.
 pub const READOUT_INTERVAL_MS: u64 = 100;
@@ -60,7 +61,8 @@ impl Readings {
 }
 
 /// The menu's open pages, each over the one before. Each keeps its own
-/// scroll, so going back shows the page underneath as it was left.
+/// scroll, so going back shows the page underneath as it was left, but with
+/// its value starting over.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Stack {
     menus: [Menu; MAX_DEPTH],
@@ -94,9 +96,13 @@ impl Stack {
     /// Goes back to the page underneath. The first page stays.
     fn pop(&mut self) {
         self.depth = (self.depth - 1).max(1);
+        self.top_mut().restart_value();
     }
 }
 
+// There's one Screen, in App, and the frame loop copies it: boxing the menu
+// to shrink it would cost that copy and a heap allocation for nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Screen {
     Gauge,
@@ -115,6 +121,10 @@ pub struct App {
     active: GaugeKind,
     /// The gauge chosen with SELECT on the menu's HOT SWAP page, if any.
     hot_swap: Option<GaugeKind>,
+    /// Which gauges show the shift light, as SHIFT SHOW on the menu has it.
+    shift_show: ShiftShow,
+    /// The shift dots' countdown, zone and flash, from the RPM every frame.
+    shift: ShiftLight,
     /// The hot swap gauge is on screen rather than the active one. Only ever
     /// set while there is a hot swap gauge other than the active one.
     showing_hot_swap: bool,
@@ -139,14 +149,16 @@ pub struct App {
 }
 
 impl App {
-    /// Starts on the `active` gauge, with `hot_swap` chosen and demo mode
-    /// off. `backdrop` must hold `WIDTH * HEIGHT` pixels; on the device it
-    /// lives in PSRAM.
-    pub fn new(active: GaugeKind, hot_swap: Option<GaugeKind>, backdrop: &'static mut [Color]) -> Self {
+    /// Starts on the `active` gauge, with `hot_swap` and `shift_show` chosen
+    /// and demo mode off. `backdrop` must hold `WIDTH * HEIGHT` pixels; on the
+    /// device it lives in PSRAM.
+    pub fn new(active: GaugeKind, hot_swap: Option<GaugeKind>, shift_show: ShiftShow, backdrop: &'static mut [Color]) -> Self {
         assert_eq!(backdrop.len(), crate::WIDTH * crate::HEIGHT, "backdrop size");
         Self {
             active,
             hot_swap,
+            shift_show,
+            shift: ShiftLight::default(),
             showing_hot_swap: false,
             last_tap_ms: None,
             demo: false,
@@ -181,8 +193,18 @@ impl App {
         self.hot_swap
     }
 
+    /// Which gauges show the shift light.
+    pub fn shift_show(&self) -> ShiftShow {
+        self.shift_show
+    }
+
     pub fn demo(&self) -> bool {
         self.demo
+    }
+
+    /// SHIFT SHOW puts the shift dots on the gauge on screen.
+    fn dots_shown(&self) -> bool {
+        self.shift_show.shows_on(self.gauge())
     }
 
     pub fn menu_open(&self) -> bool {
@@ -223,7 +245,7 @@ impl App {
     /// The settings the menu shows as its main page's values, and opens the
     /// gauge pages on.
     fn menu_state(&self) -> State {
-        State { active: self.active, hot_swap: self.hot_swap, demo: self.demo }
+        State { active: self.active, hot_swap: self.hot_swap, demo: self.demo, shift_show: self.shift_show }
     }
 
     /// Handles a finger touching down.
@@ -270,21 +292,25 @@ impl App {
     /// On the menu: EXIT closes it and BACK goes back to the page underneath.
     /// Another option's row slides it into the selector. The value beside the
     /// selector acts on the option settled there: ACTIVE or HOT SWAP opens
-    /// its gauge page, DEMO turns demo mode on or off, and SELECT makes the
-    /// choice that gauge and goes back. Anywhere else does nothing.
+    /// its gauge page, SHIFT SHOW steps to its next choice (and saves it),
+    /// DEMO turns demo mode on or off, and SELECT makes the choice that gauge
+    /// and goes back. Anywhere else does nothing.
     pub fn tap(&mut self, x: i32, y: i32, now_ms: u64) -> Option<Setting> {
         self.pressed = false;
-        let shown = self.gauge();
+        let (gauge, dots) = (self.gauge(), self.dots_shown());
         let changed = self.act_on_tap(x, y, now_ms);
-        if self.gauge() != shown {
+        if self.gauge() != gauge {
             // A new gauge's demo sweep starts from the bottom, and its
             // readout shows at once.
             self.demo_start_ms = now_ms;
             self.readout_updated_ms = None;
-            // Behind a menu that stays open, the new gauge shows dimmed.
-            if let Screen::Menu { shown, .. } = &mut self.screen {
-                *shown = None;
-            }
+        }
+        // Behind a menu that stays open, a new gauge, or SHIFT SHOW putting
+        // the dots on the gauge or taking them off, shows dimmed at once.
+        if (self.gauge() != gauge || self.dots_shown() != dots)
+            && let Screen::Menu { shown, .. } = &mut self.screen
+        {
+            *shown = None;
         }
         changed
     }
@@ -326,6 +352,10 @@ impl App {
                 Some(MenuItem::HotSwap) => {
                     stack.push(Menu::child(&menu::HOT_SWAP_GAUGES, &state));
                     None
+                }
+                Some(MenuItem::ShiftShow) => {
+                    self.shift_show = self.shift_show.next();
+                    Some(Setting::ShiftShow(self.shift_show))
                 }
                 Some(MenuItem::Demo) => {
                     self.set_demo(!self.demo, now_ms);
@@ -391,8 +421,13 @@ impl App {
 
     /// Advances one frame and draws it. Returns the area of `cv` that changed.
     pub fn frame(&mut self, now_ms: u64, readings: &Readings, r: &mut Renderer, cv: &mut Canvas) -> Rects {
+        // On the tach the shift dots follow what it shows, demo sweep
+        // included; on the other gauges they follow the engine.
+        let rpm = if self.gauge() == GaugeKind::Tach { self.value(now_ms, readings) } else { readings.rpm };
+        self.shift.update(rpm, now_ms);
+        let state = self.menu_state();
         if let Screen::Menu { stack, .. } = &mut self.screen {
-            stack.top_mut().tick(now_ms);
+            stack.top_mut().tick(now_ms, &state);
         }
         if let Screen::Menu { touched_ms, .. } = self.screen
             && !self.pressed
@@ -409,7 +444,6 @@ impl App {
         }
         if let Screen::Menu { stack, shown, touched_ms } = self.screen {
             let menu = stack.top();
-            let state = self.menu_state();
             let dirty = match shown {
                 None => {
                     // The menu dims what's on screen, so bring the gauge up
@@ -438,10 +472,10 @@ impl App {
             self.screen = Screen::Menu { stack, shown: Some((menu, state)), touched_ms };
             return dirty;
         }
-        Rects::from(self.draw_gauge(now_ms, readings, r, cv))
+        self.draw_gauge(now_ms, readings, r, cv)
     }
 
-    fn draw_gauge(&mut self, now_ms: u64, readings: &Readings, r: &mut Renderer, cv: &mut Canvas) -> Rect {
+    fn draw_gauge(&mut self, now_ms: u64, readings: &Readings, r: &mut Renderer, cv: &mut Canvas) -> Rects {
         let spec = self.gauge().spec();
         let value = self.value(now_ms, readings);
         let due = self.readout_updated_ms.is_none_or(|t| now_ms.saturating_sub(t) >= READOUT_INTERVAL_MS);
@@ -450,16 +484,22 @@ impl App {
             self.readout_value = value;
             self.readout_updated_ms = Some(now_ms);
         }
-        r.draw(cv, spec, View::new(spec, value, self.readout_value, self.demo))
+        // Dim under the menu: its backdrop doesn't count down or flash.
+        let dots = self.dots_shown().then(|| if self.menu_open() { [DIM; DOTS] } else { self.shift.dots(now_ms) });
+        r.draw(cv, spec, View::new(spec, value, self.readout_value, self.demo).with_dots(dots))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::color::Color;
+    use crate::color::{self, Color};
+    use crate::geom::Rect;
     use crate::menu::SLIDE_MS;
     use crate::saved::Setting;
+    // Explicit, over the glob imports: `MenuItem::ShiftShow` shares the name.
+    use crate::render::dots_at;
+    use crate::shift::{FLASH_HALF_MS, ShiftShow};
     use crate::{HEIGHT, WIDTH};
     use GaugeKind::*;
     use MenuItem::*;
@@ -476,7 +516,7 @@ mod tests {
     }
 
     fn setup_with(active: GaugeKind, hot_swap: Option<GaugeKind>) -> (App, Renderer, Vec<Color>) {
-        (App::new(active, hot_swap, leak_pixels()), Renderer::new(leak_pixels()), vec![0u16; WIDTH * HEIGHT])
+        (App::new(active, hot_swap, ShiftShow::default(), leak_pixels()), Renderer::new(leak_pixels()), vec![0u16; WIDTH * HEIGHT])
     }
 
     /// A tap in the middle of the gauge.
@@ -505,10 +545,31 @@ mod tests {
             Rig { app, r, fb, rd, t: 0 }
         }
 
+        fn with_shift_show(active: GaugeKind, shift_show: ShiftShow) -> Self {
+            Rig { app: App::new(active, None, shift_show, leak_pixels()), ..Self::new(active, None) }
+        }
+
+        /// What the screen shows at each shift dot's center, left to right:
+        /// black where there are none.
+        fn dots(&self) -> [Color; DOTS] {
+            dots_at(&self.fb)
+        }
+
+        /// What the menu's (dimmed) backdrop shows at each shift dot's center.
+        fn backdrop_dots(&self) -> [Color; DOTS] {
+            dots_at(self.app.backdrop)
+        }
+
         /// Moves the clock on and draws a frame. Returns what changed.
         fn frame(&mut self) -> Rects {
             self.t += 10;
             self.app.frame(self.t, &self.rd, &mut self.r, &mut Canvas::new(&mut self.fb, WIDTH, HEIGHT))
+        }
+
+        /// Moves the clock to `t` and draws a frame.
+        fn frame_at(&mut self, t: u64) -> Rects {
+            self.t = t - 10;
+            self.frame()
         }
 
         /// Draws the gauge, then opens the menu with a long press and draws it.
@@ -713,13 +774,13 @@ mod tests {
         assert_eq!(rig.app.menu_selected(), None);
         rig.frame_exact("the first frame of the slide");
         assert_eq!(rig.app.menu_button(Target::Value), None);
-        rig.tap_at(value.0, value.1);
-        assert!(!rig.app.demo());
+        assert_eq!(rig.tap_at(value.0, value.1), None);
+        assert_eq!(rig.app.shift_show(), ShiftShow::TachOnly);
         // It arrives after SLIDE_MS, its value showing, every frame drawn exactly.
         for _ in 0..(SLIDE_MS / 10) {
             rig.frame_exact("a frame of the slide");
         }
-        assert_eq!(rig.app.menu_selected(), Some(Demo));
+        assert_eq!(rig.app.menu_selected(), Some(MenuItem::ShiftShow));
         assert!(rig.app.menu_button(Target::Value).is_some());
     }
 
@@ -880,7 +941,8 @@ mod tests {
         rig.open();
         // One change a frame, each redrawing only what moved: into the
         // active gauge page, back, to HOT SWAP and into its page, a choice
-        // made (the gauge on screen stays), then to DEMO and on.
+        // made (the gauge on screen stays), then to SHIFT SHOW and its next
+        // choice, and to DEMO and on.
         let steps = [
             ("ACTIVE's value", Target::Value),
             ("BACK", Target::Header),
@@ -888,7 +950,9 @@ mod tests {
             ("HOT SWAP's value", Target::Value),
             ("sliding to BOOST", Target::Row(1)),
             ("SELECT", Target::Value),
-            ("sliding to DEMO", Target::Row(2)),
+            ("sliding to SHIFT SHOW", Target::Row(2)),
+            ("SHIFT SHOW's value", Target::Value),
+            ("sliding to DEMO", Target::Row(3)),
             ("DEMO on", Target::Value),
         ];
         for (what, target) in steps {
@@ -900,6 +964,7 @@ mod tests {
         }
         assert!(rig.app.demo());
         assert_eq!(rig.app.hot_swap(), Some(Boost));
+        assert_eq!(rig.app.shift_show(), ShiftShow::Off);
         // Several changes before one frame: DEMO off, on and off, and on its
         // way back to HOT SWAP...
         for target in [Target::Value, Target::Value, Target::Value, Target::Row(1)] {
@@ -1007,7 +1072,7 @@ mod tests {
 
     #[test]
     fn starts_with_the_saved_hot_swap() {
-        let app = App::new(Boost, Some(Coolant), leak_pixels());
+        let app = App::new(Boost, Some(Coolant), ShiftShow::default(), leak_pixels());
         assert_eq!((app.gauge(), app.active(), app.hot_swap()), (Boost, Boost, Some(Coolant)));
     }
 
@@ -1145,5 +1210,145 @@ mod tests {
         tap_gauge(&mut app, 10_100);
         assert_eq!(app.gauge(), Boost);
         assert_eq!(app.value(10_100, &Readings::default()), Some(Boost.spec().min()));
+    }
+
+    /// SHIFT SHOW steps in place and saves. A step that puts the dots on the
+    /// gauge behind the menu, or takes them off, retakes the menu's backdrop
+    /// (a full redraw); otherwise only the value redraws.
+    #[test]
+    fn shift_show_cycles_in_place_and_saves() {
+        let mut rig = Rig::new(OilTemp, None);
+        assert_eq!(rig.app.shift_show(), ShiftShow::TachOnly);
+        rig.open();
+        rig.bring(MenuItem::ShiftShow);
+        // On oil temp: no dots under TACH ONLY or OFF, dots under ALL GAUGES.
+        for (mode, retaken) in [(ShiftShow::Off, false), (ShiftShow::AllGauges, true), (ShiftShow::TachOnly, true)] {
+            assert_eq!(rig.tap(Target::Value), Some(Setting::ShiftShow(mode)));
+            assert_eq!(rig.app.shift_show(), mode);
+            assert_eq!((rig.app.menu_page(), rig.app.menu_selected()), (Some(&menu::MAIN), Some(MenuItem::ShiftShow)));
+            let dirty = rig.frame_exact("a SHIFT SHOW tap");
+            assert_eq!(dirty.as_slice() == [SCREEN], retaken, "{mode:?}: {:?}", dirty.as_slice());
+            assert_eq!(rig.backdrop_dots() != [color::BLACK; DOTS], mode == ShiftShow::AllGauges, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_dots_count_down_then_flash_on_the_tach() {
+        let (o, g) = (DIM, color::GREEN);
+        let mut rig = Rig::new(Tach, None);
+        rig.rd.rpm = Some(3000.0);
+        rig.frame();
+        assert_eq!(rig.dots(), [o; DOTS]);
+        rig.rd.rpm = Some(5500.0);
+        rig.frame();
+        assert_eq!(rig.dots(), [g, g, o, o, g, g]);
+        rig.rd.rpm = Some(6300.0);
+        let t0 = rig.t + 10;
+        rig.frame(); // the flash comes on at t0
+        assert_eq!(rig.dots(), [color::GOLD; DOTS]);
+        rig.frame_at(t0 + FLASH_HALF_MS + 5); // off half
+        assert_eq!(rig.dots(), [o; DOTS]);
+        rig.rd.rpm = Some(7000.0);
+        rig.frame_at(t0 + 2 * FLASH_HALF_MS + 5); // on again, red now
+        assert_eq!(rig.dots(), [color::RED; DOTS]);
+    }
+
+    #[test]
+    fn tach_only_follows_the_gauge_on_screen() {
+        let mut rig = Rig::new(Boost, Some(Tach)); // TACH ONLY by default
+        rig.rd.rpm = Some(6500.0);
+        rig.frame();
+        assert_eq!(rig.dots(), [color::BLACK; DOTS], "not on boost");
+        let t = rig.t;
+        tap_gauge(&mut rig.app, t + 10);
+        tap_gauge(&mut rig.app, t + 20); // double tap: the tach
+        assert_eq!(rig.app.gauge(), Tach);
+        // Land in an "on" half: the zone started at the first frame (t).
+        rig.frame_at(t + 2 * FLASH_HALF_MS + 5);
+        assert_eq!(rig.dots(), [color::GOLD; DOTS]);
+        rig.t += 10;
+        tap_gauge(&mut rig.app, rig.t);
+        tap_gauge(&mut rig.app, rig.t + 10);
+        assert_eq!(rig.app.gauge(), Boost);
+        rig.t += 20;
+        rig.frame();
+        assert_eq!(rig.dots(), [color::BLACK; DOTS], "gone with the tach");
+    }
+
+    #[test]
+    fn all_gauges_shows_on_any_gauge_and_off_never() {
+        for (mode, shown) in [(ShiftShow::AllGauges, [color::GOLD; DOTS]), (ShiftShow::Off, [color::BLACK; DOTS])] {
+            let mut rig = Rig::with_shift_show(Coolant, mode);
+            rig.rd.rpm = Some(6500.0);
+            rig.frame(); // the flash's first, "on" half
+            assert_eq!(rig.dots(), shown, "{mode:?}");
+        }
+    }
+
+    /// COOLANT TEMP is too long for the main page beside SHIFT SHOW's
+    /// selector, so it scrolls back and forth: every frame exactly what
+    /// drawing the menu in one go gives, each step redrawing only the
+    /// selector's row, and nothing while it holds at either end.
+    #[test]
+    fn an_overflowing_value_scrolls_back_and_forth_exactly() {
+        let mut rig = Rig::new(Coolant, None);
+        rig.open(); // ACTIVE in the selector: COOLANT TEMP
+        let row = (HEIGHT as i32 / 2 - crate::px_i(35.0), HEIGHT as i32 / 2 + crate::px_i(35.0));
+        let (mut steps, mut still) = (0, 0);
+        let end = rig.t + 2 * menu::VALUE_HOLD_MS + 3_000;
+        while rig.t < end {
+            rig.t += 23; // with the frame's 10: about 30 fps
+            let dirty = rig.frame_exact("a scroll step");
+            if dirty.is_empty() {
+                still += 1;
+            } else {
+                steps += 1;
+                let b = dirty.bounds();
+                assert!(b.y0 >= row.0 && b.y1 <= row.1, "{b:?} is outside the selector's row");
+            }
+        }
+        assert!(steps >= 40 && still >= 60, "{steps} steps, {still} still frames");
+    }
+
+    /// Going back to a page starts its value's scroll over.
+    #[test]
+    fn going_back_starts_the_scroll_over() {
+        let mut rig = Rig::new(Coolant, None);
+        rig.open(); // ACTIVE in the selector: COOLANT TEMP
+        let home = rig.app.menu_button(Target::Value);
+        rig.t += menu::VALUE_HOLD_MS + 500;
+        rig.frame();
+        assert_ne!(rig.app.menu_button(Target::Value), home, "scrolled");
+        rig.tap(Target::Value); // the ACTIVE gauge page
+        rig.frame();
+        rig.tap(Target::Header); // BACK
+        rig.frame();
+        assert_eq!(rig.app.menu_button(Target::Value), home, "from the start");
+    }
+
+    #[test]
+    fn dots_stay_dim_under_the_menu() {
+        // The backdrop's dots look as they do with the engine idling.
+        let mut idle = Rig::new(Tach, None);
+        idle.open();
+        let mut rig = Rig::new(Tach, None);
+        rig.rd.rpm = Some(6500.0);
+        rig.open(); // its first frame flashes on; the menu's backdrop must not
+        assert_eq!(rig.backdrop_dots(), idle.backdrop_dots());
+        assert_ne!(rig.backdrop_dots(), [color::BLACK; DOTS]);
+        rig.tap(Target::Header); // EXIT
+        // An "on" half: the zone started at the open's first frame, at 10.
+        rig.frame_at(10 + 8 * FLASH_HALF_MS + 5);
+        assert_eq!(rig.dots(), [color::GOLD; DOTS]);
+    }
+
+    #[test]
+    fn demo_drives_the_dots_on_the_tach() {
+        let mut rig = Rig::new(Tach, None);
+        rig.rd.rpm = None;
+        rig.app.set_demo(true, 0);
+        rig.t = 12_000 - 10;
+        rig.frame(); // the sweep is past 6200 (6400 rpm): the flash comes on
+        assert_eq!(rig.dots(), [color::GOLD; DOTS]);
     }
 }

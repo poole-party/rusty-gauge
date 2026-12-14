@@ -2,6 +2,7 @@
 //! in an append-only flash log. The firmware's `settings.rs` does the flash I/O.
 
 use crate::gauges::GaugeKind;
+use crate::shift::ShiftShow;
 
 /// Every record starts with this byte, so a stray write isn't read as one.
 const MAGIC: u8 = 0xA5;
@@ -10,17 +11,21 @@ const MAGIC: u8 = 0xA5;
 /// it skips records of any other kind.
 const ACTIVE: u8 = 1;
 const HOT_SWAP: u8 = 2;
+const SHIFT_SHOW: u8 = 3;
 /// The gauge code a hot swap record uses for "none".
 const NONE: u8 = 0;
 
 /// One remembered setting, as one 4-byte flash record:
-/// `[MAGIC, kind, code, !code]`, where `code` is [`GaugeKind::to_u8`].
+/// `[MAGIC, kind, code, !code]`, where `code` is [`GaugeKind::to_u8`] for the
+/// active and hot swap gauges and [`ShiftShow::to_u8`] for SHIFT SHOW.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
     /// The gauge the menu selected, shown at power-up.
     Active(GaugeKind),
     /// The gauge a double tap swaps to, if any.
     HotSwap(Option<GaugeKind>),
+    /// Which gauges show the shift light.
+    ShiftShow(ShiftShow),
 }
 
 impl Setting {
@@ -28,6 +33,7 @@ impl Setting {
         let (kind, code) = match self {
             Setting::Active(k) => (ACTIVE, k.to_u8()),
             Setting::HotSwap(k) => (HOT_SWAP, k.map_or(NONE, GaugeKind::to_u8)),
+            Setting::ShiftShow(m) => (SHIFT_SHOW, m.to_u8()),
         };
         [MAGIC, kind, code, !code]
     }
@@ -42,6 +48,7 @@ impl Setting {
             (ACTIVE, code) => GaugeKind::from_u8(code).map(Setting::Active),
             (HOT_SWAP, NONE) => Some(Setting::HotSwap(None)),
             (HOT_SWAP, code) => GaugeKind::from_u8(code).map(|k| Setting::HotSwap(Some(k))),
+            (SHIFT_SHOW, code) => ShiftShow::from_u8(code).map(Setting::ShiftShow),
             _ => None,
         }
     }
@@ -53,6 +60,9 @@ impl Setting {
 pub struct Saved {
     pub active: Option<GaugeKind>,
     pub hot_swap: Option<GaugeKind>,
+    /// `None` until SHIFT SHOW is first changed: the firmware then uses
+    /// [`ShiftShow::default`].
+    pub shift_show: Option<ShiftShow>,
 }
 
 impl Saved {
@@ -61,6 +71,7 @@ impl Saved {
         match s {
             Setting::Active(k) => self.active = Some(k),
             Setting::HotSwap(k) => self.hot_swap = k,
+            Setting::ShiftShow(m) => self.shift_show = Some(m),
         }
     }
 
@@ -68,13 +79,15 @@ impl Saved {
     pub fn records(&self) -> impl Iterator<Item = Setting> {
         let active = self.active.map(Setting::Active);
         let hot_swap = self.hot_swap.map(|k| Setting::HotSwap(Some(k)));
-        active.into_iter().chain(hot_swap)
+        let shift_show = self.shift_show.map(Setting::ShiftShow);
+        active.into_iter().chain(hot_swap).chain(shift_show)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shift::ShiftShow;
     use GaugeKind::*;
 
     #[test]
@@ -98,8 +111,22 @@ mod tests {
     }
 
     #[test]
+    fn shift_show_records() {
+        use crate::shift::ShiftShow::*;
+        assert_eq!(Setting::ShiftShow(AllGauges).encode(), [0xA5, 3, 1, !1]);
+        assert_eq!(Setting::ShiftShow(TachOnly).encode(), [0xA5, 3, 2, !2]);
+        assert_eq!(Setting::ShiftShow(Off).encode(), [0xA5, 3, 3, !3]);
+        for m in crate::shift::ShiftShow::ALL {
+            assert_eq!(Setting::decode(Setting::ShiftShow(m).encode()), Some(Setting::ShiftShow(m)));
+        }
+        for r in [[0xA5, 3, 0, 0xFF], [0xA5, 3, 4, !4], [0xA5, 3, 1, 1]] {
+            assert_eq!(Setting::decode(r), None, "{r:?}");
+        }
+    }
+
+    #[test]
     fn damaged_or_unknown_records_are_skipped() {
-        for r in [[0xFF; 4], [0x5A, 1, 2, !2], [0xA5, 1, 2, 2], [0xA5, 3, 2, !2], [0xA5, 1, 0, 0xFF], [0xA5, 1, 9, !9], [0xA5, 2, 9, !9]] {
+        for r in [[0xFF; 4], [0x5A, 1, 2, !2], [0xA5, 1, 2, 2], [0xA5, 4, 2, !2], [0xA5, 1, 0, 0xFF], [0xA5, 1, 9, !9], [0xA5, 2, 9, !9]] {
             assert_eq!(Setting::decode(r), None, "{r:?}");
         }
     }
@@ -108,18 +135,24 @@ mod tests {
     fn the_last_record_of_each_kind_wins() {
         let mut saved = Saved::default();
         saved.apply(Setting::Active(Boost));
-        assert_eq!(saved, Saved { active: Some(Boost), hot_swap: None });
-        for s in [Setting::HotSwap(Some(Tach)), Setting::Active(OilTemp), Setting::HotSwap(Some(Coolant))] {
+        assert_eq!(saved, Saved { active: Some(Boost), hot_swap: None, shift_show: None });
+        for s in [
+            Setting::HotSwap(Some(Tach)),
+            Setting::ShiftShow(ShiftShow::Off),
+            Setting::Active(OilTemp),
+            Setting::ShiftShow(ShiftShow::AllGauges),
+            Setting::HotSwap(Some(Coolant)),
+        ] {
             saved.apply(s);
         }
-        assert_eq!(saved, Saved { active: Some(OilTemp), hot_swap: Some(Coolant) });
+        assert_eq!(saved, Saved { active: Some(OilTemp), hot_swap: Some(Coolant), shift_show: Some(ShiftShow::AllGauges) });
         saved.apply(Setting::HotSwap(None));
-        assert_eq!(saved, Saved { active: Some(OilTemp), hot_swap: None });
+        assert_eq!(saved, Saved { active: Some(OilTemp), hot_swap: None, shift_show: Some(ShiftShow::AllGauges) });
     }
 
     #[test]
-    fn rewriting_after_an_erase_keeps_both() {
-        let saved = Saved { active: Some(Boost), hot_swap: Some(Tach) };
+    fn rewriting_after_an_erase_keeps_everything() {
+        let saved = Saved { active: Some(Boost), hot_swap: Some(Tach), shift_show: Some(ShiftShow::Off) };
         let mut again = Saved::default();
         for s in saved.records() {
             again.apply(Setting::decode(s.encode()).unwrap());

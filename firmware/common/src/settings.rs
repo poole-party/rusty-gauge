@@ -1,4 +1,5 @@
-//! Remembers the active and hot swap gauges across power cycles.
+//! Remembers the active gauge, the hot swap choice and SHIFT SHOW across power
+//! cycles.
 //!
 //! Uses the first sector of the `nvs` partition as a tiny append-only log of
 //! 4-byte records (see [`gauge_core::saved`]). Saving programs one record (no
@@ -36,7 +37,7 @@ impl Settings {
             .filter(|p| p.len() >= SECTOR)
             .map(|p| p.offset());
         if base.is_none() {
-            log::warn!("no nvs partition; the selected gauges won't be remembered");
+            log::warn!("no nvs partition; settings won't be remembered");
         }
         Self { flash, base, next: 0, saved: Saved::default() }
     }

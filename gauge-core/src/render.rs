@@ -3,19 +3,22 @@
 //! Static parts of a gauge (grey track, ticks, numbers, labels) are drawn once
 //! into a *face* buffer when the gauge is selected. Each frame only the regions
 //! whose dynamic content changed are recomposed: copy the face, cut the lit part
-//! of the track to black, blend the lit blocks, then draw the readout and the
-//! demo badge. Every region is rebuilt from scratch, so incremental updates
-//! give exactly the same pixels as a full redraw.
+//! of the track to black, blend the lit blocks, then draw the shift dots, the
+//! readout and the demo badge. Every region is rebuilt from scratch, so
+//! incremental updates give exactly the same pixels as a full redraw.
 
+use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use crate::canvas::Canvas;
 use crate::color::{self, Color};
 use crate::dial::{self, CX, CY, rad};
 use crate::font::{self, Align, Font};
 use crate::gauges::{GaugeKind, GaugeSpec, Readout};
-use crate::geom::{Rect, SCREEN};
+use crate::geom::{Rect, Rects, SCREEN};
 use crate::raster::{self, Mask, coverage, polar};
+use crate::shift::DOTS;
 use crate::{HEIGHT, WIDTH, px, px_i};
 
 // Layout of the center area, relative to the dial center. From the top: the
@@ -32,7 +35,8 @@ const TOP_TICKS_BOTTOM: i32 = C_Y - dial::LABEL_R_MAX as i32 + font::TICK.cap_he
 /// so the digits leave as much space above them (to the top tick numbers) as
 /// below (to the top of the units).
 const READOUT_BASELINE: i32 = (TOP_TICKS_BOTTOM + UNITS_TOP + font::READOUT.cap_height) / 2;
-const NAME_BASELINE: i32 = C_Y + px_i(190.0);
+/// High enough that the widest name (INTAKE AIR) clears the shift dots.
+const NAME_BASELINE: i32 = C_Y + px_i(178.0);
 /// Units sit centered above the name, separated by this gap.
 const UNITS_GAP: i32 = px_i(25.0);
 const UNITS_BASELINE: i32 = NAME_BASELINE - font::GAUGE_NAME.cap_height - UNITS_GAP;
@@ -42,6 +46,11 @@ const UNITS_TOP: i32 = UNITS_BASELINE - font::LABEL.cap_height;
 const BADGE_GAP: f32 = px(11.0);
 const BADGE_R: f32 = px(15.0);
 const BADGE_CY: f32 = NAME_BASELINE as f32 + BADGE_GAP + BADGE_R;
+/// The shift dots sit in the gap at the bottom of the dial, on the blocks'
+/// ring, three each side of 6 o'clock: each dot's angle from it, left to right.
+const DOT_DEG: [f32; DOTS] = [36.0, 24.0, 12.0, -12.0, -24.0, -36.0];
+const DOT_RING_R: f32 = 0.5 * (dial::BLOCK_R_IN + dial::BLOCK_R_OUT);
+const DOT_R: f32 = px(10.0);
 
 /// Everything dynamic on a gauge screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,15 +60,27 @@ pub struct View {
     pub readout: Readout,
     /// Show the demo badge.
     pub demo: bool,
+    /// The shift dots' colors, left to right, where they show.
+    pub dots: Option<[Color; DOTS]>,
 }
 
 impl View {
+    /// A view without the shift dots.
     pub fn new(spec: &GaugeSpec, segment_value: Option<f32>, readout_value: Option<f32>, demo: bool) -> Self {
-        Self { lit: spec.lit(segment_value), readout: spec.format(readout_value), demo }
+        Self { lit: spec.lit(segment_value), readout: spec.format(readout_value), demo, dots: None }
+    }
+
+    /// This view with the shift dots in `dots`, or without them.
+    pub fn with_dots(self, dots: Option<[Color; DOTS]>) -> Self {
+        Self { dots, ..self }
     }
 
     fn is_lit(&self, i: usize) -> bool {
         (self.lit.0..self.lit.1).contains(&i)
+    }
+
+    fn dot(&self, i: usize) -> Option<Color> {
+        self.dots.map(|d| d[i])
     }
 }
 
@@ -70,6 +91,8 @@ pub struct Renderer {
     slices: Vec<Mask>,
     /// Per segment: the lit block.
     blocks: Vec<Mask>,
+    /// The shift dots, left to right.
+    dots: [Mask; DOTS],
     /// What is currently on screen; `None` forces a full redraw.
     shown: Option<View>,
 }
@@ -108,7 +131,11 @@ impl Renderer {
                 raster::sdf_block(rho, th, r_mid, half_h, mid, half, dial::BLOCK_CORNER)
             }));
         }
-        Self { face, face_kind: None, slices, blocks, shown: None }
+        let dots = core::array::from_fn(|i| {
+            let (cx, cy) = dot_center(i);
+            Mask::from_sdf(disc_rect(cx, cy, DOT_R), |x, y| raster::sdf_disc(x, y, cx, cy, DOT_R))
+        });
+        Self { face, face_kind: None, slices, blocks, dots, shown: None }
     }
 
     /// Renders the static face for `spec` unless it is already the current one.
@@ -125,34 +152,38 @@ impl Renderer {
         self.shown = None;
     }
 
-    /// Brings the screen up to date with `view` and returns the changed area.
-    pub fn draw(&mut self, cv: &mut Canvas, spec: &GaugeSpec, view: View) -> Rect {
+    /// Brings the screen up to date with `view` and returns the changed
+    /// areas: exactly `[SCREEN]` after a full redraw.
+    pub fn draw(&mut self, cv: &mut Canvas, spec: &GaugeSpec, view: View) -> Rects {
         self.prepare(spec);
         let dirty = match &self.shown {
             None => {
                 self.compose(cv, spec, &view, SCREEN);
-                SCREEN
+                Rects::from(SCREEN)
             }
             Some(old) => {
-                let mut dirty = Rect::EMPTY;
+                let mut regions = Rects::EMPTY;
                 for i in 0..dial::SEGMENTS {
                     if old.is_lit(i) != view.is_lit(i) {
-                        let r = self.slices[i].rect.union(&self.blocks[i].rect);
-                        self.compose(cv, spec, &view, r);
-                        dirty = dirty.union(&r);
+                        regions.add(self.slices[i].rect.union(&self.blocks[i].rect));
+                    }
+                }
+                for i in 0..DOTS {
+                    if old.dot(i) != view.dot(i) {
+                        regions.add(self.dots[i].rect);
                     }
                 }
                 if old.readout != view.readout {
-                    let r = readout_rect(&old.readout).union(&readout_rect(&view.readout));
-                    self.compose(cv, spec, &view, r);
-                    dirty = dirty.union(&r);
+                    regions.add(readout_rect(&old.readout).union(&readout_rect(&view.readout)));
                 }
                 if old.demo != view.demo {
-                    let r = badge_rect();
-                    self.compose(cv, spec, &view, r);
-                    dirty = dirty.union(&r);
+                    regions.add(badge_rect());
                 }
-                dirty
+                // Composed after merging, so overlapping regions are built once.
+                for &r in regions.as_slice() {
+                    self.compose(cv, spec, &view, r);
+                }
+                regions
             }
         };
         self.shown = Some(view);
@@ -166,32 +197,19 @@ impl Renderer {
             return;
         }
         cv.copy_rect_from(self.face, clip);
-
-        // Cut the lit stretch out of the grey track. Adjacent slice coverages
-        // sum to exactly 1 on shared edges, so summing them per pixel gives a
-        // seamless cut-out for the whole contiguous lit run.
         let lit = view.lit.0..view.lit.1;
-        let mut cut_area = Rect::EMPTY;
-        for i in lit.clone() {
-            cut_area = cut_area.union(&self.slices[i].rect.intersect(&clip));
-        }
-        if !cut_area.is_empty() {
-            let candidates: Vec<&Mask> =
-                lit.clone().map(|i| &self.slices[i]).filter(|m| m.rect.intersects(&cut_area)).collect();
-            cv.shade(cut_area, clip, |x, y| {
-                let (px, py) = (x as i32, y as i32);
-                let sum: u32 = candidates.iter().map(|m| m.at(px, py) as u32).sum();
-                (sum > 0).then_some((color::BLACK, sum.min(255) as u8))
-            });
-        }
-
+        cut_track(cv, &self.slices, lit.clone(), clip);
         for i in lit {
             let m = &self.blocks[i];
             if m.rect.intersects(&clip) {
                 cv.blend_mask(m.rect, &m.data, spec.segment_color(i), clip);
             }
         }
-
+        for (m, &c) in self.dots.iter().zip(view.dots.iter().flatten()) {
+            if m.rect.intersects(&clip) {
+                cv.blend_mask(m.rect, &m.data, c, clip);
+            }
+        }
         if readout_rect(&view.readout).intersects(&clip) {
             draw_readout(cv, &view.readout, clip);
         }
@@ -199,6 +217,63 @@ impl Renderer {
             draw_badge(cv, clip);
         }
     }
+}
+
+/// Cuts the lit stretch `lit` of `slices` out of the grey track within `clip`,
+/// down to black. Adjacent slice coverages sum to exactly 1 on shared edges,
+/// so summing them per pixel gives a seamless cut-out for the whole contiguous
+/// lit run. The sums are taken a row at a time, each slice adding only its own
+/// pixels, so the cost follows the lit track's area rather than its bounding
+/// box times the number of slices.
+fn cut_track(cv: &mut Canvas, slices: &[Mask], lit: Range<usize>, clip: Rect) {
+    let clip = clip.intersect(&cv.bounds());
+    let parts: Vec<(&Mask, Rect)> =
+        lit.map(|i| &slices[i]).map(|m| (m, m.rect.intersect(&clip))).filter(|(_, r)| !r.is_empty()).collect();
+    let area = parts.iter().fold(Rect::EMPTY, |a, (_, r)| a.union(r));
+    if area.is_empty() {
+        return;
+    }
+    let mut sums = vec![0u16; area.width() as usize];
+    for y in area.y0..area.y1 {
+        let rows = || parts.iter().filter(|(_, r)| (r.y0..r.y1).contains(&y));
+        for (m, r) in rows() {
+            let start = ((y - m.rect.y0) * m.rect.width() + (r.x0 - m.rect.x0)) as usize;
+            let cov = &m.data[start..start + r.width() as usize];
+            for (s, &c) in sums[(r.x0 - area.x0) as usize..].iter_mut().zip(cov) {
+                *s += c as u16;
+            }
+        }
+        // Blend each summed pixel once, clearing the row for the next.
+        for (_, r) in rows() {
+            for x in r.x0..r.x1 {
+                let s = &mut sums[(x - area.x0) as usize];
+                if *s > 0 {
+                    cv.blend_at(x, y, color::BLACK, (*s).min(255) as u8);
+                    *s = 0;
+                }
+            }
+        }
+    }
+}
+
+/// The center of shift dot `i`.
+fn dot_center(i: usize) -> (f32, f32) {
+    let a = rad(180.0 + DOT_DEG[i]);
+    (CX + DOT_RING_R * libm::sinf(a), CY - DOT_RING_R * libm::cosf(a))
+}
+
+/// What `pixels` shows at each shift dot's center, left to right.
+#[cfg(test)]
+pub(crate) fn dots_at(pixels: &[Color]) -> [Color; DOTS] {
+    core::array::from_fn(|i| {
+        let (x, y) = dot_center(i);
+        pixels[y as usize * WIDTH + x as usize]
+    })
+}
+
+/// The box a disc of radius `r` centered on `(cx, cy)` draws into.
+fn disc_rect(cx: f32, cy: f32, r: f32) -> Rect {
+    Rect::bounding(cx - r, cy - r, cx + r, cy + r).expand(1)
 }
 
 /// Bounding box of an annular sector, padded by two pixels.
@@ -263,14 +338,11 @@ fn draw_readout(cv: &mut Canvas, r: &Readout, clip: Rect) {
 }
 
 fn badge_rect() -> Rect {
-    Rect::bounding(CX - BADGE_R, BADGE_CY - BADGE_R, CX + BADGE_R, BADGE_CY + BADGE_R).expand(1)
+    disc_rect(CX, BADGE_CY, BADGE_R)
 }
 
 fn draw_badge(cv: &mut Canvas, clip: Rect) {
-    cv.shade(badge_rect(), clip, |x, y| {
-        let (dx, dy) = (x - CX, y - BADGE_CY);
-        Some((color::GOLD, coverage(libm::sqrtf(dx * dx + dy * dy) - BADGE_R)))
-    });
+    cv.shade(badge_rect(), clip, |x, y| Some((color::GOLD, coverage(raster::sdf_disc(x, y, CX, BADGE_CY, BADGE_R)))));
     // Center the letter's ink rather than its advance, which has more room on
     // one side than the other.
     let ink = font::LABEL.ink_rect("D", 0, 0, Align::Left);
@@ -351,7 +423,8 @@ pub fn draw_face(cv: &mut Canvas, spec: &GaugeSpec) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gauges::GaugeKind;
+    use crate::gauges::{GaugeKind, TACH};
+    use crate::shift::DIM;
     use alloc::boxed::Box;
     use alloc::vec;
 
@@ -359,11 +432,18 @@ mod tests {
         Box::leak(vec![0u16; WIDTH * HEIGHT].into_boxed_slice())
     }
 
+    fn renderer() -> Renderer {
+        Renderer::new(leak_buf())
+    }
+
+    /// The countdown's first pair lit green.
+    const FIRST_PAIR: [Color; DOTS] = [color::GREEN, DIM, DIM, DIM, DIM, color::GREEN];
+
     /// Incremental updates must leave exactly the pixels a full redraw would.
     #[test]
     fn incremental_matches_full_redraw() {
-        let mut inc = Renderer::new(leak_buf());
-        let mut full = Renderer::new(leak_buf());
+        let mut inc = renderer();
+        let mut full = renderer();
         let mut fb_inc = vec![0u16; WIDTH * HEIGHT];
         let mut fb_full = vec![0u16; WIDTH * HEIGHT];
 
@@ -371,10 +451,12 @@ mod tests {
             let (lo, hi) = (spec.min() - 5.0, spec.max() + 5.0);
             let steps = 60;
             for k in 0..=steps * 2 {
-                // Up and back down, plus a few dropouts and demo toggles.
+                // Up and back down, plus a few dropouts, demo toggles and
+                // changes of the shift dots.
                 let t = if k <= steps { k } else { 2 * steps - k } as f32 / steps as f32;
                 let v = (k % 17 != 5).then_some(lo + (hi - lo) * t);
-                let view = View::new(spec, v, v, k % 23 < 11);
+                let dots = [None, Some([DIM; DOTS]), Some(FIRST_PAIR), Some([color::GOLD; DOTS]), Some([color::RED; DOTS])][k % 5];
+                let view = View::new(spec, v, v, k % 23 < 11).with_dots(dots);
                 inc.draw(&mut Canvas::new(&mut fb_inc, WIDTH, HEIGHT), spec, view.clone());
                 full.invalidate();
                 full.draw(&mut Canvas::new(&mut fb_full, WIDTH, HEIGHT), spec, view);
@@ -384,6 +466,99 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A change of the dots alone redraws the dots that changed, each in its
+    /// own small rect.
+    #[test]
+    fn a_dot_change_redraws_only_those_dots() {
+        let mut r = renderer();
+        let mut fb = vec![0u16; WIDTH * HEIGHT];
+        let view = View::new(&TACH, Some(5000.0), Some(5000.0), false);
+        r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &TACH, view.clone().with_dots(Some([DIM; DOTS])));
+        let sorted = |rects: &[Rect]| {
+            let mut v = rects.to_vec();
+            v.sort_by_key(|q| (q.y0, q.x0));
+            v
+        };
+        let dirty = r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &TACH, view.clone().with_dots(Some(FIRST_PAIR)));
+        assert_eq!(sorted(dirty.as_slice()), sorted(&[r.dots[0].rect, r.dots[5].rect]));
+        let dirty = r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &TACH, view.with_dots(None));
+        assert_eq!(sorted(dirty.as_slice()), sorted(&r.dots.each_ref().map(|m| m.rect)));
+    }
+
+    /// The cut sums the lit slices' coverage a row at a time: it must blend
+    /// exactly what summing every lit slice at every pixel would.
+    #[test]
+    fn the_track_cut_sums_every_lit_slice() {
+        let r = renderer();
+        // A background that depends on the pixel, to catch it blended at the wrong one.
+        let under = |x: i32, y: i32| color::rgb(x as u8, y as u8, (x ^ y) as u8);
+        let clips = [SCREEN, Rect::new(px_i(30.0), px_i(100.0), px_i(260.0), px_i(410.0)), Rect::new(C_X - 3, 0, C_X + 40, px_i(60.0))];
+        for lit in [0..dial::SEGMENTS, 5..17, 29..30, 12..12] {
+            for clip in clips {
+                let mut got = vec![0u16; WIDTH * HEIGHT];
+                Canvas::new(&mut got, WIDTH, HEIGHT).shade(SCREEN, SCREEN, |x, y| Some((under(x as i32, y as i32), 255)));
+                let mut want = got.clone();
+                cut_track(&mut Canvas::new(&mut got, WIDTH, HEIGHT), &r.slices, lit.clone(), clip);
+                Canvas::new(&mut want, WIDTH, HEIGHT).shade(SCREEN, clip, |x, y| {
+                    let (px, py) = (x as i32, y as i32);
+                    let sum: u32 = lit.clone().map(|i| r.slices[i].at(px, py) as u32).sum();
+                    (sum > 0).then_some((color::BLACK, sum.min(255) as u8))
+                });
+                let diff = got.iter().zip(&want).filter(|(a, b)| a != b).count();
+                assert_eq!(diff, 0, "lit {lit:?}, clip {clip:?}: {diff} pixels differ");
+            }
+        }
+    }
+
+    /// The shift dots keep clear of every gauge's tick numbers, units and
+    /// name, of the demo badge, of every segment's slice of track and lit
+    /// block, and of each other, and stay on screen wherever the pixel shift
+    /// moves them.
+    #[test]
+    fn shift_dots_clear_the_dial() {
+        const MIN_GAP: f32 = px(8.0);
+        // From dot `i`'s disc to the box `r`.
+        let gap_to = |i: usize, r: &Rect| {
+            let (cx, cy) = dot_center(i);
+            let dx = (r.x0 as f32 - cx).max(cx - r.x1 as f32).max(0.0);
+            let dy = (r.y0 as f32 - cy).max(cy - r.y1 as f32).max(0.0);
+            libm::sqrtf(dx * dx + dy * dy) - DOT_R
+        };
+        let mut closest = f32::MAX;
+        let mut check = |what: &str, i: usize, r: &Rect| {
+            let d = gap_to(i, r);
+            closest = closest.min(d);
+            assert!(d >= MIN_GAP, "dot {i} is {d:.1} px from {what} {r:?}");
+        };
+        for spec in GaugeKind::ALL.map(GaugeKind::spec) {
+            for (what, ink) in center_items(spec, core::iter::empty()) {
+                for r in &ink {
+                    for i in 0..DOTS {
+                        check(&format!("{:?}'s {what}", spec.kind), i, r);
+                    }
+                }
+            }
+        }
+        for p in segment_pixels(&renderer()) {
+            for i in 0..DOTS {
+                check("a segment", i, &p);
+            }
+        }
+        let visible_r = CX.min(CY);
+        for i in 0..DOTS {
+            let (x, y) = dot_center(i);
+            let reach = polar(x, y, CX, CY).0 + DOT_R + crate::pixel_shift::MAX_OFFSET as f32;
+            assert!(reach <= visible_r, "dot {i} reaches {reach:.1} px from the center");
+            if i + 1 < DOTS {
+                let (nx, ny) = dot_center(i + 1);
+                let d = polar(nx, ny, x, y).0 - 2.0 * DOT_R;
+                closest = closest.min(d);
+                assert!(d >= MIN_GAP, "dots {i} and {} are {d:.1} px apart", i + 1);
+            }
+        }
+        std::println!("shift dots: {closest:.1} px from the nearest text, badge, segment or dot");
     }
 
     /// Glyph ink boxes of everything in the center of `spec`'s face that must
@@ -415,6 +590,19 @@ mod tests {
             items.push((format!("readout {:?}{}", r.major, r.minor.as_deref().unwrap_or("")), solid(glyphs)));
         }
         items
+    }
+
+    /// Every pixel some segment's slice of track or lit block covers, as a
+    /// 1×1 box.
+    fn segment_pixels(r: &Renderer) -> Vec<Rect> {
+        let mut pixels = Vec::new();
+        for m in r.slices.iter().chain(&r.blocks) {
+            let w = m.rect.width();
+            for (k, _) in m.data.iter().enumerate().filter(|&(_, &c)| c > 0) {
+                pixels.push(Rect::from_xywh(m.rect.x0 + k as i32 % w, m.rect.y0 + k as i32 / w, 1, 1));
+            }
+        }
+        pixels
     }
 
     /// Distance in pixels between two boxes (0 if they overlap).
@@ -506,18 +694,11 @@ mod tests {
             assert!(room >= 0.0, "shifted badge {reach:?} reaches {:.1} px past the panel's edge at ({x},{y})", -room);
         }
 
-        let r = Renderer::new(leak_buf());
         let mut closest = f32::MAX;
-        for (what, masks) in [("slice", &r.slices), ("block", &r.blocks)] {
-            for (i, m) in masks.iter().enumerate() {
-                let w = m.rect.width();
-                for (k, _) in m.data.iter().enumerate().filter(|&(_, &c)| c > 0) {
-                    let p = Rect::from_xywh(m.rect.x0 + k as i32 % w, m.rect.y0 + k as i32 / w, 1, 1);
-                    let d = gap(&badge_rect(), &p);
-                    closest = closest.min(d);
-                    assert!(d >= MIN_GAP, "badge {:?} is {d:.1} px from {what} {i} at {p:?}", badge_rect());
-                }
-            }
+        for p in segment_pixels(&renderer()) {
+            let d = gap(&badge_rect(), &p);
+            closest = closest.min(d);
+            assert!(d >= MIN_GAP, "badge {:?} is {d:.1} px from a segment at {p:?}", badge_rect());
         }
         std::println!("badge: {edge_room:.1} px from the panel's edge at full shift, {closest:.1} px from the nearest segment");
     }
@@ -527,7 +708,7 @@ mod tests {
         // With every segment lit, no grey track pixel may survive anywhere in
         // the track's ring, including the gap at the bottom. Only the gauge's
         // name, which is white and reaches into the ring, is skipped.
-        let mut r = Renderer::new(leak_buf());
+        let mut r = renderer();
         let mut fb = vec![0u16; WIDTH * HEIGHT];
         for spec in GaugeKind::ALL.map(GaugeKind::spec) {
             let full = spec.max() + 1.0;

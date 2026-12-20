@@ -22,6 +22,7 @@ pub mod dial;
 pub mod font;
 pub mod gauges;
 pub mod geom;
+pub mod hub;
 pub mod link;
 pub mod menu;
 pub mod mixture;

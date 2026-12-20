@@ -16,7 +16,7 @@ use gauge_core::{
     app::{App, DOUBLE_TAP_MS, Readings},
     canvas::Canvas,
     color::{self, Color},
-    gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, INTAKE_TEMP, OIL_TEMP, TACH},
+    gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, INTAKE_TEMP, MIXTURE, OIL_TEMP, TACH},
     menu::{SLIDE_MS, Target, VALUE_HOLD_MS},
     render::{Renderer, View},
     shift::{DOTS, ShiftLight, ShiftShow},
@@ -39,7 +39,7 @@ fn main() {
     // shift dots, if they show. TACH ONLY (the default) shows them on every
     // tach screen; ALL GAUGES on the others with "dots" in their name.
     type Shot = (&'static GaugeSpec, &'static str, Option<f32>, bool, Option<[Color; DOTS]>);
-    let gauge_shots: [Shot; 30] = [
+    let gauge_shots: [Shot; 36] = [
         (&OIL_TEMP, "oil_120", Some(120.0), false, None),
         (&OIL_TEMP, "oil_167", Some(167.0), false, None),
         (&OIL_TEMP, "oil_265", Some(265.0), false, None),
@@ -70,6 +70,12 @@ fn main() {
         (&INTAKE_TEMP, "intake_141", Some(141.0), false, None),
         (&INTAKE_TEMP, "intake_156", Some(156.0), false, None),
         (&INTAKE_TEMP, "intake_fault", None, false, None),
+        (&MIXTURE, "mixture_10.5", Some(10.5), false, None),
+        (&MIXTURE, "mixture_12.4", Some(12.4), false, None),
+        (&MIXTURE, "mixture_14.7", Some(14.7), false, None),
+        (&MIXTURE, "mixture_17.2", Some(17.2), false, None),
+        (&MIXTURE, "mixture_29.4", Some(29.4), false, None),
+        (&MIXTURE, "mixture_fault", None, false, None),
     ];
     for (spec, name, value, demo, dots) in gauge_shots {
         renderer.invalidate();
@@ -86,7 +92,7 @@ fn main() {
     // beside SHIFT SHOW's longer selector: it fades at its end, then scrolls
     // to show it), SHIFT SHOW stepped through OFF and ALL GAUGES back to TACH
     // ONLY, and DEMO off and on.
-    let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0) };
+    let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0), afr: Some(14.7) };
     let mut app = App::new(GaugeKind::OilTemp, None, ShiftShow::default(), leak_pixels());
     renderer.invalidate();
     app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));

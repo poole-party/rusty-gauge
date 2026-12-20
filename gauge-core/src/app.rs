@@ -40,6 +40,8 @@ pub struct Readings {
     pub rpm: Option<f32>,
     pub coolant_f: Option<f32>,
     pub intake_f: Option<f32>,
+    /// Air-fuel ratio from the hub, gasoline-equivalent.
+    pub afr: Option<f32>,
 }
 
 impl Readings {
@@ -50,6 +52,7 @@ impl Readings {
             GaugeKind::Tach => self.rpm,
             GaugeKind::Coolant => self.coolant_f,
             GaugeKind::IntakeTemp => self.intake_f,
+            GaugeKind::Mixture => self.afr,
         }
     }
 
@@ -191,6 +194,12 @@ impl App {
     /// The gauge a double tap swaps to, if one is chosen.
     pub fn hot_swap(&self) -> Option<GaugeKind> {
         self.hot_swap
+    }
+
+    /// Whether the display should be asking the hub for the mixture: its gauge
+    /// is on screen (the menu over it counts) and not the demo sweep.
+    pub fn wants_mixture(&self) -> bool {
+        self.gauge() == GaugeKind::Mixture && !self.demo
     }
 
     /// Which gauges show the shift light.
@@ -524,6 +533,21 @@ mod tests {
         app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, t)
     }
 
+    #[test]
+    fn wants_mixture_only_for_the_live_mixture_gauge() {
+        let mut rig = Rig::new(Mixture, Some(Boost));
+        assert!(rig.app.wants_mixture());
+        rig.open(); // the menu over it still counts
+        assert!(rig.app.wants_mixture());
+        rig.app.set_demo(true, rig.t);
+        assert!(!rig.app.wants_mixture());
+        let mut rig = Rig::new(Boost, Some(Mixture));
+        assert!(!rig.app.wants_mixture());
+        tap_gauge(&mut rig.app, 1_000);
+        tap_gauge(&mut rig.app, 1_100); // the double tap swaps to the mixture gauge
+        assert!(rig.app.wants_mixture());
+    }
+
     /// The first pixel where `a` and `b` differ.
     fn first_diff(a: &[Color], b: &[Color]) -> Option<(usize, usize)> {
         a.iter().zip(b).position(|(p, q)| p != q).map(|i| (i % WIDTH, i / WIDTH))
@@ -541,7 +565,7 @@ mod tests {
     impl Rig {
         fn new(active: GaugeKind, hot_swap: Option<GaugeKind>) -> Self {
             let (app, r, fb) = setup_with(active, hot_swap);
-            let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0) };
+            let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0), afr: Some(14.7) };
             Rig { app, r, fb, rd, t: 0 }
         }
 

@@ -1,6 +1,7 @@
 //! The gauges: ranges, scales, tick marks, labels, zone colors and readout
 //! formatting. Oil temp comes from an analog sensor; boost, the tachometer,
 //! coolant temperature and intake air temperature are read off the CAN bus.
+//! The mixture (air-fuel ratio) arrives from the hub.
 
 use alloc::format;
 use alloc::string::String;
@@ -15,10 +16,11 @@ pub enum GaugeKind {
     Tach,
     Coolant,
     IntakeTemp,
+    Mixture,
 }
 
 impl GaugeKind {
-    pub const ALL: [GaugeKind; 5] = [GaugeKind::OilTemp, GaugeKind::Boost, GaugeKind::Tach, GaugeKind::Coolant, GaugeKind::IntakeTemp];
+    pub const ALL: [GaugeKind; 6] = [GaugeKind::OilTemp, GaugeKind::Boost, GaugeKind::Tach, GaugeKind::Coolant, GaugeKind::IntakeTemp, GaugeKind::Mixture];
 
     pub fn spec(self) -> &'static GaugeSpec {
         match self {
@@ -27,6 +29,7 @@ impl GaugeKind {
             GaugeKind::Tach => &TACH,
             GaugeKind::Coolant => &COOLANT,
             GaugeKind::IntakeTemp => &INTAKE_TEMP,
+            GaugeKind::Mixture => &MIXTURE,
         }
     }
 
@@ -38,6 +41,7 @@ impl GaugeKind {
             GaugeKind::Tach => 3,
             GaugeKind::Coolant => 4,
             GaugeKind::IntakeTemp => 5,
+            GaugeKind::Mixture => 6,
         }
     }
 
@@ -48,6 +52,7 @@ impl GaugeKind {
             3 => Some(GaugeKind::Tach),
             4 => Some(GaugeKind::Coolant),
             5 => Some(GaugeKind::IntakeTemp),
+            6 => Some(GaugeKind::Mixture),
             _ => None,
         }
     }
@@ -87,10 +92,21 @@ pub struct Readout {
 pub const NO_READING: &str = "- -";
 const MINUS: char = '\u{2212}';
 
+/// How a gauge shows its value on the track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Indicator {
+    /// Segments lit from the anchor up to (or down to) the value.
+    Bar,
+    /// Only the segment the value falls in.
+    Marker,
+}
+
 pub struct GaugeSpec {
     pub kind: GaugeKind,
+    pub indicator: Indicator,
     pub scale: Scale,
     /// Value the bar grows from (the bottom of the range, or 0 psi for boost).
+    /// Unused by a marker.
     pub anchor: f32,
     /// Values within this distance of `anchor` light nothing, so sensor noise
     /// around 0 psi doesn't flicker the first segment.
@@ -125,6 +141,10 @@ impl GaugeSpec {
     /// Lit segment range for a reading; nothing when there is no reading.
     pub fn lit(&self, value: Option<f32>) -> (usize, usize) {
         let Some(v) = value else { return (0, 0) };
+        if self.indicator == Indicator::Marker {
+            let i = dial::segment_at(self.scale.angle(v));
+            return (i, i + 1);
+        }
         let v = if (v - self.anchor).abs() < self.deadband { self.anchor } else { v };
         let (start, end) = dial::lit_range(self.scale.angle(self.anchor), self.scale.angle(v));
         if end - start < self.min_lit {
@@ -210,6 +230,7 @@ static OIL_TICKS: [Tick; 21] = [
 
 pub static OIL_TEMP: GaugeSpec = GaugeSpec {
     kind: GaugeKind::OilTemp,
+    indicator: Indicator::Bar,
     scale: Scale { points: &[(OIL_MIN_F, dial::SWEEP_START_DEG), (OIL_MAX_F, dial::SWEEP_END_DEG)] },
     anchor: OIL_MIN_F,
     deadband: 0.0,
@@ -255,6 +276,7 @@ static BOOST_TICKS: [Tick; 17] = [
 
 pub static BOOST: GaugeSpec = GaugeSpec {
     kind: GaugeKind::Boost,
+    indicator: Indicator::Bar,
     scale: Scale {
         points: &[
             (BOOST_MIN_PSI, dial::SWEEP_START_DEG),
@@ -319,6 +341,7 @@ static TACH_TICKS: [Tick; 17] = [
 
 pub static TACH: GaugeSpec = GaugeSpec {
     kind: GaugeKind::Tach,
+    indicator: Indicator::Bar,
     scale: Scale { points: &[(0.0, dial::SWEEP_START_DEG), (TACH_MAX_RPM, dial::SWEEP_END_DEG)] },
     anchor: 0.0,
     deadband: 0.0,
@@ -371,6 +394,7 @@ static COOLANT_TICKS: [Tick; 16] = [
 
 pub static COOLANT: GaugeSpec = GaugeSpec {
     kind: GaugeKind::Coolant,
+    indicator: Indicator::Bar,
     scale: Scale { points: &[(COOLANT_MIN_F, dial::SWEEP_START_DEG), (COOLANT_MAX_F, dial::SWEEP_END_DEG)] },
     anchor: COOLANT_MIN_F,
     deadband: 0.0,
@@ -428,6 +452,7 @@ static INTAKE_TICKS: [Tick; 16] = [
 
 pub static INTAKE_TEMP: GaugeSpec = GaugeSpec {
     kind: GaugeKind::IntakeTemp,
+    indicator: Indicator::Bar,
     scale: Scale { points: &[(INTAKE_MIN_F, dial::SWEEP_START_DEG), (INTAKE_MAX_F, dial::SWEEP_END_DEG)] },
     anchor: INTAKE_MIN_F,
     deadband: 0.0,
@@ -441,9 +466,108 @@ pub static INTAKE_TEMP: GaugeSpec = GaugeSpec {
     zone_color: intake_zone,
 };
 
+// ---------------------------------------------------------------------------
+// Mixture: 10–20 AFR (gasoline-equivalent), the engine computer's front
+// wideband sensor, polled over the car's bus by the hub. A single marker
+// segment shows where the mixture is, not a bar: what matters is where it sits
+// between rich and lean, not how far it has come from the bottom. That is 1/3
+// AFR per segment, so every threshold falls on a segment boundary. The marker
+// is azure below 11 (rich, past what an engine makes power at), green from 11
+// to 13 (power), white from 13 to 16 (cruise, with stoichiometric 14.7 in the
+// middle) and gold from 16 (lean). There is no red zone: fuel cut on every lift
+// reads far past the top of the scale, and it is the lean reading seen most,
+// so red would flash on every shift. The lean warning for a mixture that is
+// lean under boost is a separate alert.
+
+pub const MIXTURE_MIN_AFR: f32 = 10.0;
+pub const MIXTURE_MAX_AFR: f32 = 20.0;
+pub const MIXTURE_POWER_AFR: f32 = 11.0;
+pub const MIXTURE_CRUISE_AFR: f32 = 13.0;
+pub const MIXTURE_LEAN_AFR: f32 = 16.0;
+
+fn mixture_zone(_: &GaugeSpec, start: f32) -> Color {
+    // Small tolerance so a segment starting exactly on a threshold counts as in it.
+    let v = start + 0.01;
+    if v >= MIXTURE_LEAN_AFR {
+        color::GOLD
+    } else if v >= MIXTURE_CRUISE_AFR {
+        color::WHITE
+    } else if v >= MIXTURE_POWER_AFR {
+        color::GREEN
+    } else {
+        color::AZURE
+    }
+}
+
+/// Numbered every 2 AFR, with short ticks on the odd ones between.
+static MIXTURE_TICKS: [Tick; 11] = [
+    major(10.0, "10"),
+    minor(11.0),
+    major(12.0, "12"),
+    minor(13.0),
+    major(14.0, "14"),
+    minor(15.0),
+    major(16.0, "16"),
+    minor(17.0),
+    major(18.0, "18"),
+    minor(19.0),
+    major(20.0, "20"),
+];
+
+pub static MIXTURE: GaugeSpec = GaugeSpec {
+    kind: GaugeKind::Mixture,
+    indicator: Indicator::Marker,
+    scale: Scale { points: &[(MIXTURE_MIN_AFR, dial::SWEEP_START_DEG), (MIXTURE_MAX_AFR, dial::SWEEP_END_DEG)] },
+    anchor: MIXTURE_MIN_AFR,
+    deadband: 0.0,
+    min_lit: 0,
+    ticks: &MIXTURE_TICKS,
+    bottom_label: "MIXTURE",
+    units: "AFR",
+    readout: ReadoutStyle::Decimal,
+    zone_color: mixture_zone,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixture_marker_lights_one_segment() {
+        let s = &MIXTURE;
+        assert_eq!(s.lit(None), (0, 0));
+        assert_eq!(s.lit(Some(9.0)), (0, 1)); // below the scale: parked on the first
+        assert_eq!(s.lit(Some(10.0)), (0, 1));
+        assert_eq!(s.lit(Some(11.0)), (3, 4)); // a whole AFR starts a segment
+        assert_eq!(s.lit(Some(13.0)), (9, 10));
+        assert_eq!(s.lit(Some(14.7)), (14, 15));
+        assert_eq!(s.lit(Some(15.0)), (15, 16));
+        assert_eq!(s.lit(Some(20.0)), (29, 30));
+        assert_eq!(s.lit(Some(29.4)), (29, 30)); // fuel cut
+    }
+
+    #[test]
+    fn mixture_zones_fall_on_segment_boundaries() {
+        let s = &MIXTURE;
+        // 10 AFR over 30 segments: segment i starts at 10 + i/3.
+        assert_eq!(s.segment_color(2), color::AZURE); // 10.67
+        assert_eq!(s.segment_color(3), color::GREEN); // 11
+        assert_eq!(s.segment_color(8), color::GREEN); // 12.67
+        assert_eq!(s.segment_color(9), color::WHITE); // 13
+        assert_eq!(s.segment_color(17), color::WHITE); // 15.67
+        assert_eq!(s.segment_color(18), color::GOLD); // 16
+        assert_eq!(s.segment_color(29), color::GOLD);
+    }
+
+    #[test]
+    fn mixture_reads_out_in_tenths() {
+        let r = MIXTURE.format(Some(14.7));
+        assert_eq!((r.major.as_str(), r.minor.as_deref()), ("14", Some(".7")));
+        let r = MIXTURE.format(Some(29.4));
+        assert_eq!((r.major.as_str(), r.minor.as_deref()), ("29", Some(".4")));
+        assert_eq!((MIXTURE.bottom_label, MIXTURE.units), ("MIXTURE", "AFR"));
+        assert_eq!((GaugeKind::Mixture.to_u8(), GaugeKind::from_u8(6)), (6, Some(GaugeKind::Mixture)));
+    }
 
     #[test]
     fn oil_zones_change_at_thresholds() {

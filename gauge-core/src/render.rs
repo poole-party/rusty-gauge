@@ -637,6 +637,8 @@ mod tests {
                 let (lo, hi) = (decode(0), decode(can::INTAKE_INVALID - 1));
                 (libm::floorf(lo) as i32..=libm::ceilf(hi) as i32).map(|f| Some(f as f32)).collect()
             }
+            // The hub's AFR comes from a 16-bit lambda: far past the scale, up to 29.4 on a fuel cut.
+            GaugeKind::Mixture => (0..=294).map(|t| Some(t as f32 / 10.0)).collect(),
             GaugeKind::OilTemp | GaugeKind::Tach => Vec::new(),
         }
     }

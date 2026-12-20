@@ -1,4 +1,4 @@
-//! Firmware shared by every rusty-gauge board: the frame loop, the sensor, CAN
+//! Firmware shared by every rusty-gauge board: the frame loop, the CAN
 //! and touch tasks, the settings store, and drivers for the chips the boards
 //! use.
 //!
@@ -18,7 +18,6 @@ pub mod can;
 pub mod co5300;
 pub mod cst820;
 pub mod cst9217;
-pub mod esp_adc;
 pub mod gauge_loop;
 pub mod i2c;
 pub mod panel;

@@ -11,8 +11,7 @@
 //! the AXP2101 (0x34), both left at their power-on defaults.
 //!
 //! Wiring, on the 8-pin header:
-//! - Oil temp: thermistor from 3V3 to GPIO16, 4.7 kΩ from GPIO16 to GND (read
-//!   with the ESP32's own ADC2; the rail isn't measured, 3.30 V is assumed).
+//! - The oil temperature probe is on the hub, not here.
 //! - CAN: the transceiver's RXD to GPIO44 (marked RXD).
 //!
 //! Features:
@@ -41,7 +40,6 @@ use esp_hal::{
     clock::CpuClock,
     gpio::{Input, InputConfig, Level, Output, OutputConfig, Pull},
     i2c::master::{self as i2c, I2c},
-    peripherals::GPIO16,
     psram::{Psram, PsramConfig, PsramMode, SpiRamFreq},
     rng::{Trng, TrngSource},
     spi::{
@@ -54,7 +52,7 @@ use esp_hal::{
 use esp_storage::FlashStorage;
 use gauge_core::pixel_shift::PixelShift;
 use gauge_firmware::{
-    can, co5300::Co5300Panel, esp_adc::EspAdc2, gauge_loop::Options, i2c::I2cBus, sensors, settings::Settings,
+    can, co5300::Co5300Panel, gauge_loop::Options, i2c::I2cBus, settings::Settings,
 };
 use log::info;
 use static_cell::StaticCell;
@@ -132,8 +130,7 @@ async fn main(spawner: Spawner) -> ! {
     // different starting point each boot. Without an entropy source (no
     // radio here) the RNG is only pseudo-random and could give the same start
     // every boot, so the TRNG source runs on ADC1 just long enough for the
-    // seed. It ends before ADC2 is set up below, since the two ADCs share the
-    // SAR controller.
+    // seed.
     let seed = {
         let _entropy = TrngSource::new(peripherals.RNG, peripherals.ADC1);
         let trng = Trng::try_new().expect("TRNG source is running");
@@ -146,10 +143,6 @@ async fn main(spawner: Spawner) -> ! {
     let touch_int = Input::new(peripherals.GPIO11, InputConfig::default().with_pull(Pull::Up));
     spawner.spawn(touch::touch_task(I2cDevice::new(bus), touch_reset, touch_int).expect("spawn touch task"));
 
-    // Oil temperature through ADC2.
-    let adc = EspAdc2::new(peripherals.ADC2, peripherals.GPIO16);
-    spawner.spawn(sensor_task(adc).expect("spawn sensor task"));
-
     // Engine RPM, coolant and intake air temperature, and boost from the CAN bus.
     spawner.spawn(can::can_task(can::start(peripherals.TWAI0, peripherals.GPIO44)).expect("spawn CAN task"));
 
@@ -159,11 +152,4 @@ async fn main(spawner: Spawner) -> ! {
         scroll_bench: cfg!(feature = "scroll-bench"),
     };
     gauge_firmware::gauge_loop::run(&mut panel, settings, saved, opts).await
-}
-
-/// Samples the sensors through ADC2. Embassy tasks can't be generic, so each
-/// board wraps the shared loop for its own sensor source.
-#[embassy_executor::task]
-async fn sensor_task(adc: EspAdc2<GPIO16<'static>>) {
-    sensors::run(adc).await
 }

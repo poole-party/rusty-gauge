@@ -7,10 +7,9 @@
 //! port before the RGB stream starts.
 //!
 //! Wiring:
-//! - Sensors: an ADS1115 on the 4-pin I2C connector (SDA GPIO15, SCL GPIO7),
-//!   because this board has no free analog pins. It answers at 0x48 (ADDR to
-//!   GND). The bus also carries the touch controller (0x15), the I/O expander
-//!   (0x20), the RTC (0x51) and the IMU (0x6B).
+//! - The oil temperature probe is on the hub, not here. The I2C bus (SDA GPIO15,
+//!   SCL GPIO7) carries the touch controller (0x15), the I/O expander (0x20),
+//!   the RTC (0x51) and the IMU (0x6B).
 //! - CAN: the transceiver's RXD to GPIO44 (marked RXD on the 12-pin header).
 //!   GPIO44 is the UART0 receive pin, an input at boot, so the boot ROM never
 //!   drives it.
@@ -56,7 +55,6 @@ use gauge_firmware::{
     gauge_loop::Options,
     i2c::I2cBus,
     rgb::{self as display, Display},
-    sensors::{self, Ads1115},
     settings::Settings,
     tca9554::Tca9554,
     touch,
@@ -175,9 +173,6 @@ async fn main(spawner: Spawner) -> ! {
     let touch_int = Input::new(peripherals.GPIO16, InputConfig::default().with_pull(Pull::Up));
     spawner.spawn(touch_task(Cst820::new(I2cDevice::new(bus)), touch_int).expect("spawn touch task"));
 
-    // Oil temperature through the ADS1115.
-    spawner.spawn(sensor_task(Ads1115::new(I2cDevice::new(bus), Ads1115::DEFAULT_ADDR)).expect("spawn sensor task"));
-
     // Engine RPM, coolant and intake air temperature, and boost from the CAN bus.
     spawner.spawn(can::can_task(can::start(peripherals.TWAI0, peripherals.GPIO44)).expect("spawn CAN task"));
 
@@ -194,11 +189,4 @@ async fn main(spawner: Spawner) -> ! {
 #[embassy_executor::task]
 async fn touch_task(touch: Cst820, int: Input<'static>) {
     touch::run(touch, int).await
-}
-
-/// Samples the sensors through the ADS1115 (the shared loop, wrapped for the
-/// same reason as `touch_task`).
-#[embassy_executor::task]
-async fn sensor_task(adc: Ads1115) {
-    sensors::run(adc).await
 }

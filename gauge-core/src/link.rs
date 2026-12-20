@@ -172,6 +172,12 @@ pub const PRESENT_AFTER: u8 = 3;
 pub const HEARTBEAT_GAP_MS: u64 = 300;
 /// The hub is lost once its last valid heartbeat is this old.
 pub const HUB_LOST_MS: u64 = 1_000;
+/// No transmitting this soon after the display boots. A TPS3840 holds the transceiver's Rs high
+/// (standby: its driver off, its receiver on) for about 6.2 s after power-up, with a 10 µF CT
+/// capacitor. Any request in that window fails, and the failure would latch until the gauge leaves
+/// the screen. 8 s covers the hold, about 20 % capacitor tolerance and the bootloader's head start
+/// on the app's clock. A change to the CT capacitor needs a change here.
+pub const POWER_UP_HOLD_MS: u64 = 8_000;
 
 /// What a frame or a tick changed, for the display's log and its gauge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +206,7 @@ pub enum Event {
 /// - Only while the mixture gauge is on screen. After a send is aborted ([`transmit_failed`]) it
 ///   stays silent until the gauge leaves the screen and comes back, so a flapping hub can't restart
 ///   a failing transmitter.
+/// - Not before [`POWER_UP_HOLD_MS`] after boot, while the transceiver can't transmit anyway.
 /// - Another protocol version counts as absent: its frames can't be trusted.
 ///
 /// [`transmit_failed`]: DisplayLink::transmit_failed
@@ -291,13 +298,13 @@ impl DisplayLink {
     }
 
     /// Whether the controller may leave listen-only mode. Call it with whether the mixture gauge is
-    /// on screen: false clears a transmit failure and the request schedule.
-    pub fn transmitting(&mut self, mixture_shown: bool) -> bool {
+    /// on screen (false clears a transmit failure and the request schedule) and the time since boot.
+    pub fn transmitting(&mut self, mixture_shown: bool, now_ms: u64) -> bool {
         if !mixture_shown {
             self.failed = false;
             self.next_request_ms = None;
         }
-        self.active = self.present && !self.locked && mixture_shown && !self.failed;
+        self.active = now_ms >= POWER_UP_HOLD_MS && self.present && !self.locked && mixture_shown && !self.failed;
         if !self.active {
             self.next_request_ms = None;
         }
@@ -306,9 +313,9 @@ impl DisplayLink {
 
     /// Whether to send a request now: at once on starting to transmit, then every [`REQUEST_PERIOD_MS`].
     /// Only true while the last [`transmitting`](DisplayLink::transmitting) said yes, and the hub is
-    /// still present and the car lock still open.
+    /// still present, the car lock still open and the power-up hold over.
     pub fn request_due(&mut self, now_ms: u64) -> bool {
-        if !(self.active && self.present && !self.locked && !self.failed) {
+        if !(self.active && now_ms >= POWER_UP_HOLD_MS && self.present && !self.locked && !self.failed) {
             return false;
         }
         if self.next_request_ms.is_some_and(|next| now_ms < next) {
@@ -389,6 +396,9 @@ mod tests {
         l.receive(HEARTBEAT_ID, &HB, t)
     }
 
+    /// The start of the transmit tests' timelines: the end of the power-up hold.
+    const T0: u64 = POWER_UP_HOLD_MS;
+
     #[test]
     fn the_hub_is_present_after_three_heartbeats_in_a_row() {
         let mut l = DisplayLink::new();
@@ -421,15 +431,15 @@ mod tests {
     #[test]
     fn a_gap_over_300_ms_keeps_a_present_hub_present() {
         let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, t); }
-        assert_eq!(l.tick(599), Event::None);
-        assert_eq!(hb(&mut l, 600), Event::None); // 400 ms gap
-        assert!(l.hub_present() && l.transmitting(true));
+        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        assert_eq!(l.tick(T0 + 599), Event::None);
+        assert_eq!(hb(&mut l, T0 + 600), Event::None); // 400 ms gap
+        assert!(l.hub_present() && l.transmitting(true, T0 + 600));
         // bad frames break the streak silently too
-        l.receive(HEARTBEAT_ID, &HB[..7], 700);
+        l.receive(HEARTBEAT_ID, &HB[..7], T0 + 700);
         assert!(l.hub_present());
         // but the 1 s rule still applies, from the last valid heartbeat
-        assert_eq!(l.tick(1_600), Event::HubLost);
+        assert_eq!(l.tick(T0 + 1_600), Event::HubLost);
     }
 
     #[test]
@@ -504,20 +514,20 @@ mod tests {
     #[test]
     fn a_foreign_id_locks_out_transmitting_for_good() {
         let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, t); }
-        assert_eq!(l.receive(0x200, &[0; 8], 250), Event::CarFramesSeen(0x200));
-        assert_eq!(l.receive(0x4FE, &[0; 8], 260), Event::None); // reported once
-        for t in [300, 400, 500] { hb(&mut l, t); }
-        assert!(l.car_locked() && !l.transmitting(true));
+        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        assert_eq!(l.receive(0x200, &[0; 8], T0 + 250), Event::CarFramesSeen(0x200));
+        assert_eq!(l.receive(0x4FE, &[0; 8], T0 + 260), Event::None); // reported once
+        for t in [300, 400, 500] { hb(&mut l, T0 + t); }
+        assert!(l.car_locked() && !l.transmitting(true, T0 + 500));
     }
 
     #[test]
     fn a_foreign_id_stops_requests_already_going_out() {
         let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, t); }
-        assert!(l.transmitting(true) && l.request_due(200));
-        l.receive(0x340, &[0; 8], 210);
-        assert!(!l.request_due(400));
+        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        assert!(l.transmitting(true, T0 + 200) && l.request_due(T0 + 200));
+        l.receive(0x340, &[0; 8], T0 + 210);
+        assert!(!l.request_due(T0 + 400));
     }
 
     #[test]
@@ -532,44 +542,73 @@ mod tests {
     #[test]
     fn transmits_only_with_the_hub_present_and_the_mixture_shown() {
         let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, t); }
-        assert!(l.transmitting(true));
-        assert!(!l.transmitting(false));
-        l.tick(1_300);
-        assert!(!l.transmitting(true));
+        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        assert!(l.transmitting(true, T0 + 200));
+        assert!(!l.transmitting(false, T0 + 200));
+        l.tick(T0 + 1_300);
+        assert!(!l.transmitting(true, T0 + 1_300));
     }
 
     #[test]
     fn no_heartbeat_no_transmit_even_with_mixture_shown() {
         let mut l = DisplayLink::new();
         for (t, id) in [(0, can::RPM_ID), (10, can::MAP_ID), (20, can::COOLANT_ID)] {
-            l.receive(id, &[0; 8], t);
+            l.receive(id, &[0; 8], T0 + t);
         }
-        assert!(!l.transmitting(true));
-        assert!(!l.request_due(30));
+        assert!(!l.transmitting(true, T0 + 30));
+        assert!(!l.request_due(T0 + 30));
     }
 
     #[test]
     fn requests_go_out_every_100_ms_while_transmitting() {
         let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, t); }
-        assert!(l.transmitting(true));
-        assert!(l.request_due(200));
-        assert!(!l.request_due(299));
-        assert!(l.request_due(300));
+        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        assert!(l.transmitting(true, T0 + 200));
+        assert!(l.request_due(T0 + 200));
+        assert!(!l.request_due(T0 + 299));
+        assert!(l.request_due(T0 + 300));
     }
 
     #[test]
     fn a_transmit_failure_clears_only_when_the_gauge_leaves() {
         let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, t); }
-        assert!(l.transmitting(true));
+        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        assert!(l.transmitting(true, T0 + 200));
         l.transmit_failed();
-        assert!(!l.transmitting(true));
-        l.tick(1_300); // the hub lost...
-        for t in [1_400, 1_500, 1_600] { hb(&mut l, t); } // ...and found again
-        assert!(!l.transmitting(true));
-        assert!(!l.transmitting(false)); // the gauge leaves
-        assert!(l.transmitting(true)); // and comes back
+        assert!(!l.transmitting(true, T0 + 200));
+        l.tick(T0 + 1_300); // the hub lost...
+        for t in [1_400, 1_500, 1_600] { hb(&mut l, T0 + t); } // ...and found again
+        assert!(!l.transmitting(true, T0 + 1_600));
+        assert!(!l.transmitting(false, T0 + 1_600)); // the gauge leaves
+        assert!(l.transmitting(true, T0 + 1_600)); // and comes back
+    }
+
+    #[test]
+    fn nothing_goes_out_during_the_power_up_hold() {
+        let mut l = DisplayLink::new();
+        for t in [300, 200, 100] { hb(&mut l, POWER_UP_HOLD_MS - t); }
+        assert!(l.hub_present());
+        assert!(!l.transmitting(true, POWER_UP_HOLD_MS - 1));
+        assert!(!l.request_due(POWER_UP_HOLD_MS - 1));
+        assert!(l.transmitting(true, POWER_UP_HOLD_MS));
+        // request_due checks the hold itself too
+        assert!(!l.request_due(POWER_UP_HOLD_MS - 1));
+        assert!(l.request_due(POWER_UP_HOLD_MS));
+    }
+
+    #[test]
+    fn a_hub_found_during_the_hold_gets_requests_once_it_ends() {
+        let mut l = DisplayLink::new();
+        // The mixture gauge up from boot, the hub found at 200 ms and kept by its heartbeats.
+        for t in (0..POWER_UP_HOLD_MS).step_by(100) {
+            hb(&mut l, t);
+            assert_eq!(l.tick(t), Event::None);
+            assert!(!l.transmitting(true, t) && !l.request_due(t), "at {t} ms");
+        }
+        assert!(l.hub_present());
+        hb(&mut l, POWER_UP_HOLD_MS);
+        // No gauge switch needed: the hold latches nothing.
+        assert!(l.transmitting(true, POWER_UP_HOLD_MS));
+        assert!(l.request_due(POWER_UP_HOLD_MS));
     }
 }

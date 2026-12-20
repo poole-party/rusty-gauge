@@ -19,6 +19,9 @@
 //!   display stays silent until power-off.
 //! - the mixture gauge is on screen, not in demo mode, and no request has
 //!   failed since it came up.
+//! - 8 s have passed since boot, so the transceiver's power-up hold (below) is
+//!   over: a request during it would fail, and stop requests until the gauge
+//!   comes back.
 //! - the board has a transmit pin (the 2.1" built with `uart-log` has none).
 //!
 //! Then it runs in normal mode and sends the mixture request every 100 ms. A
@@ -354,7 +357,7 @@ pub async fn can_task(mut pins: CanPins) {
         // frame in flight.
         let shown = MIXTURE_SHOWN.load(Ordering::Relaxed);
         loop {
-            let transmit = !bus_off && link.transmitting(shown) && has_tx;
+            let transmit = !bus_off && link.transmitting(shown, now_ms) && has_tx;
             if transmit != normal {
                 // The old controller goes first: the new one needs TWAI0.
                 if normal {

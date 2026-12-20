@@ -179,7 +179,7 @@ pub enum Event {
     None,
     /// The third heartbeat in a row arrived.
     HubFound,
-    /// The hub went quiet (a gap, or no heartbeat for [`HUB_LOST_MS`]).
+    /// A present hub sent no valid heartbeat for [`HUB_LOST_MS`], or one of another protocol version after the first.
     HubLost,
     /// The first heartbeat of another protocol version. It counts as absent; later ones report nothing.
     WrongVersion(u8),
@@ -244,24 +244,26 @@ impl DisplayLink {
                     }
                     Event::None
                 } else {
-                    // A late heartbeat starts the count again, and takes a present hub with it.
+                    // A late heartbeat starts the count again. A present hub stays present until 1 s of silence.
                     self.streak = 1;
-                    self.lose()
+                    Event::None
                 }
             }
             Err(BadHeartbeat::Version(v)) => {
                 self.streak = 0;
-                self.present = false;
-                if self.version_reported {
-                    Event::None
-                } else {
+                let was = core::mem::take(&mut self.present);
+                if !self.version_reported {
                     self.version_reported = true;
                     Event::WrongVersion(v)
+                } else if was {
+                    Event::HubLost
+                } else {
+                    Event::None
                 }
             }
             Err(_) => {
                 self.streak = 0;
-                self.lose()
+                Event::None
             }
         }
     }
@@ -417,12 +419,29 @@ mod tests {
     }
 
     #[test]
-    fn a_gap_over_300_ms_drops_a_present_hub_too() {
+    fn a_gap_over_300_ms_keeps_a_present_hub_present() {
         let mut l = DisplayLink::new();
         for t in [0, 100, 200] { hb(&mut l, t); }
-        assert_eq!(hb(&mut l, 501), Event::HubLost);
-        assert!(!l.hub_present() && !l.transmitting(true));
-        assert_eq!(l.tick(2_000), Event::None); // already reported
+        assert_eq!(l.tick(599), Event::None);
+        assert_eq!(hb(&mut l, 600), Event::None); // 400 ms gap
+        assert!(l.hub_present() && l.transmitting(true));
+        // bad frames break the streak silently too
+        l.receive(HEARTBEAT_ID, &HB[..7], 700);
+        assert!(l.hub_present());
+        // but the 1 s rule still applies, from the last valid heartbeat
+        assert_eq!(l.tick(1_600), Event::HubLost);
+    }
+
+    #[test]
+    fn a_later_wrong_version_reports_a_present_hub_lost() {
+        let mut l = DisplayLink::new();
+        let v2 = [0x52, 0x47, 0x02, 0, 0, 0, 0, 0];
+        for t in [0, 100, 200] { hb(&mut l, t); }
+        assert_eq!(l.receive(HEARTBEAT_ID, &v2, 300), Event::WrongVersion(2));
+        for t in [400, 500, 600] { hb(&mut l, t); }
+        assert!(l.hub_present());
+        assert_eq!(l.receive(HEARTBEAT_ID, &v2, 700), Event::HubLost);
+        assert!(!l.hub_present());
     }
 
     #[test]

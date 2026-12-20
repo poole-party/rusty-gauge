@@ -35,52 +35,55 @@ fn main() {
     let mut fb = vec![0u16; WIDTH * HEIGHT];
     let mut shots: Vec<(String, Vec<u16>)> = Vec::new();
 
-    // Each: the gauge, the file name, the value, the demo badge, and the
-    // shift dots, if they show. TACH ONLY (the default) shows them on every
-    // tach screen; ALL GAUGES on the others with "dots" in their name.
-    type Shot = (&'static GaugeSpec, &'static str, Option<f32>, bool, Option<[Color; DOTS]>);
-    let gauge_shots: [Shot; 36] = [
-        (&OIL_TEMP, "oil_120", Some(120.0), false, None),
-        (&OIL_TEMP, "oil_167", Some(167.0), false, None),
-        (&OIL_TEMP, "oil_265", Some(265.0), false, None),
-        (&OIL_TEMP, "oil_300", Some(300.0), false, None),
-        (&OIL_TEMP, "oil_fault", None, false, None),
-        (&BOOST, "boost_-15", Some(-15.0), false, None),
-        (&BOOST, "boost_-5.2", Some(-5.2), false, None),
-        (&BOOST, "boost_0", Some(0.0), false, None),
-        (&BOOST, "boost_4.5", Some(4.5), false, None),
-        (&BOOST, "boost_4.5_dots", Some(4.5), false, Some(dots(Some(6450.0)))),
-        (&BOOST, "boost_10", Some(10.0), false, None),
-        (&BOOST, "boost_demo", Some(-12.4), true, None),
-        (&TACH, "tach_850", Some(850.0), false, Some(dots(Some(850.0)))),
-        (&TACH, "tach_4200", Some(4200.0), false, Some(dots(Some(4200.0)))),
-        (&TACH, "tach_5600", Some(5600.0), false, Some(dots(Some(5600.0)))),
-        (&TACH, "tach_6450", Some(6450.0), false, Some(dots(Some(6450.0)))),
-        (&TACH, "tach_7000", Some(7000.0), false, Some(dots(Some(7000.0)))),
-        (&TACH, "tach_7300", Some(7300.0), false, Some(dots(Some(7300.0)))),
-        (&TACH, "tach_fault", None, false, Some(dots(None))),
-        (&COOLANT, "coolant_95", Some(95.0), false, None),
-        (&COOLANT, "coolant_197", Some(197.0), false, None),
-        (&COOLANT, "coolant_197_dots", Some(197.0), false, Some(dots(Some(5000.0)))),
-        (&COOLANT, "coolant_228", Some(228.0), false, None),
-        (&COOLANT, "coolant_246", Some(246.0), false, None),
-        (&INTAKE_TEMP, "intake_45", Some(45.0), false, None),
-        (&INTAKE_TEMP, "intake_97", Some(97.0), false, None),
-        (&INTAKE_TEMP, "intake_97_dots", Some(97.0), false, Some(dots(Some(5900.0)))),
-        (&INTAKE_TEMP, "intake_141", Some(141.0), false, None),
-        (&INTAKE_TEMP, "intake_156", Some(156.0), false, None),
-        (&INTAKE_TEMP, "intake_fault", None, false, None),
-        (&MIXTURE, "mixture_10.5", Some(10.5), false, None),
-        (&MIXTURE, "mixture_12.4", Some(12.4), false, None),
-        (&MIXTURE, "mixture_14.7", Some(14.7), false, None),
-        (&MIXTURE, "mixture_17.2", Some(17.2), false, None),
-        (&MIXTURE, "mixture_29.4", Some(29.4), false, None),
-        (&MIXTURE, "mixture_fault", None, false, None),
+    // Each: the gauge, the file name, the value, the demo badge, the
+    // shift dots, if they show, and the lean warning. TACH ONLY (the default)
+    // shows the dots on every tach screen; ALL GAUGES on the others with
+    // "dots" in their name.
+    type Shot = (&'static GaugeSpec, &'static str, Option<f32>, bool, Option<[Color; DOTS]>, bool);
+    let gauge_shots: [Shot; 38] = [
+        (&OIL_TEMP, "oil_120", Some(120.0), false, None, false),
+        (&OIL_TEMP, "oil_167", Some(167.0), false, None, false),
+        (&OIL_TEMP, "oil_265", Some(265.0), false, None, false),
+        (&OIL_TEMP, "oil_300", Some(300.0), false, None, false),
+        (&OIL_TEMP, "oil_fault", None, false, None, false),
+        (&BOOST, "boost_-15", Some(-15.0), false, None, false),
+        (&BOOST, "boost_-5.2", Some(-5.2), false, None, false),
+        (&BOOST, "boost_0", Some(0.0), false, None, false),
+        (&BOOST, "boost_4.5", Some(4.5), false, None, false),
+        (&BOOST, "boost_4.5_dots", Some(4.5), false, Some(dots(Some(6450.0))), false),
+        (&BOOST, "boost_10", Some(10.0), false, None, false),
+        (&BOOST, "boost_demo", Some(-12.4), true, None, false),
+        (&TACH, "tach_850", Some(850.0), false, Some(dots(Some(850.0))), false),
+        (&TACH, "tach_4200", Some(4200.0), false, Some(dots(Some(4200.0))), false),
+        (&TACH, "tach_5600", Some(5600.0), false, Some(dots(Some(5600.0))), false),
+        (&TACH, "tach_6450", Some(6450.0), false, Some(dots(Some(6450.0))), false),
+        (&TACH, "tach_7000", Some(7000.0), false, Some(dots(Some(7000.0))), false),
+        (&TACH, "tach_7300", Some(7300.0), false, Some(dots(Some(7300.0))), false),
+        (&TACH, "tach_fault", None, false, Some(dots(None)), false),
+        (&COOLANT, "coolant_95", Some(95.0), false, None, false),
+        (&COOLANT, "coolant_197", Some(197.0), false, None, false),
+        (&COOLANT, "coolant_197_dots", Some(197.0), false, Some(dots(Some(5000.0))), false),
+        (&COOLANT, "coolant_228", Some(228.0), false, None, false),
+        (&COOLANT, "coolant_246", Some(246.0), false, None, false),
+        (&INTAKE_TEMP, "intake_45", Some(45.0), false, None, false),
+        (&INTAKE_TEMP, "intake_97", Some(97.0), false, None, false),
+        (&INTAKE_TEMP, "intake_97_dots", Some(97.0), false, Some(dots(Some(5900.0))), false),
+        (&INTAKE_TEMP, "intake_141", Some(141.0), false, None, false),
+        (&INTAKE_TEMP, "intake_156", Some(156.0), false, None, false),
+        (&INTAKE_TEMP, "intake_fault", None, false, None, false),
+        (&MIXTURE, "mixture_10.5", Some(10.5), false, None, false),
+        (&MIXTURE, "mixture_12.4", Some(12.4), false, None, false),
+        (&MIXTURE, "mixture_14.7", Some(14.7), false, None, false),
+        (&MIXTURE, "mixture_17.2", Some(17.2), false, None, false),
+        (&MIXTURE, "mixture_29.4", Some(29.4), false, None, false),
+        (&MIXTURE, "mixture_fault", None, false, None, false),
+        (&MIXTURE, "mixture_12.8_warning", Some(12.8), false, None, true),
+        (&MIXTURE, "mixture_demo_warning", Some(20.0), true, None, true),
     ];
-    for (spec, name, value, demo, dots) in gauge_shots {
+    for (spec, name, value, demo, dots, warning) in gauge_shots {
         renderer.invalidate();
         let mut cv = Canvas::new(&mut fb, WIDTH, HEIGHT);
-        renderer.draw(&mut cv, spec, View::new(spec, value, value, demo).with_dots(dots));
+        renderer.draw(&mut cv, spec, View::new(spec, value, value, demo).with_dots(dots).with_warning(warning));
         shots.push((name.to_string(), fb.clone()));
     }
 

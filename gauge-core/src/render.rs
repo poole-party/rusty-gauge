@@ -62,12 +62,14 @@ pub struct View {
     pub demo: bool,
     /// The shift dots' colors, left to right, where they show.
     pub dots: Option<[Color; DOTS]>,
+    /// Light every segment that isn't lit red.
+    pub warning: bool,
 }
 
 impl View {
     /// A view without the shift dots.
     pub fn new(spec: &GaugeSpec, segment_value: Option<f32>, readout_value: Option<f32>, demo: bool) -> Self {
-        Self { lit: spec.lit(segment_value), readout: spec.format(readout_value), demo, dots: None }
+        Self { lit: spec.lit(segment_value), readout: spec.format(readout_value), demo, dots: None, warning: false }
     }
 
     /// This view with the shift dots in `dots`, or without them.
@@ -75,8 +77,24 @@ impl View {
         Self { dots, ..self }
     }
 
+    /// This view with the warning on or off.
+    pub fn with_warning(self, on: bool) -> Self {
+        Self { warning: on, ..self }
+    }
+
     fn is_lit(&self, i: usize) -> bool {
         (self.lit.0..self.lit.1).contains(&i)
+    }
+
+    /// The color segment `i` shows, or `None` for plain track.
+    fn segment(&self, spec: &GaugeSpec, i: usize) -> Option<Color> {
+        if self.is_lit(i) {
+            Some(spec.segment_color(i))
+        } else if self.warning {
+            Some(color::RED)
+        } else {
+            None
+        }
     }
 
     fn dot(&self, i: usize) -> Option<Color> {
@@ -164,7 +182,7 @@ impl Renderer {
             Some(old) => {
                 let mut regions = Rects::EMPTY;
                 for i in 0..dial::SEGMENTS {
-                    if old.is_lit(i) != view.is_lit(i) {
+                    if old.segment(spec, i) != view.segment(spec, i) {
                         regions.add(self.slices[i].rect.union(&self.blocks[i].rect));
                     }
                 }
@@ -197,12 +215,15 @@ impl Renderer {
             return;
         }
         cv.copy_rect_from(self.face, clip);
-        let lit = view.lit.0..view.lit.1;
-        cut_track(cv, &self.slices, lit.clone(), clip);
-        for i in lit {
+        // The warning lights every segment, so it cuts the whole track.
+        let shown = if view.warning { 0..dial::SEGMENTS } else { view.lit.0..view.lit.1 };
+        cut_track(cv, &self.slices, shown.clone(), clip);
+        for i in shown {
             let m = &self.blocks[i];
-            if m.rect.intersects(&clip) {
-                cv.blend_mask(m.rect, &m.data, spec.segment_color(i), clip);
+            if let Some(c) = view.segment(spec, i)
+                && m.rect.intersects(&clip)
+            {
+                cv.blend_mask(m.rect, &m.data, c, clip);
             }
         }
         for (m, &c) in self.dots.iter().zip(view.dots.iter().flatten()) {
@@ -269,6 +290,14 @@ pub(crate) fn dots_at(pixels: &[Color]) -> [Color; DOTS] {
         let (x, y) = dot_center(i);
         pixels[y as usize * WIDTH + x as usize]
     })
+}
+
+/// What `pixels` shows at the center of segment `i`'s block.
+#[cfg(test)]
+pub(crate) fn segment_at(pixels: &[Color], i: usize) -> Color {
+    let a = rad(dial::boundary_deg(i) + dial::SEG_DEG / 2.0);
+    let r = 0.5 * (dial::BLOCK_R_IN + dial::BLOCK_R_OUT);
+    pixels[(CY - r * libm::cosf(a)) as usize * WIDTH + (CX + r * libm::sinf(a)) as usize]
 }
 
 /// The box a disc of radius `r` centered on `(cx, cy)` draws into.
@@ -423,7 +452,7 @@ pub fn draw_face(cv: &mut Canvas, spec: &GaugeSpec) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gauges::{GaugeKind, TACH};
+    use crate::gauges::{GaugeKind, MIXTURE, TACH};
     use crate::shift::DIM;
     use alloc::boxed::Box;
     use alloc::vec;
@@ -456,7 +485,7 @@ mod tests {
                 let t = if k <= steps { k } else { 2 * steps - k } as f32 / steps as f32;
                 let v = (k % 17 != 5).then_some(lo + (hi - lo) * t);
                 let dots = [None, Some([DIM; DOTS]), Some(FIRST_PAIR), Some([color::GOLD; DOTS]), Some([color::RED; DOTS])][k % 5];
-                let view = View::new(spec, v, v, k % 23 < 11).with_dots(dots);
+                let view = View::new(spec, v, v, k % 23 < 11).with_dots(dots).with_warning(k % 13 < 6);
                 inc.draw(&mut Canvas::new(&mut fb_inc, WIDTH, HEIGHT), spec, view.clone());
                 full.invalidate();
                 full.draw(&mut Canvas::new(&mut fb_full, WIDTH, HEIGHT), spec, view);
@@ -465,6 +494,20 @@ mod tests {
                     assert_eq!(diff, 0, "{:?} step {k}: {diff} pixels differ", spec.kind);
                 }
             }
+        }
+    }
+
+    /// The warning lights every segment the marker isn't on red, the marker
+    /// keeping its own color.
+    #[test]
+    fn the_warning_lights_every_other_segment_red() {
+        let mut r = renderer();
+        let mut fb = vec![0u16; WIDTH * HEIGHT];
+        let view = View::new(&MIXTURE, Some(12.8), Some(12.8), false).with_warning(true);
+        r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &MIXTURE, view);
+        for i in 0..dial::SEGMENTS {
+            let want = if i == 8 { color::GREEN } else { color::RED };
+            assert_eq!(segment_at(&fb, i), want, "segment {i}");
         }
     }
 

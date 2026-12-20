@@ -13,6 +13,7 @@ use crate::demo;
 use crate::gauges::GaugeKind;
 use crate::geom::{Rects, SCREEN};
 use crate::menu::{self, Header, Menu, MenuItem, Page, State, Target};
+use crate::mixture::{LeanWarning, demo_warning};
 use crate::render::{Renderer, View};
 use crate::saved::Setting;
 use crate::shift::{DIM, DOTS, ShiftLight, ShiftShow};
@@ -136,6 +137,8 @@ pub struct App {
     last_tap_ms: Option<u64>,
     demo: bool,
     demo_start_ms: u64,
+    /// The mixture gauge's lean-under-boost warning, with its hold.
+    lean: LeanWarning,
     screen: Screen,
     /// The dimmed gauge behind the open menu, kept to put back from under
     /// the options as they scroll.
@@ -166,6 +169,7 @@ impl App {
             last_tap_ms: None,
             demo: false,
             demo_start_ms: 0,
+            lean: LeanWarning::new(),
             screen: Screen::Gauge,
             backdrop,
             labels: menu::Labels::new(),
@@ -495,7 +499,9 @@ impl App {
         }
         // Dim under the menu: its backdrop doesn't count down or flash.
         let dots = self.dots_shown().then(|| if self.menu_open() { [DIM; DOTS] } else { self.shift.dots(now_ms) });
-        r.draw(cv, spec, View::new(spec, value, self.readout_value, self.demo).with_dots(dots))
+        let warning = self.gauge() == GaugeKind::Mixture
+            && if self.demo { demo_warning(now_ms.saturating_sub(self.demo_start_ms)) } else { self.lean.update(readings.afr, readings.boost_psi(), now_ms) };
+        r.draw(cv, spec, View::new(spec, value, self.readout_value, self.demo).with_dots(dots).with_warning(warning))
     }
 }
 
@@ -507,7 +513,7 @@ mod tests {
     use crate::menu::SLIDE_MS;
     use crate::saved::Setting;
     // Explicit, over the glob imports: `MenuItem::ShiftShow` shares the name.
-    use crate::render::dots_at;
+    use crate::render::{dots_at, segment_at};
     use crate::shift::{FLASH_HALF_MS, ShiftShow};
     use crate::{HEIGHT, WIDTH};
     use GaugeKind::*;
@@ -531,6 +537,30 @@ mod tests {
     /// A tap in the middle of the gauge.
     fn tap_gauge(app: &mut App, t: u64) -> Option<Setting> {
         app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, t)
+    }
+
+    #[test]
+    fn the_warning_shows_on_the_mixture_gauge_only() {
+        let mut rig = Rig::new(Mixture, None);
+        rig.rd = Readings { afr: Some(12.8), map_kpa: Some(136.1), baro_kpa: Some(101.6), ..rig.rd }; // 5 psi
+        rig.frame();
+        assert_eq!(segment_at(&rig.fb, 0), color::RED);
+        assert_eq!(segment_at(&rig.fb, 8), color::GREEN);
+        let mut rig = Rig::new(Boost, None);
+        rig.rd = Readings { afr: Some(12.8), map_kpa: Some(136.1), baro_kpa: Some(101.6), ..rig.rd };
+        rig.frame();
+        assert_ne!(segment_at(&rig.fb, 0), color::RED);
+    }
+
+    #[test]
+    fn the_demo_shows_the_warning_at_the_lean_end() {
+        let mut rig = Rig::new(Mixture, None);
+        rig.app.set_demo(true, 0);
+        rig.frame_at(15_000);
+        assert_eq!(segment_at(&rig.fb, 0), color::RED);
+        assert_eq!(segment_at(&rig.fb, 29), color::GOLD); // the marker at 20
+        rig.frame_at(20_000);
+        assert_ne!(segment_at(&rig.fb, 0), color::RED);
     }
 
     #[test]

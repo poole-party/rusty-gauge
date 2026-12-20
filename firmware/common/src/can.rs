@@ -1,34 +1,85 @@
 //! Engine RPM, coolant and intake air temperature, and manifold and
-//! barometric pressure (for boost) from the car's CAN bus, through the
-//! ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN
-//! transceiver.
+//! barometric pressure (for boost) from the car's frames, and the oil
+//! temperature and the air-fuel ratio from the hub's, through the ESP32-S3's
+//! built-in CAN controller (TWAI) and an external 3.3 V CAN transceiver.
+//!
+//! A display works on either bus with the same firmware and wiring: the car's
+//! own, or the hub's display bus, which carries the car's frames the gauges
+//! use and the hub's own ([`gauge_core::link`]).
 //!
 //! The controller runs in listen-only mode: it never transmits, not even the
-//! acknowledge bit, so it can't disturb the car's bus. The other nodes on the
-//! bus acknowledge every frame anyway. Its transmit output isn't connected to
-//! any pin; tie the transceiver's TXD to 3V3 so it stays recessive.
+//! acknowledge bit, so it can't disturb the car's bus. It leaves listen-only
+//! mode only to ask the hub for the mixture, and only while
+//! [`DisplayLink`] allows it:
+//! - the hub is present: 3 valid heartbeats in a row, the last under 1 s old.
+//!   The car sends no heartbeat, so plugged into the car a display never gets
+//!   this far.
+//! - no frame has arrived that the display bus never carries (any other ID, or
+//!   an extended or remote frame). One means this is the car's bus, and the
+//!   display stays silent until power-off.
+//! - the mixture gauge is on screen, not in demo mode, and no request has
+//!   failed since it came up.
+//! - the board has a transmit pin (the 2.1" built with `uart-log` has none).
 //!
-//! Wiring (the receive pin is the board's choice; see its `main.rs`):
-//! - the board's CAN receive pin: transceiver RXD.
+//! Then it runs in normal mode and sends the mixture request every 100 ms. A
+//! request that fails (no acknowledgment, bus-off, or not sent within 50 ms)
+//! stops them until the mixture gauge leaves the screen and comes back. Out of
+//! normal mode, the controller is rebuilt listen-only and the transmit pin made
+//! a plain input again: esp-hal's TWAI driver keeps it even once dropped.
+//!
+//! Wiring (the pins are the board's choice; see its `main.rs`):
+//! - the board's CAN receive pin: transceiver R (RXD).
+//! - the board's CAN transmit pin: transceiver D (TXD), with a 4.7 kΩ pull-up
+//!   from D to 3V3. The pin is an input except in normal mode, so the pull-up
+//!   holds D recessive at power-up, through boot and while listening.
+//! - transceiver Rs (a wire added to the module): the output of a TPS3840PH29
+//!   supervisor on 3V3 (push-pull, active high; MR to 3V3, 10 µF on CT). It
+//!   holds the transceiver in standby, its driver off, for about 6 s after
+//!   power-up, through the boot ROM's output and any pin glitch. The receiver
+//!   still works in standby.
 //! - 3V3 / GND: transceiver supply.
-//! - transceiver CAN-H / CAN-L: OBD-II pins 6 / 14. No termination resistor; the
-//!   car's bus is already terminated.
+//! - transceiver CAN-H / CAN-L: OBD-II pins 6 / 14, or the display bus. Never a
+//!   120 Ω termination inside a display: the car's bus is already terminated,
+//!   and the display bus is terminated at the hub and at its far end.
 //!
-//! The decoding is in [`gauge_core::can`].
+//! The decoding and the rules for transmitting are in [`gauge_core::can`] and
+//! [`gauge_core::link`].
 
-use embassy_time::{Duration, Instant, Timer, with_deadline};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use embassy_time::{Duration, Instant, Timer, with_deadline, with_timeout};
 use esp_hal::{
     Async,
-    gpio::{InputPin, NoPin},
+    gpio::{AnyPin, Flex, Input, InputConfig, NoPin},
     peripherals::TWAI0,
-    twai::{self, BaudRate, StandardId, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
+    twai::{self, BaudRate, EspTwaiFrame, StandardId, Twai, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
 };
-use gauge_core::{app::Readings, can, sensor::Ema};
+use gauge_core::{
+    app::Readings,
+    can,
+    link::{self, DisplayLink, Event},
+    sensor::Ema,
+};
 use log::{info, warn};
 
 use crate::sensors;
 
 const _: () = assert!(can::BITRATE == 500_000, "BaudRate below must match can::BITRATE");
+
+/// The pins the CAN task takes.
+pub struct CanPins {
+    pub twai: TWAI0<'static>,
+    /// To the transceiver's R.
+    pub rx: AnyPin<'static>,
+    /// To the transceiver's D, on a board that may transmit.
+    pub tx: Option<AnyPin<'static>>,
+    /// The transmit pin's name, for the log.
+    pub tx_name: &'static str,
+}
+
+/// Whether the mixture gauge is on screen and not in demo mode. The frame loop
+/// writes it every pass.
+pub static MIXTURE_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// RPM smoothing. The frames arrive every few milliseconds, so this only takes
 /// the edge off the digit flicker; the bar still follows the engine closely.
@@ -47,18 +98,34 @@ const BARO_TAU_MS: f32 = 1000.0;
 /// about 10 times a second; this blends the steps but still follows charge
 /// air temperature, which can climb within seconds during a pull.
 const INTAKE_TAU_MS: f32 = 500.0;
+/// The hub's readings come already filtered, in 0.1 °F and 0.01 AFR steps.
+const HUB_TAU_MS: f32 = 0.0;
 
-/// Starts the CAN controller, listening to the RPM, coolant, barometric, MAP
-/// and intake air temperature frames. The filter's masks also let through
-/// other IDs that differ from a group only where the group differs (128 for
-/// RPM, coolant and barometric pressure, 16 for MAP and intake air
-/// temperature, some of them busy); the decoders drop them.
-pub fn start(twai0: TWAI0<'static>, rx: impl InputPin + 'static) -> twai::Twai<'static, Async> {
-    // `new_no_transceiver` only differs from `new` in the pin setup: it puts a
-    // pull-up on RX (so the bus reads idle, not noise, when nothing is plugged
-    // in) and makes TX open-drain, which doesn't matter with no TX pin.
-    let mut config = TwaiConfiguration::new_no_transceiver(twai0, rx, NoPin, BaudRate::B500K, TwaiMode::ListenOnly)
-        .into_async();
+/// The longest the task sleeps between looks at the link and the mode: the
+/// link wants a tick at least every 25 ms.
+const TICK: Duration = Duration::from_millis(25);
+/// How long a request may take to go out before it counts as failed.
+const SEND_TIMEOUT: Duration = Duration::from_millis(50);
+/// The ID the link is given for an extended or remote frame: not an 11-bit ID,
+/// so not one the display bus carries.
+const NOT_ON_DISPLAY_BUS: u16 = u16::MAX;
+
+/// Starts the controller on reborrowed pins: in normal mode on `tx`, or
+/// listen-only with its transmit output on no pin. Either way it listens to
+/// the RPM, coolant, barometric, MAP and intake air temperature frames and the
+/// hub's. The filter's masks also let through other IDs that differ from a
+/// group only where the group differs (128 for RPM, coolant, barometric
+/// pressure and the hub's frames, 16 for MAP and intake air temperature, some
+/// of them busy); the decoders drop them.
+fn start<'a>(twai: TWAI0<'a>, rx: AnyPin<'a>, tx: Option<AnyPin<'a>>) -> Twai<'a, Async> {
+    let config = match tx {
+        Some(tx) => TwaiConfiguration::new(twai, rx, tx, BaudRate::B500K, TwaiMode::Normal),
+        // `new_no_transceiver` only differs from `new` in the pin setup: it puts a
+        // pull-up on RX (so the bus reads idle, not noise, when nothing is plugged
+        // in) and makes TX open-drain, which doesn't matter with no TX pin.
+        None => TwaiConfiguration::new_no_transceiver(twai, rx, NoPin, BaudRate::B500K, TwaiMode::ListenOnly),
+    };
+    let mut config = config.into_async();
     // Each part of the dual filter passes one group of frames (data frames
     // only), under a mask that ignores the bits where the group differs.
     let id = |raw| StandardId::new(raw).expect("11-bit id");
@@ -78,6 +145,20 @@ pub fn start(twai0: TWAI0<'static>, rx: impl InputPin + 'static) -> twai::Twai<'
         true,
     ));
     config.start()
+}
+
+/// Takes the transmit pin off the controller: a plain input with its output
+/// off, so the 4.7 kΩ pull-up holds D recessive. esp-hal's TWAI driver never
+/// lets go of the pin, not even when dropped, so this follows every
+/// normal-mode controller.
+///
+/// It also sets the pin's output latch high (recessive): starting a normal-mode
+/// controller turns the pin's output on just before connecting the controller
+/// to it, and in between the pin drives that latch, which starts low.
+fn release(tx: &mut AnyPin<'_>) {
+    // `Flex::new` turns the output off before anything else.
+    Flex::new(tx.reborrow()).set_high();
+    let _ = Input::new(tx.reborrow(), InputConfig::default());
 }
 
 /// One value read off the bus: decoded, smoothed and published to the shared
@@ -104,6 +185,11 @@ impl Signal {
         tau_ms: f32,
     ) -> Self {
         Self { name, id, decode, store, timeout: Duration::from_millis(timeout_ms), ema: Ema::new(tau_ms), last_valid: None }
+    }
+
+    /// Whether the reading is live (published and not yet stale).
+    fn live(&self) -> bool {
+        self.last_valid.is_some()
     }
 
     /// When the reading goes stale, while it is live.
@@ -144,13 +230,18 @@ impl Signal {
 
 /// How often to check whether bus-off recovery has finished.
 const BUS_OFF_POLL: Duration = Duration::from_millis(50);
-/// With no reading live, how long to wait for a frame before checking for
-/// bus-off.
-const IDLE_CHECK: Duration = Duration::from_millis(500);
 
+/// Reads the car's frames and the hub's, and asks the hub for the mixture
+/// while the link allows it (see the module doc).
 #[embassy_executor::task]
-pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
-    let mut signals = [
+pub async fn can_task(mut pins: CanPins) {
+    // Before anything else, so D stays recessive whatever the pin was doing.
+    if let Some(tx) = &mut pins.tx {
+        release(tx);
+    }
+    let has_tx = pins.tx.is_some();
+
+    let mut car = [
         Signal::new("RPM", can::RPM_ID, can::decode_rpm, |r, v| r.rpm = v, can::RPM_TIMEOUT_MS, RPM_TAU_MS),
         Signal::new(
             "coolant temp",
@@ -178,53 +269,158 @@ pub async fn can_task(mut twai: twai::Twai<'static, Async>) {
             INTAKE_TAU_MS,
         ),
     ];
+    // Fed only while the hub is present, and cleared whenever it isn't.
+    let mut hub = [
+        Signal::new(
+            "oil temp (hub)",
+            link::ENGINE_ID,
+            link::decode_oil_temp_f,
+            |r, v| r.oil_temp_f = v,
+            link::ENGINE_TIMEOUT_MS,
+            HUB_TAU_MS,
+        ),
+        Signal::new("mixture (hub)", link::ENGINE_ID, link::decode_afr, |r, v| r.afr = v, link::ENGINE_TIMEOUT_MS, HUB_TAU_MS),
+    ];
+
+    let request = EspTwaiFrame::new(StandardId::new(link::REQUEST_ID).expect("11-bit id"), &link::REQUEST).expect("8 bytes");
+    let mut link = DisplayLink::new();
+    let mut can = start(pins.twai.reborrow(), pins.rx.reborrow(), None);
+    // Whether `can` is in normal mode.
+    let mut normal = false;
 
     loop {
-        // Wait until the first live reading would go stale. Frames without a
-        // valid value don't extend that, so a stream of them can't keep an old
-        // value up. With nothing live, wait IDLE_CHECK and then look for
-        // bus-off: esp-hal 1.2.3 reports bus-off as a receive error, but a
-        // missed report would otherwise leave the readings at "- -" for good,
-        // since no frames arrive while bus-off.
-        let deadline = signals
-            .iter()
-            .filter_map(Signal::stale_at)
-            .min()
-            .unwrap_or_else(|| Instant::now() + IDLE_CHECK);
-        let received = with_deadline(deadline, twai.receive_async()).await;
+        // Wait for a frame, until the first live reading would go stale, or
+        // for TICK at most. Frames without a valid value don't extend a
+        // reading, so a stream of them can't keep an old value up.
+        let deadline = car.iter().chain(&hub).filter_map(Signal::stale_at).fold(Instant::now() + TICK, Ord::min);
+        let received = with_deadline(deadline, can.receive_async()).await;
+        // One time for the whole wake: the link takes a time earlier than its
+        // last heartbeat for a lost hub.
         let now = Instant::now();
+        let now_ms = now.as_millis();
+
+        let mut bus_off = false;
         match received {
             Ok(Ok(frame)) => {
-                if let twai::Id::Standard(id) = frame.identifier() {
-                    for signal in &mut signals {
-                        signal.receive(id.as_raw(), frame.data(), now);
+                // The link sees every frame first. The display bus carries no
+                // extended or remote frames, so either one is the car's.
+                let id = match frame.identifier() {
+                    twai::Id::Standard(id) if !frame.is_remote_request() => Some(id.as_raw()),
+                    _ => None,
+                };
+                match link.receive(id.unwrap_or(NOT_ON_DISPLAY_BUS), frame.data(), now_ms) {
+                    Event::CarFramesSeen(_) if id.is_none() => report_odd_frame(&frame),
+                    event => report(event),
+                }
+                if let Some(id) = id {
+                    for signal in &mut car {
+                        signal.receive(id, frame.data(), now);
+                    }
+                    if link.hub_present() {
+                        for signal in &mut hub {
+                            signal.receive(id, frame.data(), now);
+                        }
                     }
                 }
             }
-            // Bus-off, reported by the driver or found once the deadline passed.
-            Ok(Err(twai::EspTwaiError::BusOff)) => {
-                recover_from_bus_off(&mut twai, &mut signals).await;
-                // Start over: the readings were cleared while recovering.
-                continue;
-            }
-            Err(_) if twai.is_bus_off() => {
-                recover_from_bus_off(&mut twai, &mut signals).await;
-                continue;
-            }
-            // A garbled or overrun frame, or the deadline passed.
+            // Bus-off, reported by the driver or found once the deadline
+            // passed. A report this controller doesn't bear out is stale: the
+            // driver's receive queue outlives a dropped controller.
+            Ok(Err(twai::EspTwaiError::BusOff)) | Err(_) if can.is_bus_off() => bus_off = true,
+            // A garbled or overrun frame, a stale bus-off, or the deadline passed.
             Ok(Err(_)) | Err(_) => {}
         }
-        for signal in &mut signals {
+        report(link.tick(now_ms));
+        // The hub can go with `HubLost` or, at a first heartbeat of another
+        // protocol version, with `WrongVersion`.
+        if !link.hub_present() {
+            for signal in hub.iter_mut().filter(|s| s.live()) {
+                signal.clear();
+            }
+        }
+        for signal in car.iter_mut().chain(&mut hub) {
             signal.expire(now);
+        }
+
+        if bus_off && normal {
+            // Only a transmitter's errors count towards bus-off, so in normal
+            // mode it means this display's requests are failing.
+            link.transmit_failed();
+            warn!("CAN: transmit failed; is the transceiver's D wired to {}?", pins.tx_name);
+        }
+
+        // Settle the mode for this wake, then send the request if one is due.
+        // A send is awaited before anything else, so a rebuild never drops a
+        // frame in flight.
+        let shown = MIXTURE_SHOWN.load(Ordering::Relaxed);
+        loop {
+            let transmit = !bus_off && link.transmitting(shown) && has_tx;
+            if transmit != normal {
+                // The old controller goes first: the new one needs TWAI0.
+                if normal {
+                    // Stopped first, so its transmit output is recessive when
+                    // its clock stops; then the pin comes off it.
+                    drop(can.stop());
+                    if let Some(tx) = &mut pins.tx {
+                        release(tx);
+                    }
+                    info!("CAN: listen-only");
+                } else {
+                    drop(can);
+                    info!("CAN: requesting the mixture (normal mode)");
+                }
+                let tx = if transmit { pins.tx.as_mut().map(|tx| tx.reborrow()) } else { None };
+                can = start(pins.twai.reborrow(), pins.rx.reborrow(), tx);
+                normal = transmit;
+            }
+            if !(normal && link.request_due(now_ms)) {
+                break;
+            }
+            match with_timeout(SEND_TIMEOUT, can.transmit_async(&request)).await {
+                Ok(Ok(())) => break,
+                // Aborted (no acknowledgment), bus-off, or not out within
+                // SEND_TIMEOUT. The link now says to stop, so the next pass
+                // goes back to listen-only, which also drops a frame still
+                // waiting to go.
+                Ok(Err(_)) | Err(_) => {
+                    link.transmit_failed();
+                    warn!("CAN: transmit failed; is the transceiver's D wired to {}?", pins.tx_name);
+                }
+            }
+        }
+
+        if bus_off {
+            recover_from_bus_off(&mut can, car.iter_mut().chain(&mut hub)).await;
         }
     }
 }
 
+/// Logs what the link reports.
+fn report(event: Event) {
+    match event {
+        Event::None => {}
+        Event::HubFound => info!("CAN: hub found (protocol {})", link::VERSION),
+        Event::HubLost => warn!("CAN: hub lost"),
+        Event::WrongVersion(version) => warn!("CAN: hub speaks protocol {version}, expected {}", link::VERSION),
+        Event::CarFramesSeen(id) => warn!("CAN: car frames seen (0x{id:03x}); not transmitting"),
+    }
+}
+
+/// Logs the car lock for an extended or remote frame, with its real
+/// identifier (the link was given [`NOT_ON_DISPLAY_BUS`]).
+fn report_odd_frame(frame: &EspTwaiFrame) {
+    match frame.identifier() {
+        twai::Id::Standard(id) => warn!("CAN: car frames seen (0x{:03x}, remote); not transmitting", id.as_raw()),
+        twai::Id::Extended(id) => warn!("CAN: car frames seen (0x{:08x}, extended); not transmitting", id.as_raw()),
+    }
+}
+
 /// Clears the readings, starts bus-off recovery once and waits for it to
-/// finish, yielding to the other tasks meanwhile. Listen-only mode never
-/// transmits, so this shouldn't happen, but `receive_async` fails immediately
-/// for as long as it lasts.
-async fn recover_from_bus_off(twai: &mut twai::Twai<'static, Async>, signals: &mut [Signal]) {
+/// finish, yielding to the other tasks meanwhile. `receive_async` fails
+/// immediately for as long as it lasts. Only a transmitter goes bus-off, and
+/// a controller found bus-off in normal mode has already been rebuilt
+/// listen-only, a fresh start, so this rarely waits.
+async fn recover_from_bus_off<'s>(twai: &mut Twai<'_, Async>, signals: impl Iterator<Item = &'s mut Signal>) {
     warn!("CAN bus-off; recovering");
     for signal in signals {
         signal.clear();

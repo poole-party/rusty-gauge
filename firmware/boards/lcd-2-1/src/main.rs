@@ -10,16 +10,27 @@
 //! - The oil temperature probe is on the hub, not here. The I2C bus (SDA GPIO15,
 //!   SCL GPIO7) carries the touch controller (0x15), the I/O expander (0x20),
 //!   the RTC (0x51) and the IMU (0x6B).
-//! - CAN: the transceiver's RXD to GPIO44 (marked RXD on the 12-pin header).
-//!   GPIO44 is the UART0 receive pin, an input at boot, so the boot ROM never
-//!   drives it.
+//! - CAN, all on J10 (the 4-pin UART connector): pin 1 (UART_RXD, GPIO44) to
+//!   the transceiver's R, pin 2 (UART_TXD, GPIO43) to its D with a 4.7 kΩ
+//!   pull-up from D to 3V3, pin 3 3V3, pin 4 GND. GPIO44 is an input at boot,
+//!   so the boot ROM never drives it. GPIO43 is UART0's transmit pin, and the
+//!   boot ROM prints on it: the transceiver's power-up hold on Rs keeps that
+//!   off the bus (see `can.rs`). Right after start-up GPIO43 comes off UART0,
+//!   so no log line or panic message can reach the bus (this build logs
+//!   nothing), and it stays a plain input, the pull-up holding D recessive,
+//!   until the CAN task asks the hub for the mixture (normal mode).
+//! - In the car, power the board through J9 pin 2 (USB_5V), not the USB-C
+//!   port: its CH343P USB-serial chip disconnects J10.
 //!
 //! Features:
 //! - `test-pattern`: show color bars and alignment marks instead of the gauge
 //!   (for checking a new board's wiring and timing).
 //! - `boot-demo`: start with demo mode on.
+//! - `uart-log`: log on UART0. For the bench only: the log goes out on GPIO43,
+//!   which the car build uses to transmit, so this display never transmits
+//!   (the mixture gauge shows `- -`). Never install it.
 //! - `scroll-bench`: open the menu and scroll it up and down by itself, so the
-//!   frame stats in the log show what scrolling costs.
+//!   frame stats in the log show what scrolling costs. It turns on `uart-log`.
 
 #![no_std]
 #![no_main]
@@ -40,7 +51,7 @@ use embassy_sync::mutex::Mutex;
 use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock,
-    gpio::{DriveMode, Input, InputConfig, Pull},
+    gpio::{AnyPin, DriveMode, Input, InputConfig, Pull},
     i2c::master::{self as i2c, I2c},
     lcd_cam::LcdCam,
     ledc::{self, LSGlobalClkSource, Ledc, LowSpeed, channel::ChannelIFace, timer::TimerIFace},
@@ -50,7 +61,7 @@ use esp_hal::{
 };
 use esp_storage::FlashStorage;
 use gauge_firmware::{
-    can,
+    can::{self, CanPins},
     cst820::Cst820,
     gauge_loop::Options,
     i2c::I2cBus,
@@ -80,8 +91,20 @@ const _: () = assert!(
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
-    esp_println::logger::init_logger_from_env();
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    // GPIO43 is both UART0's transmit pin and the CAN transceiver's D. Before
+    // anything else it comes off UART0 (a plain input, its output off), so no
+    // log line or panic message reaches the bus, and no logger starts. With
+    // `uart-log` it stays on UART0 for the log, and this display never
+    // transmits.
+    let can_tx: Option<AnyPin<'static>> = if cfg!(feature = "uart-log") {
+        esp_println::logger::init_logger_from_env();
+        None
+    } else {
+        let mut pin = peripherals.GPIO43;
+        let _ = Input::new(pin.reborrow(), InputConfig::default());
+        Some(pin.into())
+    };
 
     // Internal RAM first, so ordinary allocations (including the renderer's
     // ~100 KB of segment masks) stay out of PSRAM, where atomics don't work on
@@ -173,8 +196,10 @@ async fn main(spawner: Spawner) -> ! {
     let touch_int = Input::new(peripherals.GPIO16, InputConfig::default().with_pull(Pull::Up));
     spawner.spawn(touch_task(Cst820::new(I2cDevice::new(bus)), touch_int).expect("spawn touch task"));
 
-    // Engine RPM, coolant and intake air temperature, and boost from the CAN bus.
-    spawner.spawn(can::can_task(can::start(peripherals.TWAI0, peripherals.GPIO44)).expect("spawn CAN task"));
+    // Engine RPM, coolant and intake air temperature, and boost from the CAN
+    // bus, oil temperature and the mixture from the hub.
+    let can_pins = CanPins { twai: peripherals.TWAI0, rx: peripherals.GPIO44.into(), tx: can_tx, tx_name: "GPIO43" };
+    spawner.spawn(can::can_task(can_pins).expect("spawn CAN task"));
 
     let opts = Options {
         brightness_pct: BACKLIGHT_PCT,

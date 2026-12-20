@@ -18,8 +18,13 @@ bench = false
 test-pattern = []
 # Start with demo mode on.
 boot-demo = []
-# Open the menu and scroll it up and down by itself, to measure scrolling.
-scroll-bench = []
+# Log on UART0. Bench only: the log goes out on GPIO43, which the car build
+# uses to transmit, so a display built with this never transmits (the mixture
+# gauge shows `- -`). Never install it.
+uart-log = []
+# Open the menu and scroll it up and down by itself, to measure scrolling. It
+# reports through the log, which needs `uart-log` on this board.
+scroll-bench = ["uart-log"]
 
 [dependencies]
 gauge-firmware = { workspace = true, features = ["esp32s3", "rgb"] }

@@ -12,7 +12,12 @@
 //!
 //! Wiring, on the 8-pin header:
 //! - The oil temperature probe is on the hub, not here.
-//! - CAN: the transceiver's RXD to GPIO44 (marked RXD).
+//! - CAN: pin 5 (U0RXD, GPIO44, marked RXD) to the transceiver's R, pin 7
+//!   (GPIO17) to its D with a 4.7 kΩ pull-up from D to 3V3, and the header's
+//!   3V3 and GND. GPIO17 stays an input, the pull-up holding D recessive, until
+//!   the CAN task asks the hub for the mixture (normal mode); see `can.rs` for
+//!   the transceiver's Rs. Not GPIO18: the GPS version's GPS module drives it.
+//!   The log stays on USB.
 //!
 //! Features:
 //! - `test-pattern`: show color bars and alignment marks instead of the gauge
@@ -52,7 +57,7 @@ use esp_hal::{
 use esp_storage::FlashStorage;
 use gauge_core::pixel_shift::PixelShift;
 use gauge_firmware::{
-    can, co5300::Co5300Panel, gauge_loop::Options, i2c::I2cBus, settings::Settings,
+    can::{self, CanPins}, co5300::Co5300Panel, gauge_loop::Options, i2c::I2cBus, settings::Settings,
 };
 use log::info;
 use static_cell::StaticCell;
@@ -143,8 +148,10 @@ async fn main(spawner: Spawner) -> ! {
     let touch_int = Input::new(peripherals.GPIO11, InputConfig::default().with_pull(Pull::Up));
     spawner.spawn(touch::touch_task(I2cDevice::new(bus), touch_reset, touch_int).expect("spawn touch task"));
 
-    // Engine RPM, coolant and intake air temperature, and boost from the CAN bus.
-    spawner.spawn(can::can_task(can::start(peripherals.TWAI0, peripherals.GPIO44)).expect("spawn CAN task"));
+    // Engine RPM, coolant and intake air temperature, and boost from the CAN
+    // bus, oil temperature and the mixture from the hub.
+    let can_pins = CanPins { twai: peripherals.TWAI0, rx: peripherals.GPIO44.into(), tx: Some(peripherals.GPIO17.into()), tx_name: "GPIO17" };
+    spawner.spawn(can::can_task(can_pins).expect("spawn CAN task"));
 
     let opts = Options {
         brightness_pct: BRIGHTNESS_PCT,

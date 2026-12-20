@@ -62,11 +62,13 @@ impl Ema {
     }
 
     /// Feeds a sample taken `dt_ms` after the previous one. `None` (a fault)
-    /// clears the filter so the next good sample starts fresh.
+    /// clears the filter so the next good sample starts fresh. With no time constant each
+    /// sample replaces the value.
     pub fn update(&mut self, sample: Option<f32>, dt_ms: f32) -> Option<f32> {
         self.value = match (self.value, sample) {
             (_, None) => None,
             (None, Some(x)) => Some(x),
+            (Some(_), Some(x)) if self.tau_ms <= 0.0 => Some(x),
             (Some(prev), Some(x)) => {
                 let k = 1.0 - libm::expf(-dt_ms.max(0.0) / self.tau_ms);
                 Some(prev + k * (x - prev))
@@ -122,6 +124,14 @@ impl AdcHealth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ema_with_no_time_constant_passes_samples_through() {
+        let mut e = Ema::new(0.0);
+        assert_eq!(e.update(Some(10.0), 0.0), Some(10.0));
+        assert_eq!(e.update(Some(14.7), 0.0), Some(14.7));
+        assert_eq!(e.update(Some(12.0), 50.0), Some(12.0));
+    }
 
     /// The oil temperature sensor's calibration table: `(ratio, °C)` pairs,
     /// with the divider ratio `V_out / V_rail` in 16-bit fixed point (65535 = 1).

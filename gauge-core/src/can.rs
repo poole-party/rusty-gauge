@@ -18,6 +18,7 @@
 //!   for the CX-5, CX-9, Mazda 3 and Mazda 6, which share the MX-5's
 //!   electrical architecture.
 
+use crate::link;
 use crate::sensor::c_to_f;
 
 /// The bus bitrate, in bits per second.
@@ -199,10 +200,11 @@ pub fn boost_psi(map_kpa: f32, baro_kpa: f32) -> f32 {
 // matching an ID against a code under a mask, so each part takes a group of the
 // frames above. The groups are chosen to let through as few other IDs as
 // possible: 128 + 16 of the 2048, and of the IDs seen on an ND1's bus, only
-// 0x200, 0x240, 0x340, 0x342 and 0x4FE besides these five.
+// 0x200, 0x240, 0x340, 0x342 and 0x4FE besides these five and the hub's heartbeat and engine
+// frames (0x600 and 0x602, which the first group's mask already passes).
 
 /// The frames the gauge decodes, in the groups the two filter parts pass.
-pub const FILTER_GROUPS: [&[u16]; 2] = [&[RPM_ID, COOLANT_ID, BARO_ID], &[MAP_ID, INTAKE_ID]];
+pub const FILTER_GROUPS: [&[u16]; 2] = [&[RPM_ID, COOLANT_ID, BARO_ID, link::HEARTBEAT_ID, link::ENGINE_ID], &[MAP_ID, INTAKE_ID]];
 
 /// A filter code and mask (a set mask bit must match the code) that pass the
 /// 11-bit IDs in `ids`. They also pass any ID that differs from the first only
@@ -338,7 +340,7 @@ mod tests {
 
     #[test]
     fn hardware_filter_passes_every_decoded_frame() {
-        for id in [RPM_ID, COOLANT_ID, MAP_ID, BARO_ID, INTAKE_ID] {
+        for id in [RPM_ID, COOLANT_ID, MAP_ID, BARO_ID, INTAKE_ID, link::HEARTBEAT_ID, link::ENGINE_ID] {
             let passes = FILTER_GROUPS.iter().any(|&ids| {
                 let (code, mask) = group_filter(ids);
                 id & mask == code

@@ -51,6 +51,14 @@ const BADGE_CY: f32 = NAME_BASELINE as f32 + BADGE_GAP + BADGE_R;
 const DOT_DEG: [f32; DOTS] = [36.0, 24.0, 12.0, -12.0, -24.0, -36.0];
 const DOT_RING_R: f32 = 0.5 * (dial::BLOCK_R_IN + dial::BLOCK_R_OUT);
 const DOT_R: f32 = px(10.0);
+/// Changed segments are redrawn in arcs of at most this many, each its own
+/// rectangle. Neighboring segments' boxes overlap, so merging every changed
+/// segment into one (the warning switching recolors all but one) took in the
+/// whole dial, middle included: a frame over budget on the hardware. Shorter
+/// arcs redraw less (82% of the screen as one box; arcs of 4, 3 and 2 take
+/// 32%, 28% and 25%) but need more rectangles: the ten arcs of 3, the six
+/// dots, the readout and the badge fit in `Rects::CAP`.
+const ARC: usize = 3;
 
 /// Everything dynamic on a gauge screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,11 +189,6 @@ impl Renderer {
             }
             Some(old) => {
                 let mut regions = Rects::EMPTY;
-                for i in 0..dial::SEGMENTS {
-                    if old.segment(spec, i) != view.segment(spec, i) {
-                        regions.add(self.slices[i].rect.union(&self.blocks[i].rect));
-                    }
-                }
                 for i in 0..DOTS {
                     if old.dot(i) != view.dot(i) {
                         regions.add(self.dots[i].rect);
@@ -197,7 +200,23 @@ impl Renderer {
                 if old.demo != view.demo {
                     regions.add(badge_rect());
                 }
-                // Composed after merging, so overlapping regions are built once.
+                // The segments last, pushed in arcs of up to `ARC` (see
+                // `Rects::push`): runs of changed segments, split where they
+                // reach that length.
+                let (mut arc, mut len) = (Rect::EMPTY, 0);
+                for i in 0..dial::SEGMENTS {
+                    let changed = old.segment(spec, i) != view.segment(spec, i);
+                    if changed {
+                        arc = arc.union(&self.slices[i].rect.union(&self.blocks[i].rect));
+                        len += 1;
+                    }
+                    if len > 0 && (!changed || len == ARC || i + 1 == dial::SEGMENTS) {
+                        regions.push(arc);
+                        (arc, len) = (Rect::EMPTY, 0);
+                    }
+                }
+                // Composed after merging, so overlapping regions are built once;
+                // where the segments' arcs overlap, twice.
                 for &r in regions.as_slice() {
                     self.compose(cv, spec, &view, r);
                 }
@@ -509,6 +528,41 @@ mod tests {
             let want = if i == 8 { color::GREEN } else { color::RED };
             assert_eq!(segment_at(&fb, i), want, "segment {i}");
         }
+    }
+
+    /// Switching the warning recolors every segment but the marker at once. It
+    /// redraws the ring, in arcs, rather than one box over the whole dial:
+    /// neighboring segments' boxes overlap, and merging them all took in the
+    /// middle of the dial too, past the frame's budget on the hardware.
+    #[test]
+    fn the_warning_redraws_the_ring_not_the_whole_dial() {
+        let mut r = renderer();
+        let mut fb = vec![0u16; WIDTH * HEIGHT];
+        let calm = View::new(&MIXTURE, Some(12.8), Some(12.8), false);
+        r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &MIXTURE, calm.clone());
+        for view in [calm.clone().with_warning(true), calm] {
+            let dirty = r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &MIXTURE, view);
+            let rects = dirty.as_slice();
+            assert!(rects.len() > 1, "one box: {rects:?}");
+            for d in rects {
+                assert!(!d.contains(dial::CX as i32, dial::CY as i32), "{d:?} takes in the dial's middle");
+            }
+            let area: i32 = rects.iter().map(|d| d.width() * d.height()).sum();
+            assert!(area * 3 < SCREEN.width() * SCREEN.height(), "{area} px redrawn, over a third of the screen");
+        }
+    }
+
+    /// The busiest frame keeps every region apart: the warning switching on
+    /// (ten arcs: the 8 segments below the marker and the 21 above it), all
+    /// six dots, the readout and the demo badge changing at once.
+    #[test]
+    fn everything_changing_at_once_fits_without_merging() {
+        let mut r = renderer();
+        let mut fb = vec![0u16; WIDTH * HEIGHT];
+        r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &MIXTURE, View::new(&MIXTURE, Some(12.8), Some(12.8), false));
+        let busy = View::new(&MIXTURE, Some(12.8), Some(13.5), true).with_dots(Some([color::RED; DOTS])).with_warning(true);
+        let dirty = r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &MIXTURE, busy);
+        assert_eq!(dirty.as_slice().len(), 10 + DOTS + 2, "{:?}", dirty.as_slice());
     }
 
     /// A change of the dots alone redraws the dots that changed, each in its

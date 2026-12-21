@@ -143,6 +143,9 @@ builds at that board's size and for that crate's target.
   track cut out, lit blocks, dots, readout, badge). A test requires that incremental updates
   produce exactly the same pixels as a full redraw. Keep that true, and call
   `Renderer::invalidate()` whenever something else draws over the screen (the menu does).
+  Changed segments go in last, in arcs of up to `render::ARC` added with `Rects::push`, which
+  keeps overlapping rects apart: neighboring segments' boxes overlap, so merging them (as
+  `Rects::add` does) would redraw the whole dial whenever many change at once.
 - The readout updates at most every `READOUT_INTERVAL_MS` (100 ms), but a fault shows immediately.
 - The shift dots are drawn over the face, not into it; a dot change returns only the changed
   dots' rects. `NAME_BASELINE` is set so the widest name (INTAKE AIR) clears them, and a test

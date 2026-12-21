@@ -18,7 +18,8 @@
 //!   an extended or remote frame). One means this is the car's bus, and the
 //!   display stays silent until power-off.
 //! - the mixture gauge is on screen, not in demo mode, and no request has
-//!   failed since it came up.
+//!   failed since it came up, or since the hub last came back after going
+//!   missing.
 //! - 8 s have passed since boot, so the transceiver's power-up hold (below) is
 //!   over: a request during it would fail, and stop requests until the gauge
 //!   comes back.
@@ -26,9 +27,12 @@
 //!
 //! Then it runs in normal mode and sends the mixture request every 100 ms. A
 //! request that fails (no acknowledgment, bus-off, or not sent within 50 ms)
-//! stops them until the mixture gauge leaves the screen and comes back. Out of
-//! normal mode, the controller is rebuilt listen-only and the transmit pin made
-//! a plain input again: esp-hal's TWAI driver keeps it even once dropped.
+//! stops them until the mixture gauge leaves the screen and comes back. If no
+//! heartbeat arrives after the failure, the hub had already gone (it rebooted
+//! or browned out): the failure clears when the hub is lost, and requests
+//! start again once it is found. Out of normal mode, the controller is rebuilt
+//! listen-only and the transmit pin made a plain input again: esp-hal's TWAI
+//! driver keeps it even once dropped.
 //!
 //! Wiring (the pins are the board's choice; see its `main.rs`):
 //! - the board's CAN receive pin: transceiver R (RXD).

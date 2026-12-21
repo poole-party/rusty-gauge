@@ -510,11 +510,15 @@ these hold (`link::DisplayLink`):
 4. 8 s have passed since the display booted (`link::POWER_UP_HOLD_MS`), so the transceiver's
    [power-up hold](#transceivers) is over. So even with the mixture gauge up from power-up, the
    mixture shows `- -` for about the first 8 s.
-5. No request has failed since the gauge came up. A request that is aborted (no
-   acknowledgment), ends in bus-off or isn't out within 50 ms logs `CAN: transmit failed; is
-   the transceiver's D wired to GPIO17?` (GPIO43 on the 2.1") and stops requests until the
-   mixture gauge leaves the screen and comes back. A hub lost and found again doesn't restart
-   them.
+5. No request has failed since the gauge came up, or since the hub last came back after going
+   missing. A request that is aborted (no acknowledgment), ends in bus-off or isn't out within
+   50 ms logs `CAN: transmit failed; is the transceiver's D wired to GPIO17?` (GPIO43 on the
+   2.1") and stops requests until the mixture gauge leaves the screen and comes back. The one
+   exception is a failure with no valid heartbeat after it: the hub had already gone silent
+   (it rebooted or browned out), so when the display declares it lost, 1 s after its last
+   heartbeat, the failure is cleared, and requests start again once the hub is found (3
+   heartbeats) under every other rule here. A miswired D keeps the failure: the heartbeats go
+   on, so the hub is never lost.
 
 Then the controller runs in normal mode (`CAN: requesting the mixture (normal mode)`), where
 each request needs an acknowledgment. The hub gives it: its display-side controller, in
@@ -934,6 +938,10 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
 - **A default 2.1" build:** GPIO43 is silent after the ROM text.
 - **D unwired:** exactly one `CAN: transmit failed; is the transceiver's D wired to …?`, then
   `CAN: listen-only`, and the mixture stays at `- -` until the gauge leaves and comes back.
+- **The hub going away mid-request** (as when it reboots): with requests going out, take the
+  adapter down (`sudo ip link set can0 down`; `hub.py` stops with an error) for a few seconds,
+  then bring it up and restart `hub.py`. Expect one `CAN: transmit failed …` line, `CAN: hub
+  lost`, then `CAN: hub found (protocol 1)` and the requests again, with no gauge switch.
 - **The car lock:** `hub.py --car-id` gives `CAN: car frames seen (0x200); not transmitting`
   and no more requests. For an extended frame, send a 29-bit ID whose top 11 bits fall in a
   filter group, such as `cansend can0 08080000#00` (top 11 bits 0x202): expect the

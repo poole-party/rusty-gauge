@@ -172,8 +172,11 @@ builds at that board's size and for that crate's target.
     heartbeats in a row), no foreign frame seen (the car lock: any ID the display bus never
     carries, or an extended or remote frame), the mixture gauge up (not demo), past the
     power-up hold (`link::POWER_UP_HOLD_MS`, which follows the TPS3840's CT capacitor) and no
-    failure since the gauge came up. Otherwise it is listen-only, its transmit pin released to
-    a plain input (esp-hal's TWAI driver never lets go of it, even when dropped).
+    failure since the gauge came up, or since the hub last came back after going missing (a
+    failure after the hub's last heartbeat is cleared when the hub goes missing; one with
+    heartbeats after it, such as a miswired D, stays latched). Otherwise it is listen-only, its
+    transmit pin released to a plain input (esp-hal's TWAI driver never lets go of it, even
+    when dropped).
   - The hub's car side transmits only mixture requests to 0x7E0, under the four polling rules
     (`hub::Poller`): a display's request within 300 ms, the RPM frame live, no other tester for
     10 s, no transmit failure since requests last started. Otherwise its controller is

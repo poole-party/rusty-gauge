@@ -203,9 +203,14 @@ pub enum Event {
 /// - The car lock: any ID [`allowed_on_display_bus`] rejects means this is the car's bus. It is
 ///   checked on every frame before anything else and holds until the `DisplayLink` is dropped
 ///   (power-off), whatever the heartbeat says. It is a second lock, independent of the hub's own.
-/// - Only while the mixture gauge is on screen. After a send is aborted ([`transmit_failed`]) it
-///   stays silent until the gauge leaves the screen and comes back, so a flapping hub can't restart
-///   a failing transmitter.
+/// - Only while the mixture gauge is on screen, and with no failure since the gauge came up, or
+///   since the hub last came back after going missing. After a send is aborted
+///   ([`transmit_failed`]) it stays silent until the gauge leaves the screen and comes back, so a
+///   flapping hub can't restart a failing transmitter. The one exception: a failure after the
+///   hub's last valid heartbeat is cleared when the hub goes missing. The hub was already silent
+///   then (rebooting, or browned out), so the send failed for want of a hub, not from the wiring.
+///   A miswired D still latches: the heartbeats go on, so the hub never goes missing. The hub
+///   must still come back (3 heartbeats) before anything is sent, under every other rule here.
 /// - Not before [`POWER_UP_HOLD_MS`] after boot, while the transceiver can't transmit anyway.
 /// - Another protocol version counts as absent: its frames can't be trusted.
 ///
@@ -219,6 +224,8 @@ pub struct DisplayLink {
     version_reported: bool,
     locked: bool,
     failed: bool,
+    /// Whether the last failure came after the last valid heartbeat.
+    failed_after_heartbeat: bool,
     /// The last answer of [`transmitting`](DisplayLink::transmitting).
     active: bool,
     next_request_ms: Option<u64>,
@@ -226,7 +233,7 @@ pub struct DisplayLink {
 
 impl DisplayLink {
     pub fn new() -> Self {
-        DisplayLink { streak: 0, last_heartbeat_ms: 0, present: false, version_reported: false, locked: false, failed: false, active: false, next_request_ms: None }
+        DisplayLink { streak: 0, last_heartbeat_ms: 0, present: false, version_reported: false, locked: false, failed: false, failed_after_heartbeat: false, active: false, next_request_ms: None }
     }
 
     /// Feeds every frame received. The car lock is checked first, whatever the frame.
@@ -243,6 +250,8 @@ impl DisplayLink {
             Ok(_) => {
                 let in_a_row = self.streak > 0 && now_ms >= self.last_heartbeat_ms && now_ms - self.last_heartbeat_ms <= HEARTBEAT_GAP_MS;
                 self.last_heartbeat_ms = now_ms;
+                // A failure before this heartbeat happened with the hub there to acknowledge it.
+                self.failed_after_heartbeat = false;
                 if in_a_row {
                     self.streak = (self.streak + 1).min(PRESENT_AFTER);
                     if self.streak >= PRESENT_AFTER && !self.present {
@@ -258,7 +267,7 @@ impl DisplayLink {
             }
             Err(BadHeartbeat::Version(v)) => {
                 self.streak = 0;
-                let was = core::mem::take(&mut self.present);
+                let was = self.drop_hub();
                 if !self.version_reported {
                     self.version_reported = true;
                     Event::WrongVersion(v)
@@ -286,7 +295,18 @@ impl DisplayLink {
 
     /// Drops the hub if it was present.
     fn lose(&mut self) -> Event {
-        if core::mem::take(&mut self.present) { Event::HubLost } else { Event::None }
+        if self.drop_hub() { Event::HubLost } else { Event::None }
+    }
+
+    /// Marks the hub absent, and returns whether it was present. A present hub going missing clears
+    /// a failure that came after its last heartbeat: the hub was already gone when that send failed.
+    fn drop_hub(&mut self) -> bool {
+        let was = core::mem::take(&mut self.present);
+        if was && self.failed_after_heartbeat {
+            self.failed = false;
+            self.failed_after_heartbeat = false;
+        }
+        was
     }
 
     pub fn hub_present(&self) -> bool {
@@ -325,9 +345,11 @@ impl DisplayLink {
         true
     }
 
-    /// A send was aborted (nobody acknowledged it). No more transmitting until the gauge leaves.
+    /// A send was aborted (nobody acknowledged it). No more transmitting until the gauge leaves, or,
+    /// if no valid heartbeat arrives before the hub goes missing, until the hub comes back.
     pub fn transmit_failed(&mut self) {
         self.failed = true;
+        self.failed_after_heartbeat = true;
         self.active = false;
         self.next_request_ms = None;
     }
@@ -570,17 +592,101 @@ mod tests {
     }
 
     #[test]
-    fn a_transmit_failure_clears_only_when_the_gauge_leaves() {
+    fn a_failure_with_heartbeats_after_it_clears_only_when_the_gauge_leaves() {
         let mut l = DisplayLink::new();
         for t in [0, 100, 200] { hb(&mut l, T0 + t); }
         assert!(l.transmitting(true, T0 + 200));
         l.transmit_failed();
         assert!(!l.transmitting(true, T0 + 200));
-        l.tick(T0 + 1_300); // the hub lost...
+        hb(&mut l, T0 + 300); // the hub was still there: the wiring, not the hub
+        assert_eq!(l.tick(T0 + 1_300), Event::HubLost); // the hub lost...
         for t in [1_400, 1_500, 1_600] { hb(&mut l, T0 + t); } // ...and found again
         assert!(!l.transmitting(true, T0 + 1_600));
         assert!(!l.transmitting(false, T0 + 1_600)); // the gauge leaves
         assert!(l.transmitting(true, T0 + 1_600)); // and comes back
+    }
+
+    #[test]
+    fn a_failure_while_heartbeats_keep_arriving_stays_latched() {
+        // A miswired D: the hub is there, but nothing this display sends gets out.
+        let mut l = DisplayLink::new();
+        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        assert!(l.transmitting(true, T0 + 200) && l.request_due(T0 + 200));
+        l.transmit_failed();
+        for t in (300..5_000).step_by(100) {
+            hb(&mut l, T0 + t);
+            assert_eq!(l.tick(T0 + t), Event::None, "at {t} ms");
+            assert!(!l.transmitting(true, T0 + t) && !l.request_due(T0 + t), "at {t} ms");
+        }
+    }
+
+    #[test]
+    fn a_failure_after_the_last_heartbeat_clears_when_the_hub_is_lost() {
+        // The hub reboots while this display asks: its next request goes unacknowledged.
+        let mut l = DisplayLink::new();
+        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        assert!(l.transmitting(true, T0 + 200) && l.request_due(T0 + 200));
+        assert!(l.request_due(T0 + 300));
+        l.transmit_failed();
+        for t in [300, 600, 1_199] {
+            assert_eq!(l.tick(T0 + t), Event::None);
+            assert!(!l.transmitting(true, T0 + t) && !l.request_due(T0 + t), "at {t} ms");
+        }
+        assert_eq!(l.tick(T0 + 1_200), Event::HubLost);
+        assert!(!l.transmitting(true, T0 + 1_200) && !l.request_due(T0 + 1_200)); // no hub, no requests
+        // The hub back: 3 heartbeats, with the gauge still up.
+        hb(&mut l, T0 + 2_700);
+        hb(&mut l, T0 + 2_800);
+        assert!(!l.transmitting(true, T0 + 2_800) && !l.request_due(T0 + 2_800));
+        assert_eq!(hb(&mut l, T0 + 2_900), Event::HubFound);
+        assert!(l.transmitting(true, T0 + 2_900));
+        assert!(l.request_due(T0 + 2_900));
+        // Every other rule still applies.
+        assert!(!l.transmitting(false, T0 + 3_000) && !l.request_due(T0 + 3_000));
+    }
+
+    #[test]
+    fn a_wrong_version_dropping_the_hub_clears_a_failure_after_its_last_heartbeat_too() {
+        // A hub reflashed with another protocol version: it went missing, then came back unusable.
+        let v2 = [0x52, 0x47, 0x02, 0, 0, 0, 0, 0];
+        let mut l = DisplayLink::new();
+        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        assert!(l.transmitting(true, T0 + 200));
+        l.transmit_failed();
+        assert_eq!(l.receive(HEARTBEAT_ID, &v2, T0 + 900), Event::WrongVersion(2));
+        assert!(!l.transmitting(true, T0 + 900) && !l.request_due(T0 + 900)); // no hub, no requests
+        for t in [1_000, 1_100, 1_200] { hb(&mut l, T0 + t); }
+        assert!(l.transmitting(true, T0 + 1_200));
+    }
+
+    #[test]
+    fn a_failure_cleared_by_a_lost_hub_doesnt_open_the_car_lock() {
+        let mut l = DisplayLink::new();
+        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        assert!(l.transmitting(true, T0 + 200));
+        l.transmit_failed();
+        assert_eq!(l.tick(T0 + 1_200), Event::HubLost);
+        assert_eq!(l.receive(0x4FE, &[0; 8], T0 + 1_300), Event::CarFramesSeen(0x4FE));
+        for t in [1_400, 1_500, 1_600] { hb(&mut l, T0 + t); }
+        assert!(l.hub_present() && l.car_locked());
+        assert!(!l.transmitting(true, T0 + 1_600) && !l.request_due(T0 + 1_600));
+    }
+
+    #[test]
+    fn a_failure_cleared_by_a_lost_hub_doesnt_bypass_the_power_up_hold() {
+        // A failure reported before the hold ends (the firmware can't send then, but the link
+        // mustn't rely on that), and the hub lost and found again, all inside the hold.
+        let mut l = DisplayLink::new();
+        for t in [1_000, 1_100, 1_200] { hb(&mut l, t); }
+        l.transmit_failed();
+        assert_eq!(l.tick(2_200), Event::HubLost);
+        for t in (2_300..POWER_UP_HOLD_MS).step_by(100) {
+            hb(&mut l, t);
+            assert!(!l.transmitting(true, t) && !l.request_due(t), "at {t} ms");
+        }
+        assert!(l.hub_present());
+        hb(&mut l, POWER_UP_HOLD_MS);
+        assert!(l.transmitting(true, POWER_UP_HOLD_MS) && l.request_due(POWER_UP_HOLD_MS));
     }
 
     #[test]

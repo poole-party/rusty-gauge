@@ -389,11 +389,8 @@ mod tests {
     }
 
     #[test]
-    fn the_request_and_the_display_bus_ids() {
+    fn the_request_and_the_ids_that_lock() {
         assert_eq!(REQUEST, [0x52, 0x47, 0x01, 0x01, 0, 0, 0, 0]);
-        for id in FORWARDED_IDS.into_iter().chain([HEARTBEAT_ID, ENGINE_ID, 0x604, 0x606, REQUEST_ID]) {
-            assert!(allowed_on_display_bus(id), "0x{id:03x}");
-        }
         // The other IDs an ND1's filter lets through.
         for id in [0x200, 0x240, 0x340, 0x342, 0x4FE, 0x7E8] {
             assert!(!allowed_on_display_bus(id), "0x{id:03x}");

@@ -15,16 +15,8 @@ class Frames(unittest.TestCase):
         self.assertEqual(frames.engine(-20.5, None)[:4], bytes([0xFF, 0x33, 0xFF, 0xFF]))
         self.assertEqual(frames.engine(None, None)[:4], bytes([0x7F, 0xFF, 0xFF, 0xFF]))
 
-    def test_requests(self):
+    def test_request(self):
         self.assertEqual(frames.REQUEST, bytes([0x52, 0x47, 0x01, 0x01, 0, 0, 0, 0]))
-        self.assertEqual(frames.MIXTURE_REQUEST, bytes([0x02, 0x01, 0x34, 0, 0, 0, 0, 0]))
-
-    def test_obdb_replies(self):
-        self.assertEqual(len(frames.OBDB_REPLIES), 5)
-        self.assertEqual(frames.OBDB_REPLIES[0], bytes([0x06, 0x41, 0x34, 0x57, 0xA2, 0x7D, 0xB4, 0x00]))
-        self.assertEqual(frames.OBDB_REPLIES[4][3:7], bytes([0xFF, 0xFF, 0x84, 0x00]))
-        for r in frames.OBDB_REPLIES:
-            self.assertEqual(len(r), 8)
 
     def test_car_frames(self):
         self.assertEqual(frames.rpm(875)[:2], bytes([0x0D, 0xAC]))

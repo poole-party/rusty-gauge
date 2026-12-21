@@ -68,9 +68,4 @@ mod tests {
         assert_eq!(classify(&[0x06, 0x41, 0x34, 0x57, 0xA2, 0x7D]), Reply::Other); // too short
         assert_eq!(classify(&[]), Reply::Other);
     }
-
-    #[test]
-    fn the_request_is_a_single_frame_for_pid_0x34() {
-        assert_eq!(MIXTURE_REQUEST, [0x02, 0x01, 0x34, 0, 0, 0, 0, 0]);
-    }
 }

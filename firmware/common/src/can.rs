@@ -64,7 +64,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use embassy_time::{Duration, Instant, Timer, with_deadline, with_timeout};
 use esp_hal::{
     Async,
-    gpio::{AnyPin, Flex, Input, InputConfig, NoPin},
+    gpio::{AnyPin, Flex, Input, InputConfig, NoPin, Pull},
     peripherals::TWAI0,
     twai::{self, BaudRate, EspTwaiFrame, StandardId, Twai, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
 };
@@ -166,9 +166,10 @@ fn start<'a>(twai: TWAI0<'a>, rx: AnyPin<'a>, tx: Option<AnyPin<'a>>) -> Twai<'a
 }
 
 /// Takes the transmit pin off the controller: a plain input with its output
-/// off, so the 4.7 kΩ pull-up holds D recessive. esp-hal's TWAI driver never
-/// lets go of the pin, not even when dropped, so this follows every
-/// normal-mode controller.
+/// off, so the 4.7 kΩ pull-up holds D recessive. The chip's own pull-up goes
+/// on too, a second one that still holds D recessive if the resistor is
+/// missing. esp-hal's TWAI driver never lets go of the pin, not even when
+/// dropped, so this follows every normal-mode controller.
 ///
 /// It also sets the pin's output latch high (recessive): starting a normal-mode
 /// controller turns the pin's output on just before connecting the controller
@@ -176,7 +177,7 @@ fn start<'a>(twai: TWAI0<'a>, rx: AnyPin<'a>, tx: Option<AnyPin<'a>>) -> Twai<'a
 fn release(tx: &mut AnyPin<'_>) {
     // `Flex::new` turns the output off before anything else.
     Flex::new(tx.reborrow()).set_high();
-    let _ = Input::new(tx.reborrow(), InputConfig::default());
+    let _ = Input::new(tx.reborrow(), InputConfig::default().with_pull(Pull::Up));
 }
 
 /// One value read off the bus: decoded, smoothed and published to the shared

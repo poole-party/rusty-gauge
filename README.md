@@ -291,7 +291,7 @@ package, no PSRAM), USB-C on the chip's own USB, and a 5–36 V buck regulator, 
 straight off the car's switched 12 V. Everything here comes from
 [Waveshare's schematic](https://files.waveshare.com/wiki/ESP32-C6-Zero-B/ESP32-C6-Zero-B.pdf)
 for that board, and the KLAYERS board is a clone: before wiring, check its silkscreen against
-the table below, and the pins the hub uses (GPIO0, 16, 17, 21 and 22) by continuity.
+the table below, and the pins the hub uses (GPIO0, 3, 16, 17, 21 and 22) by continuity.
 
 The edge headers run, in order: HV_VCC, GND, 3V3, IO0–IO5, IO22, IO21, IO20, IO19, IO18, IO15,
 IO14, RX (IO17), TX (IO16, through a 499 Ω series resistor). Pads on the back: IO6, IO23, and
@@ -478,13 +478,13 @@ logs `CAN: hub speaks protocol N, expected 1` once and counts as no hub. A displ
 oil temperature and the mixture from 0x602 only while the hub is present, clears them when it
 isn't, and drops each 500 ms after its last valid value.
 
-**The car lock.** The display bus only ever carries the forwarded car IDs, the hub's own
-(0x600–0x606) and requests (0x620). A display that receives any other ID, or any extended
-(29-bit) or remote frame, is on the car's bus: it never transmits again until power-off,
-whatever the heartbeat says, and logs `CAN: car frames seen (0x…); not transmitting` once, with
-the real identifier (and `extended` or `remote` for those frames). On an ND1 the display's
-filter passes five such IDs (0x200, 0x240, 0x340, 0x342, 0x4FE), so this is a second lock,
-independent of the hub's own check. The allowed set comes from the same gauge-core constants as
+**The car lock.** The display bus only ever carries the forwarded car IDs, the hub's own four
+(0x600, 0x602, 0x604 and 0x606) and requests (0x620). A display that receives any other ID
+(0x601, 0x603 and 0x605 included), or any extended (29-bit) or remote frame, is on the car's
+bus: it never transmits again until power-off, whatever the heartbeat says, and logs `CAN: car
+frames seen (0x…); not transmitting` once, with the real identifier (and `extended` or
+`remote` for those frames). On an ND1 the display's filter passes five such IDs (0x200, 0x240,
+0x340, 0x342, 0x4FE), so this is a second lock, independent of the hub's own check. The allowed set comes from the same gauge-core constants as
 the hub's list of car IDs to forward (`link::FORWARDED_IDS`).
 
 ### The mixture (OBD-II PID 0x34)
@@ -538,9 +538,10 @@ Then the controller runs in normal mode (`CAN: requesting the mixture (normal mo
 each request needs an acknowledgment. The hub gives it: its display-side controller, in
 self-test mode, doesn't require acknowledgments but still gives them. Otherwise the controller
 runs listen-only (`CAN: listen-only`), never sending even an acknowledgment, with the transmit
-pin a plain input and the 4.7 kΩ pull-up holding D recessive. esp-hal's TWAI driver never lets
-go of the pin, not even when dropped, so the firmware takes it back after every spell in normal
-mode.
+pin a plain input and the 4.7 kΩ pull-up holding D recessive (the chip's own pull-up is on too,
+a second one if the resistor is missing; the hub's GPIO21 gets the same). esp-hal's TWAI driver
+never lets go of the pin, not even when dropped, so the firmware takes it back after every
+spell in normal mode.
 
 **The hub's car side** transmits only mixture requests to 0x7E0, one every 50 ms, each awaited
 for up to 50 ms, and only while all of these hold (`hub::Poller`):
@@ -910,9 +911,11 @@ multimeter is enough for the Rs levels; no logic analyzer is needed.
   `--engine-silent` sends no frames and no replies; `--no-mixture` never answers PID 0x34;
   `--scan-tool` adds a non-mixture 0x7E8 reply every 2 s, for the hub's 10 s back-off.
 - Both **listen for 1 s before sending anything and refuse to start** (`REFUSING TO START`) if
-  they hear any frame, so neither can put fake frames on the car's bus if plugged in by mistake.
-  On the bench nothing else talks first: the hub's car side and the displays stay silent until
-  they hear something. Ctrl+C stops them.
+  they hear any frame, so neither starts on **an awake** car's bus if plugged in by mistake. A
+  sleeping car (key off) is as silent as the bench, so this can't catch it: **keep the adapter
+  `listen-only on` whenever it is on the OBD-II port** (setup 4). On the bench nothing else
+  talks first: the hub's car side and the displays stay silent until they hear something.
+  Ctrl+C stops them.
 - `frames.py` has the layouts. It **repeats the link's byte tables** (and the mixture's request
   and replies) on purpose, rather than calling gauge-core, so a mistake made the same way in
   gauge-core's encoder and decoder still shows up. The cost is that a protocol change touches
@@ -967,7 +970,7 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
 - **Rs** stays above 2.5 V from power-up, through boot and while idle, and goes low only while
   polling. D stays recessive across the car side's mode switches.
 - **GPIO16** stays high from the end of the ROM text until `hub: display bus up`, and stays
-  quiet through a reset and through a forced panic.
+  quiet through a reset and a panic, apart from the boot ROM's text.
 - **Polling.** The self-test controller acknowledges the displays' requests, so the hub reaches
   `hub: polling the mixture`, and its first request is acknowledged (no failure line).
   `car.py` flags nothing.

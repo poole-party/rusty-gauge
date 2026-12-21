@@ -7,8 +7,9 @@ Frame layouts are in frames.py, which repeats the hub design's tables.
 
 Needs: pip install python-can
 
-Listens for 1 s before sending anything and refuses to start if it hears any frame, so it can
-never put fake frames on a real car's bus.
+Listens for 1 s before sending anything and refuses to start if it hears any frame, so it won't
+start on an awake car's bus. A sleeping car (key off) is as silent as the bench, so this can't
+catch it: keep the adapter listen-only whenever it is on the OBD-II port.
 """
 import argparse
 import sys

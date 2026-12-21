@@ -21,7 +21,8 @@
 //! the displays' 0x620 request from the other side, so any other ID means the car. The port
 //! transmits nothing until the car port has heard the RPM frame (otherwise a hub powered before
 //! the engine computer talks would hear nothing and pass), then listens for [`LISTEN_FIRST_MS`]
-//! more, and after that treats any foreign ID as proof it is on the car's bus: refused for good.
+//! more. Any foreign ID, at any time (while it waits and listens too), is proof it is on the
+//! car's bus: refused for good.
 
 use crate::{can, link, obd};
 

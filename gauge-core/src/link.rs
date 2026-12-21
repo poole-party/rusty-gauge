@@ -398,6 +398,12 @@ mod tests {
         for id in [0x200, 0x240, 0x340, 0x342, 0x4FE, 0x7E8] {
             assert!(!allowed_on_display_bus(id), "0x{id:03x}");
         }
+        // The odd IDs between the hub's latch the car lock too.
+        for id in [0x601, 0x603, 0x605] {
+            assert!(!allowed_on_display_bus(id), "0x{id:03x}");
+        }
+        // The CAN tasks pass this for an extended or remote frame, which must latch the car lock.
+        assert!(!allowed_on_display_bus(u16::MAX));
     }
 
     #[test]

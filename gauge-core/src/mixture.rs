@@ -2,7 +2,9 @@
 //!
 //! The ring lights red, every segment but the marker, while the mixture is leaner than
 //! [`LEAN_AFR`] with boost above [`LEAN_BOOST_PSI`], and for [`LEAN_HOLD_MS`] after that stops
-//! being true, so it can't flicker at its threshold. Any reading missing means no warning.
+//! being true, so it can't flicker at its threshold. A missing reading never turns it on, but
+//! doesn't cut the hold short either: a warning already on stays on for the rest of its
+//! [`LEAN_HOLD_MS`].
 //!
 //! Tip-in caveat: the mixture reading trails boost by roughly 0.1-0.2 s (a little more with the
 //! hub in between), and at light boost the tune may not yet be rich, so at 1 psi the ring can

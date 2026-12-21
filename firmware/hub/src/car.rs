@@ -65,7 +65,7 @@
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::{
     Async,
-    gpio::{DriveMode, Flex, Input, InputConfig, Level, NoPin, Output, OutputConfig, Pin},
+    gpio::{DriveMode, Flex, Input, InputConfig, Level, NoPin, Output, OutputConfig, Pin, Pull},
     peripherals::{GPIO, GPIO3, GPIO21, GPIO22, TIMG1, TWAI0},
     timer::timg::{MwdtStage, Wdt},
     twai::{self, BaudRate, EspTwaiError, EspTwaiFrame, StandardId, Twai, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
@@ -152,8 +152,10 @@ fn start<'a>(twai: TWAI0<'a>, rx: GPIO22<'a>, tx: Option<GPIO21<'a>>) -> Twai<'a
 }
 
 /// Takes GPIO21 off the controller: a plain input with its output off, so the
-/// 4.7 kΩ pull-up holds D recessive. esp-hal's TWAI driver never lets go of the
-/// pin, not even when dropped, so this follows every normal-mode controller.
+/// 4.7 kΩ pull-up holds D recessive. The chip's own pull-up goes on too, a
+/// second one that still holds D recessive if the resistor is missing.
+/// esp-hal's TWAI driver never lets go of the pin, not even when dropped, so
+/// this follows every normal-mode controller.
 ///
 /// It also sets the pin's output latch high (recessive): starting a normal-mode
 /// controller turns the pin's output on just before connecting the controller
@@ -161,7 +163,7 @@ fn start<'a>(twai: TWAI0<'a>, rx: GPIO22<'a>, tx: Option<GPIO21<'a>>) -> Twai<'a
 fn release(tx: &mut GPIO21<'_>) {
     // `Flex::new` turns the output off before anything else.
     Flex::new(tx.reborrow()).set_high();
-    let _ = Input::new(tx.reborrow(), InputConfig::default());
+    let _ = Input::new(tx.reborrow(), InputConfig::default().with_pull(Pull::Up));
 }
 
 /// Listens to the car's bus, forwards the gauges' frames, and polls the

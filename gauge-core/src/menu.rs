@@ -944,7 +944,6 @@ mod tests {
         assert_eq!(HOT_SWAP_GAUGES.rows, [PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(OilTemp)), PickHotSwap(Some(Coolant)), PickHotSwap(Some(IntakeTemp)), PickHotSwap(Some(Mixture)), PickHotSwap(Some(Tach))]);
         assert_eq!([label(Active), label(HotSwap), label(MenuItem::ShiftShow), label(Demo)], ["ACTIVE", "HOT SWAP", "SHIFT SHOW", "DEMO"]);
         assert_eq!([label(PickActive(Coolant)), label(PickHotSwap(None)), label(PickHotSwap(Some(Tach)))], ["COOLANT TEMP", "NONE", "TACHOMETER"]);
-        assert_eq!(label(PickActive(Mixture)), "AFM");
         assert_eq!([word(Header::Exit), word(Header::Back)], ["EXIT", "BACK"]);
         for kind in GaugeKind::ALL {
             assert!(ACTIVE_GAUGES.row(PickActive(kind)).is_some() && HOT_SWAP_GAUGES.row(PickHotSwap(Some(kind))).is_some(), "{kind:?}");

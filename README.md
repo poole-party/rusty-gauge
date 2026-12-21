@@ -871,7 +871,7 @@ sudo ip link set can0 down
 sudo ip link set can0 type can bitrate 500000 listen-only off one-shot on berr-reporting on   # setups 1–3: the scripts send
 sudo ip link set can0 type can bitrate 500000 listen-only on one-shot off   # setup 4: the car
 sudo ip link set can0 up
-candump -t d -e can0                                     # log every frame and error frame
+candump -t d -e can0,0:0,#FFFFFFFF                       # log every frame and error frame
 ```
 
 **`one-shot on` for setups 1–3:** on the bench nothing acknowledges the adapter's frames at
@@ -881,6 +881,10 @@ forever, the frames behind it never go, and within a second the script stops wit
 transmit-buffer error from python-can. Sent once each, the frames reach the listening nodes
 once the adapter has gone error passive, after its first 16. (The hub's display side doesn't
 have this problem: it sends in self-test mode.)
+
+**`#FFFFFFFF` in the `candump` command** asks for error frames: `-e` only makes them readable,
+and without the mask none arrive, however many errors there are. (`0:0` keeps every data frame.)
+The checks below that say `candump -e` mean this whole command.
 
 **`berr-reporting on`** makes the adapter report every bus error it sees, as an error frame in
 `candump -e`. Without it, current candleLight reports only its own state changes (error

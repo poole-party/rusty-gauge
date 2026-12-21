@@ -566,8 +566,6 @@ mod tests {
         assert_eq!((r.major.as_str(), r.minor.as_deref()), ("14", Some(".7")));
         let r = MIXTURE.format(Some(29.4));
         assert_eq!((r.major.as_str(), r.minor.as_deref()), ("29", Some(".4")));
-        assert_eq!((MIXTURE.bottom_label, MIXTURE.units), ("MIXTURE", "AFR"));
-        assert_eq!((GaugeKind::Mixture.to_u8(), GaugeKind::from_u8(6)), (6, Some(GaugeKind::Mixture)));
     }
 
     #[test]

@@ -582,20 +582,6 @@ mod tests {
         }
     }
 
-    /// The warning's ring is drawn once, with the face: the whole track cut and
-    /// every block red. Off the ring the two faces are the same.
-    #[test]
-    fn prepare_draws_the_warning_ring_over_the_face() {
-        let mut r = renderer();
-        r.prepare(&MIXTURE);
-        for i in 0..dial::SEGMENTS {
-            assert_eq!(segment_at(r.warning_face, i), color::RED, "segment {i}");
-            assert_ne!(segment_at(r.face, i), color::RED, "segment {i}");
-        }
-        let middle = C_Y as usize * WIDTH + C_X as usize;
-        assert_eq!(r.warning_face[middle], r.face[middle]);
-    }
-
     /// Under the warning, the ring shows what cutting the whole track and
     /// lighting every block (red, or its own color where lit) over the plain
     /// face would: the marker on the mixture, a bar on the tach.

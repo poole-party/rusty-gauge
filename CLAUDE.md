@@ -181,7 +181,8 @@ builds at that board's size and for that crate's target.
     (`hub::Poller`): a display's request within 300 ms, the RPM frame live, no other tester for
     10 s, no transmit failure since requests last started. Otherwise its controller is
     listen-only with no transmit pin and Rs (GPIO3) is high; the panic hook
-    (`car::custom_pre_backtrace`) releases Rs first thing.
+    (`car::custom_pre_backtrace`) releases Rs first thing, and a hang starves the 1 s TIMG1
+    watchdog that only the car task feeds, whose core reset releases Rs and resets TWAI0.
   - Nothing else transmits on the car's bus.
   - The hub's display side transmits only after its listen-first check (`hub::DisplayPort`),
     in self-test mode, never as a self-reception request.

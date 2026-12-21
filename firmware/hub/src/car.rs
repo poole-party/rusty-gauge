@@ -26,12 +26,29 @@
 //! Outside polling two locks keep the hub off the car's bus: the controller is
 //! listen-only with no transmit pin, and the transceiver is in standby.
 //!
-//! A panic halts the hub without a reset (esp-backtrace), and a controller left
+//! A panic halts the hub (esp-backtrace doesn't reset it), and a controller left
 //! in normal mode would go on acknowledging frames and sending error frames on
-//! the car's bus until power-off. So the panic handler first calls
-//! [`custom_pre_backtrace`], which releases Rs with one register write: the
-//! transceiver goes to standby, and nothing the halted controller does reaches
-//! the bus.
+//! the car's bus. So the panic handler first calls [`custom_pre_backtrace`],
+//! which releases Rs with one register write: the transceiver goes to standby,
+//! and nothing the halted controller does reaches the bus. The watchdog then
+//! restarts the hub.
+//!
+//! A hang without a panic would leave Rs low and TWAI0 in normal mode too. So
+//! this task runs TIMG1's watchdog (MWDT1), enabled before its loop with a
+//! [`WATCHDOG_TIMEOUT`] of 1 s and fed only here: once per pass of the loop,
+//! which wakes at least every 10 ms even on a silent bus, and on each bus-off
+//! poll. A request in flight (up to 51 ms with Rs's settling) and a first
+//! bus-off poll (50 ms) stretch the gap between feeds to about 110 ms at most.
+//! A task that runs without yielding, a starved executor or a car task stuck
+//! anywhere stops the feed. After 1 s the watchdog resets everything outside
+//! the LP system (a core reset): the CPU, TWAI0, the GPIO matrix and the IO
+//! MUX. GPIO3 is an LP pad, but it is the IO MUX's, not the LP IO MUX's
+//! (esp-hal hands it back and releases any pad hold when `Output::new` takes
+//! it), so its output goes off with the rest, the pull-up puts Rs high, and
+//! the hub boots again (`hub: restarted by the watchdog`). The RTC watchdog,
+//! whose system reset would take the LP system too, isn't used: a USB-JTAG
+//! reset (flashing) is only a core reset, which leaves it running, and
+//! espflash doesn't turn it off on the C6.
 //!
 //! Wiring:
 //! - GPIO22: transceiver R (RXD).
@@ -49,7 +66,8 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::{
     Async,
     gpio::{DriveMode, Flex, Input, InputConfig, Level, NoPin, Output, OutputConfig, Pin},
-    peripherals::{GPIO, GPIO3, GPIO21, GPIO22, TWAI0},
+    peripherals::{GPIO, GPIO3, GPIO21, GPIO22, TIMG1, TWAI0},
+    timer::timg::{MwdtStage, Wdt},
     twai::{self, BaudRate, EspTwaiError, EspTwaiFrame, StandardId, Twai, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
 };
 use gauge_core::{
@@ -77,12 +95,20 @@ const RS_SETTLE: Duration = Duration::from_millis(1);
 /// Rs's GPIO number, for [`custom_pre_backtrace`]. [`car_task`] checks it
 /// against the pin it's given.
 const RS_GPIO: u8 = 3;
+/// How long the car task may go without feeding the watchdog before it resets
+/// the hub.
+const WATCHDOG_TIMEOUT: esp_hal::time::Duration = esp_hal::time::Duration::from_millis(1_000);
+const _: () = assert!(
+    4 * (TICK.as_millis() + RS_SETTLE.as_millis() + SEND_TIMEOUT.as_millis() + BUS_OFF_POLL.as_millis()) < WATCHDOG_TIMEOUT.as_millis(),
+    "the car task's longest wait between feeds must stay well under the watchdog's timeout"
+);
 
 /// Releases Rs to its pull-up on a panic, which puts the transceiver in
 /// standby: esp-backtrace's panic handler calls this first (its
-/// `custom-pre-backtrace` feature), then prints and halts without a reset. A
-/// controller halted in normal mode would otherwise go on acknowledging frames
-/// and sending error frames on the car's bus until power-off.
+/// `custom-pre-backtrace` feature), then prints and halts. Once [`car_task`]
+/// has started the watchdog, that restarts the hub within 1 s. A controller
+/// halted in normal mode would otherwise go on acknowledging frames and sending
+/// error frames on the car's bus until then.
 ///
 /// One register write, needing no driver state: GPIO3's output enable cleared,
 /// which lets go of the open-drain output whatever it was driving. TWAI0 isn't
@@ -141,13 +167,19 @@ fn release(tx: &mut GPIO21<'_>) {
 /// Listens to the car's bus, forwards the gauges' frames, and polls the
 /// mixture while the poller allows it (see the module doc).
 #[embassy_executor::task]
-pub async fn car_task(mut twai: TWAI0<'static>, mut rx: GPIO22<'static>, mut tx: GPIO21<'static>, rs: GPIO3<'static>) -> ! {
+pub async fn car_task(mut twai: TWAI0<'static>, mut rx: GPIO22<'static>, mut tx: GPIO21<'static>, rs: GPIO3<'static>, mut watchdog: Wdt<TIMG1<'static>>) -> ! {
     // The panic hook releases Rs by its number.
     assert_eq!(rs.number(), RS_GPIO, "RS_GPIO must name the Rs pin");
     // Before TWAI0 is touched: Rs released to its pull-up (standby), and D
     // recessive whatever the pin was doing.
     let mut rs = Output::new(rs, Level::High, OutputConfig::default().with_drive_mode(DriveMode::OpenDrain));
     release(&mut tx);
+    // From here on, a car task that stops waking restarts the hub (see the
+    // module doc). Its timeout first, then `enable`'s fixed actions: stage 0
+    // resets the core ("reset system" in esp-hal), the other stages are off.
+    watchdog.set_timeout(MwdtStage::Stage0, WATCHDOG_TIMEOUT);
+    watchdog.enable();
+    watchdog.feed();
 
     let request = EspTwaiFrame::new(StandardId::new(obd::REQUEST_ID).expect("11-bit id"), &obd::MIXTURE_REQUEST).expect("8 bytes");
     let mut bus = start(twai.reborrow(), rx.reborrow(), None);
@@ -158,6 +190,8 @@ pub async fn car_task(mut twai: TWAI0<'static>, mut rx: GPIO22<'static>, mut tx:
 
     loop {
         let received = with_timeout(TICK, bus.receive_async()).await;
+        // Once per pass, here and nowhere else in the hub.
+        watchdog.feed();
         // One time for every poller call in this wake.
         let now = Instant::now().as_millis();
 
@@ -227,7 +261,7 @@ pub async fn car_task(mut twai: TWAI0<'static>, mut rx: GPIO22<'static>, mut tx:
         }
 
         if bus_off {
-            recover_from_bus_off(&mut bus).await;
+            recover_from_bus_off(&mut bus, &mut watchdog).await;
         }
     }
 }
@@ -275,15 +309,17 @@ fn report(state: PollState) {
 }
 
 /// Starts bus-off recovery once and waits for it to finish, yielding to the
-/// other tasks meanwhile. `receive_async` fails immediately for as long as it
-/// lasts. Only a transmitter goes bus-off, and a controller found bus-off in
-/// normal mode has already been rebuilt listen-only, a fresh start, so this
-/// rarely waits, and never runs in normal mode.
-async fn recover_from_bus_off(bus: &mut Twai<'_, Async>) {
+/// other tasks meanwhile and feeding the watchdog at each look. `receive_async`
+/// fails immediately for as long as it lasts. Only a transmitter goes bus-off,
+/// and a controller found bus-off in normal mode has already been rebuilt
+/// listen-only, a fresh start, so this rarely waits, and never runs in normal
+/// mode.
+async fn recover_from_bus_off(bus: &mut Twai<'_, Async>, watchdog: &mut Wdt<TIMG1<'static>>) {
     warn!("hub: car CAN bus-off; recovering");
     bus.initiate_recovery();
     while bus.is_bus_off() {
         Timer::after(BUS_OFF_POLL).await;
+        watchdog.feed();
     }
     info!("hub: car CAN bus-off recovery complete");
 }

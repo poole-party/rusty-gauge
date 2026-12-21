@@ -47,8 +47,8 @@ mod shared;
 use embassy_executor::Spawner;
 use embassy_time::{Instant, Timer};
 use esp_backtrace as _;
-use esp_hal::{clock::CpuClock, timer::timg::TimerGroup};
-use log::info;
+use esp_hal::{clock::CpuClock, rtc_cntl::SocResetReason, system, timer::timg::TimerGroup};
+use log::{info, warn};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -63,9 +63,15 @@ async fn main(spawner: Spawner) -> ! {
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
     info!("hub starting");
+    // TIMG1's watchdog resets the core: the car task enables it and alone
+    // feeds it. TIMG0 is esp-rtos's.
+    if system::reset_reason() == Some(SocResetReason::CoreMwdt1) {
+        warn!("hub: restarted by the watchdog");
+    }
+    let watchdog = TimerGroup::new(peripherals.TIMG1).wdt;
 
     spawner.spawn(oil::oil_task(peripherals.ADC1, peripherals.GPIO0).expect("oil task"));
-    spawner.spawn(car::car_task(peripherals.TWAI0, peripherals.GPIO22, peripherals.GPIO21, peripherals.GPIO3).expect("car task"));
+    spawner.spawn(car::car_task(peripherals.TWAI0, peripherals.GPIO22, peripherals.GPIO21, peripherals.GPIO3, watchdog).expect("car task"));
     spawner.spawn(display::display_task(peripherals.TWAI1, peripherals.GPIO17, peripherals.GPIO16).expect("display task"));
 
     loop {

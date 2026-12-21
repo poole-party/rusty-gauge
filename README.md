@@ -326,10 +326,18 @@ already terminated.
   idle running.
 - **A panic** releases Rs before anything else: esp-backtrace's `custom-pre-backtrace` hook
   turns GPIO3's output off, the pull-up puts the transceiver in standby, and the halted hub
-  can't acknowledge frames or send error frames on the car's bus.
-- **Known limit: a hang without a panic.** The watchdogs are off, so a hub that hangs while
-  polling leaves Rs low and its controller in normal mode, on the car's bus, until the
-  ignition goes off.
+  can't acknowledge frames or send error frames on the car's bus. The watchdog (next) then
+  restarts it.
+- **A hang without a panic** restarts the hub within about 1 s. The car task enables TIMG1's
+  watchdog with a 1 s timeout and is the only code that feeds it, once per pass of its loop:
+  at least every 10 ms, even with the car's bus silent. A task that runs without yielding, or
+  a car task stuck anywhere, stops the feed, and the watchdog resets everything outside the
+  chip's low-power system (a core reset): TWAI0 is reset, GPIO3's output goes off and the
+  pull-up puts Rs high, and the hub boots again, logging `hub: restarted by the watchdog`. The
+  display bus then goes quiet for about 1.5 s while the hub's display port listens first again
+  (the C6's boot text reaches it, as after any reset), and the displays find the hub again by
+  themselves. The RTC watchdog isn't used: flashing over USB resets only the core, which would
+  leave it running, and espflash doesn't turn it off on the C6.
 
 **Display side.** An unmodified module: R to GPIO17, D to GPIO16, and it **keeps its 120 Ω**,
 the display bus's termination at this end. Its Rs stays on the module's 10 kΩ to ground (slope
@@ -963,7 +971,11 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
   `EngineQuiet` once the RPM goes stale). Bring the adapter back up and restart `car.py`: still
   no requests until the gauge leaves the screen and comes back.
 - **A forced panic while polling** (a test build): Rs reads above 2.5 V afterwards, and
-  `candump -e` shows the hub no longer acknowledging `car.py`'s frames.
+  `candump -e` shows the hub no longer acknowledging `car.py`'s frames. Within about 1 s the
+  watchdog restarts it (`hub: restarted by the watchdog`).
+- **A forced hang while polling** (a test build: a loop that never yields, in the display or
+  oil task): within about 1 s `candump -e` shows the hub no longer acknowledging `car.py`'s
+  frames, Rs reads above 2.5 V, and the log shows `hub: restarted by the watchdog`.
 - **Forwarding never refuses the port.** Watch the 10 s line for minutes: the display port
   stays `Transmitting`, since the hub never hears its own forwarded 0x202.
 - **Display side D unwired:** one `hub: display bus send failed (…)` line, no flood of them, and

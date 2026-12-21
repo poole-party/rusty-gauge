@@ -34,6 +34,13 @@
 //! listen-only and the transmit pin made a plain input again: esp-hal's TWAI
 //! driver keeps it even once dropped.
 //!
+//! A board whose log goes out on the transceiver's D (the 2.1" built with
+//! `uart-log`, bench only) hands that pin over as [`CanPins::log_tx`]. The
+//! first frame received means the transceiver is on a bus, and the pin comes
+//! off UART0 at once, a plain input like the transmit pin out of normal mode.
+//! A bus that only wakes after the transceiver's power-up hold still gets the
+//! log text until its first frame.
+//!
 //! Wiring (the pins are the board's choice; see its `main.rs`):
 //! - the board's CAN receive pin: transceiver R (RXD).
 //! - the board's CAN transmit pin: transceiver D (TXD), with a 4.7 kΩ pull-up
@@ -82,6 +89,10 @@ pub struct CanPins {
     pub tx: Option<AnyPin<'static>>,
     /// The transmit pin's name, for the log.
     pub tx_name: &'static str,
+    /// The transceiver's D while it carries the log (UART0's transmit pin on
+    /// the 2.1" built with `uart-log`), otherwise `None`. The first frame
+    /// received takes it off UART0 for good.
+    pub log_tx: Option<AnyPin<'static>>,
 }
 
 /// Whether the mixture gauge is on screen and not in demo mode. The frame loop
@@ -301,6 +312,15 @@ pub async fn can_task(mut pins: CanPins) {
         // reading, so a stream of them can't keep an old value up.
         let deadline = car.iter().chain(&hub).filter_map(Signal::stale_at).fold(Instant::now() + TICK, Ord::min);
         let received = with_deadline(deadline, can.receive_async()).await;
+        // A frame of any kind means the transceiver is on a bus: a board whose
+        // log goes out on D takes the pin off UART0 before anything else, so
+        // no more log text reaches the bus. Anything logged after goes nowhere.
+        if matches!(received, Ok(Ok(_)))
+            && let Some(mut pin) = pins.log_tx.take()
+        {
+            release(&mut pin);
+            info!("CAN: frame heard; the log stops here (UART0 off {})", pins.tx_name);
+        }
         // One time for the whole wake: the link takes a time earlier than its
         // last heartbeat for a lost hub.
         let now = Instant::now();

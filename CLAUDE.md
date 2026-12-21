@@ -54,7 +54,8 @@ Each board's `.cargo/config.toml` sets the target, flash flags, its own `target/
 board's compile-time size assert in `main.rs`. On the 2.1" also run
 `cargo clippy --release --features uart-log`: that feature changes which pins the CAN task
 gets. A `uart-log` build (and `scroll-bench`, which turns it on) is bench-only: its log goes out
-on the CAN transceiver's D whenever J10 is connected, so it must never be installed in the car.
+on the CAN transceiver's D whenever J10 is connected, until the CAN task's first received frame
+takes GPIO43 off UART0 (`CanPins::log_tx`), so it must never be installed in the car.
 The firmware crates have `test = false`: nothing runs tests on the device.
 
 `tools/bench/` (Python, python-can) plays the car or the hub on a USB-CAN adapter. Its

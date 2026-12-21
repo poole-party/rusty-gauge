@@ -194,10 +194,16 @@ TPS3840 that holds it quiet at power-up are described under [Transceivers](#tran
 - **Never install a `uart-log` build in the car.** The `uart-log` feature (which `scroll-bench`
   turns on) leaves GPIO43 on UART0 for the log. The CAN task then gets no transmit pin, so the
   build never sends a CAN frame (the mixture shows `- -`), but the log text itself goes out on
-  D, onto the bus, whenever J10 is connected, which is whenever the board runs on J9 power. On
-  USB-C power the log goes to the CH343P instead and J10 is cut off, so the display receives no
-  CAN either. `uart-log` is for bench work with no CAN, such as `scroll-bench`; for log checks
-  that involve the hub or the car, use the 1.75", whose log stays on USB.
+  D, onto the bus, whenever J10 is connected, which is whenever the board runs on J9 power. A
+  guard limits that: the first CAN frame the board receives means J10 is on a bus, and the CAN
+  task takes GPIO43 off UART0 at once, a plain input with D held recessive; the log goes
+  nowhere after that. On a bus already talking at power-up, the first frame arrives during the
+  transceiver's power-up hold, so no log text reaches the bus. A bus that wakes only after the
+  hold (about 6 s) gets the log until its first frame, which the guard can't prevent. On USB-C
+  power the log goes to the CH343P instead and J10 is cut off, so the display receives no CAN
+  either and the guard never trips. `uart-log` is for bench work with no CAN, such as
+  `scroll-bench`; for log checks that involve the hub or the car, use the 1.75", whose log stays
+  on USB.
 - The ADS1115 and its oil temperature input are gone: the probe is on the hub. The I2C bus
   (SDA GPIO15, SCL GPIO7) carries the touch controller (0x15), the I/O expander (0x20), the
   RTC (0x51) and the IMU (0x6B).
@@ -818,9 +824,10 @@ cargo run --release --features scroll-bench  # scroll the menu by itself, to tim
 ```
 
 On the 2.1", `scroll-bench` turns on `uart-log`, and a `uart-log` build is for the bench only:
-its log goes out on the transceiver's D whenever the board runs on J9 power, so **never install
-it in the car** (see [its section](#waveshare-esp32-s3-touch-lcd-21)). Reflash a default build
-before it goes back in.
+its log goes out on the transceiver's D whenever the board runs on J9 power, until the first CAN
+frame it receives takes the pin off UART0, so **never install it in the car** (see
+[its section](#waveshare-esp32-s3-touch-lcd-21)). Reflash a default build before it goes back
+in.
 
 Both boards flash with **QIO at 80 MHz**; the `cargo run` runner does this. On the 2.1",
 espflash's default, DIO at 40 MHz, makes the picture jump while the gauge animates (see its
@@ -1028,7 +1035,9 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
    `can::CanPins`: the receive pin, the transmit pin and its name for the log. Wire them as
    under [Transceivers](#transceivers), with the pull-up on D and the power-up hold on Rs, so
    no boot text or pin glitch reaches a bus the display might share with the car. A build whose
-   transmit pin carries its log (the 2.1"'s `uart-log`) passes none.
+   transmit pin carries its log (the 2.1"'s `uart-log`) passes none, and passes that pin as
+   `log_tx` instead, which the CAN task takes off UART0 at the first frame it receives; every
+   other build passes `log_tx: None`.
 4. Reuse the drivers in `firmware/common/`, or add one there for a new chip: a display
    implements `Panel`, a touch controller `TouchController`.
 5. Embassy tasks can't be generic, so the board declares small `#[task]` wrappers that call

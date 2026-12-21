@@ -35,9 +35,13 @@
 //!   GPIO43 stays on UART0, so the CAN task gets no transmit pin and this
 //!   build never sends a CAN frame (the mixture gauge shows `- -`). But the
 //!   log text itself goes out on GPIO43, the transceiver's D, whenever J10 is
-//!   connected, which is whenever the board runs on J9 power: never install it
-//!   in the car. On USB-C power the log reaches the CH343P and J10 is cut off,
-//!   CAN receive included.
+//!   connected, which is whenever the board runs on J9 power. A guard stops
+//!   it: the CAN task takes GPIO43 off UART0 at the first frame it receives
+//!   (the log then goes nowhere). The transceiver's power-up hold keeps the
+//!   text before that off a bus that is already talking, but a bus that wakes
+//!   after the hold (about 6 s) gets the log until its first frame: never
+//!   install it in the car. On USB-C power the log reaches the CH343P and J10
+//!   is cut off, CAN receive included, so the guard never trips.
 //! - `scroll-bench`: open the menu and scroll it up and down by itself, so the
 //!   frame stats in the log show what scrolling costs. It turns on `uart-log`.
 
@@ -105,14 +109,16 @@ async fn main(spawner: Spawner) -> ! {
     // anything else it comes off UART0 (a plain input, its output off), so no
     // log line or panic message reaches the bus, and no logger starts. With
     // `uart-log` it stays on UART0 for the log: this display never sends a CAN
-    // frame, but its log reaches D whenever J10 is connected (bench only).
-    let can_tx: Option<AnyPin<'static>> = if cfg!(feature = "uart-log") {
+    // frame, and the CAN task takes GPIO43 off UART0 at the first frame it
+    // receives, but until then the log reaches D whenever J10 is connected
+    // (bench only).
+    let (can_tx, log_tx): (Option<AnyPin<'static>>, Option<AnyPin<'static>>) = if cfg!(feature = "uart-log") {
         esp_println::logger::init_logger_from_env();
-        None
+        (None, Some(peripherals.GPIO43.into()))
     } else {
         let mut pin = peripherals.GPIO43;
         let _ = Input::new(pin.reborrow(), InputConfig::default());
-        Some(pin.into())
+        (Some(pin.into()), None)
     };
 
     // Internal RAM first, so ordinary allocations (including the renderer's
@@ -207,7 +213,7 @@ async fn main(spawner: Spawner) -> ! {
 
     // Engine RPM, coolant and intake air temperature, and boost from the CAN
     // bus, oil temperature and the mixture from the hub.
-    let can_pins = CanPins { twai: peripherals.TWAI0, rx: peripherals.GPIO44.into(), tx: can_tx, tx_name: "GPIO43" };
+    let can_pins = CanPins { twai: peripherals.TWAI0, rx: peripherals.GPIO44.into(), tx: can_tx, tx_name: "GPIO43", log_tx };
     spawner.spawn(can::can_task(can_pins).expect("spawn CAN task"));
 
     let opts = Options {

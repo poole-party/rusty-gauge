@@ -22,9 +22,11 @@ boot-demo = []
 # stays on UART0, so the CAN task gets no transmit pin and this build never
 # sends a CAN frame (the mixture gauge shows `- -`). But the log text itself
 # goes out on GPIO43, the CAN transceiver's D, onto the bus, whenever J10 is
-# connected, which is whenever the board runs on J9 power: never install it in
-# the car. On USB-C power the log reaches the CH343P and J10 is cut off, so no
-# CAN frames arrive either; use the 1.75" for log checks with the hub.
+# connected, which is whenever the board runs on J9 power, until the CAN task
+# receives its first frame and takes GPIO43 off UART0. A bus that wakes after
+# the transceiver's ~6 s power-up hold gets the log until then: never install
+# it in the car. On USB-C power the log reaches the CH343P and J10 is cut off,
+# so no CAN frames arrive either; use the 1.75" for log checks with the hub.
 uart-log = []
 # Open the menu and scroll it up and down by itself, to measure scrolling. It
 # reports through the log, which needs `uart-log` on this board.

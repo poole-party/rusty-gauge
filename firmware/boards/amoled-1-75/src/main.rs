@@ -150,7 +150,7 @@ async fn main(spawner: Spawner) -> ! {
 
     // Engine RPM, coolant and intake air temperature, and boost from the CAN
     // bus, oil temperature and the mixture from the hub.
-    let can_pins = CanPins { twai: peripherals.TWAI0, rx: peripherals.GPIO44.into(), tx: Some(peripherals.GPIO17.into()), tx_name: "GPIO17" };
+    let can_pins = CanPins { twai: peripherals.TWAI0, rx: peripherals.GPIO44.into(), tx: Some(peripherals.GPIO17.into()), tx_name: "GPIO17", log_tx: None };
     spawner.spawn(can::can_task(can_pins).expect("spawn CAN task"));
 
     let opts = Options {

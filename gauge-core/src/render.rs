@@ -112,6 +112,11 @@ impl View {
 
 pub struct Renderer {
     face: &'static mut [Color],
+    /// The face under the warning: the whole track cut and every block red,
+    /// drawn with the face. A warning switch copies its ring from here rather
+    /// than cutting and lighting 29 segments: on the 1.75" that frame drew in
+    /// 16.7 ms, and now in about 7.
+    warning_face: &'static mut [Color],
     face_kind: Option<GaugeKind>,
     /// Per segment: the slice of track it covers (to cut the track to black when lit).
     slices: Vec<Mask>,
@@ -124,9 +129,10 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// `face` must hold `WIDTH * HEIGHT` pixels. On the device it lives in PSRAM.
-    pub fn new(face: &'static mut [Color]) -> Self {
-        assert!(face.len() >= WIDTH * HEIGHT);
+    /// `face` and `warning_face` must each hold `WIDTH * HEIGHT` pixels. On the
+    /// device they live in PSRAM.
+    pub fn new(face: &'static mut [Color], warning_face: &'static mut [Color]) -> Self {
+        assert!(face.len() >= WIDTH * HEIGHT && warning_face.len() >= WIDTH * HEIGHT);
         let mut slices = Vec::with_capacity(dial::SEGMENTS);
         let mut blocks = Vec::with_capacity(dial::SEGMENTS);
         for i in 0..dial::SEGMENTS {
@@ -161,13 +167,17 @@ impl Renderer {
             let (cx, cy) = dot_center(i);
             Mask::from_sdf(disc_rect(cx, cy, DOT_R), |x, y| raster::sdf_disc(x, y, cx, cy, DOT_R))
         });
-        Self { face, face_kind: None, slices, blocks, dots, shown: None }
+        Self { face, warning_face, face_kind: None, slices, blocks, dots, shown: None }
     }
 
     /// Renders the static face for `spec` unless it is already the current one.
     pub fn prepare(&mut self, spec: &GaugeSpec) {
         if self.face_kind != Some(spec.kind) {
             draw_face(&mut Canvas::new(self.face, WIDTH, HEIGHT), spec);
+            let n = WIDTH * HEIGHT;
+            self.warning_face[..n].copy_from_slice(&self.face[..n]);
+            let all = 0..dial::SEGMENTS;
+            draw_ring(&mut Canvas::new(self.warning_face, WIDTH, HEIGHT), &self.slices, &self.blocks, all, |_| Some(color::RED), SCREEN);
             self.face_kind = Some(spec.kind);
             self.shown = None;
         }
@@ -233,17 +243,23 @@ impl Renderer {
         if clip.is_empty() {
             return;
         }
-        cv.copy_rect_from(self.face, clip);
-        // The warning lights every segment, so it cuts the whole track.
-        let shown = if view.warning { 0..dial::SEGMENTS } else { view.lit.0..view.lit.1 };
-        cut_track(cv, &self.slices, shown.clone(), clip);
-        for i in shown {
-            let m = &self.blocks[i];
-            if let Some(c) = view.segment(spec, i)
-                && m.rect.intersects(&clip)
-            {
-                cv.blend_mask(m.rect, &m.data, c, clip);
+        let color = |i| view.segment(spec, i);
+        if view.warning {
+            // The warning lights every segment, red unless lit: copy the red
+            // ring, then rebuild from the plain face the box of each segment
+            // showing another color. Outside those boxes no other color
+            // reaches, so the pixels are what lighting them all would give.
+            cv.copy_rect_from(self.warning_face, clip);
+            for i in (0..dial::SEGMENTS).filter(|&i| color(i) != Some(color::RED)) {
+                let r = self.slices[i].rect.union(&self.blocks[i].rect).intersect(&clip);
+                if !r.is_empty() {
+                    cv.copy_rect_from(self.face, r);
+                    draw_ring(cv, &self.slices, &self.blocks, 0..dial::SEGMENTS, color, r);
+                }
             }
+        } else {
+            cv.copy_rect_from(self.face, clip);
+            draw_ring(cv, &self.slices, &self.blocks, view.lit.0..view.lit.1, color, clip);
         }
         for (m, &c) in self.dots.iter().zip(view.dots.iter().flatten()) {
             if m.rect.intersects(&clip) {
@@ -255,6 +271,20 @@ impl Renderer {
         }
         if view.demo && badge_rect().intersects(&clip) {
             draw_badge(cv, clip);
+        }
+    }
+}
+
+/// Within `clip`, cuts the track under the segments in `shown` and lays their
+/// blocks over it, each in `color(i)` (`None` leaves it off).
+fn draw_ring(cv: &mut Canvas, slices: &[Mask], blocks: &[Mask], shown: Range<usize>, color: impl Fn(usize) -> Option<Color>, clip: Rect) {
+    cut_track(cv, slices, shown.clone(), clip);
+    for i in shown {
+        let m = &blocks[i];
+        if let Some(c) = color(i)
+            && m.rect.intersects(&clip)
+        {
+            cv.blend_mask(m.rect, &m.data, c, clip);
         }
     }
 }
@@ -481,7 +511,7 @@ mod tests {
     }
 
     fn renderer() -> Renderer {
-        Renderer::new(leak_buf())
+        Renderer::new(leak_buf(), leak_buf())
     }
 
     /// The countdown's first pair lit green.
@@ -549,6 +579,46 @@ mod tests {
             }
             let area: i32 = rects.iter().map(|d| d.width() * d.height()).sum();
             assert!(area * 3 < SCREEN.width() * SCREEN.height(), "{area} px redrawn, over a third of the screen");
+        }
+    }
+
+    /// The warning's ring is drawn once, with the face: the whole track cut and
+    /// every block red. Off the ring the two faces are the same.
+    #[test]
+    fn prepare_draws_the_warning_ring_over_the_face() {
+        let mut r = renderer();
+        r.prepare(&MIXTURE);
+        for i in 0..dial::SEGMENTS {
+            assert_eq!(segment_at(r.warning_face, i), color::RED, "segment {i}");
+            assert_ne!(segment_at(r.face, i), color::RED, "segment {i}");
+        }
+        let middle = C_Y as usize * WIDTH + C_X as usize;
+        assert_eq!(r.warning_face[middle], r.face[middle]);
+    }
+
+    /// Under the warning, the ring shows what cutting the whole track and
+    /// lighting every block (red, or its own color where lit) over the plain
+    /// face would: the marker on the mixture, a bar on the tach.
+    #[test]
+    fn the_warning_ring_matches_lighting_every_segment_over_the_face() {
+        let mut r = renderer();
+        let mut fb = vec![0u16; WIDTH * HEIGHT];
+        let mut want = vec![0u16; WIDTH * HEIGHT];
+        let ring = r.slices.iter().chain(&r.blocks).fold(Rect::EMPTY, |a, m| a.union(&m.rect));
+        for (spec, values) in [(&MIXTURE, [9.0, 10.4, 12.8, 16.1, 19.9, 21.0]), (&TACH, [0.0, 900.0, 3500.0, 6400.0, 7900.0, 9000.0])] {
+            for v in values {
+                let view = View::new(spec, Some(v), Some(v), false).with_warning(true);
+                r.invalidate();
+                r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), spec, view.clone());
+                want.copy_from_slice(&r.face[..WIDTH * HEIGHT]);
+                draw_ring(&mut Canvas::new(&mut want, WIDTH, HEIGHT), &r.slices, &r.blocks, 0..dial::SEGMENTS, |i| view.segment(spec, i), SCREEN);
+                // The whole ring's box, whose middle (the readout) both leave alone.
+                let differ = (ring.y0..ring.y1)
+                    .flat_map(|y| (ring.x0..ring.x1).map(move |x| y as usize * WIDTH + x as usize))
+                    .filter(|&p| !readout_rect(&view.readout).contains((p % WIDTH) as i32, (p / WIDTH) as i32) && fb[p] != want[p])
+                    .count();
+                assert_eq!(differ, 0, "{:?} at {v}: {differ} pixels differ", spec.kind);
+            }
         }
     }
 

@@ -31,7 +31,7 @@ fn out_dir() -> PathBuf {
 fn main() {
     let out = out_dir();
     std::fs::create_dir_all(&out).expect("create output dir");
-    let mut renderer = Renderer::new(leak_pixels());
+    let mut renderer = Renderer::new(leak_pixels(), leak_pixels());
     let mut fb = vec![0u16; WIDTH * HEIGHT];
     let mut shots: Vec<(String, Vec<u16>)> = Vec::new();
 

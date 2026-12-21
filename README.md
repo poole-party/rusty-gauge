@@ -1009,6 +1009,14 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
     changed. A demo sweep touches about 2% of the screen per frame.
   - The lit part of the track is cut out a row at a time, each lit slice adding only its own
     pixels, so the cost follows the lit track's area rather than its bounding box.
+  - Changed segments are redrawn in arcs of up to three, each its own rectangle. Neighboring
+    segments' boxes overlap, so one box over them all would take in the middle of the dial
+    whenever many change at once.
+  - The mixture's lean warning turns 29 segments red at once. Cutting and painting them took
+    about 17 ms on the 1.75", so with the push and the wait for the panel's sync the frame
+    ran past 33 ms. So the face is also kept, in a second PSRAM buffer, with the whole ring
+    already red: switching the warning copies the ring's arcs from it and redraws only the
+    marker's segment, in about 7 ms.
   - Shapes are anti-aliased with signed distance functions.
   - A test checks that incremental updates produce exactly the same pixels as a full redraw.
 - **Shift light**: the dots are drawn over the face each frame rather than into it, so SHIFT

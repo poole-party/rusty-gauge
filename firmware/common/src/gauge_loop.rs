@@ -30,7 +30,7 @@ pub async fn run(panel: &mut impl Panel, mut settings: Settings, saved: Saved, o
     let start_gauge = saved.active.unwrap_or(GaugeKind::OilTemp);
     let shift_show = saved.shift_show.unwrap_or_default();
     info!("starting on {start_gauge:?}, hot swap {:?}, shift show {shift_show:?}", saved.hot_swap);
-    let mut renderer = Renderer::new(alloc_pixels());
+    let mut renderer = Renderer::new(alloc_pixels(), alloc_pixels());
     let mut app = App::new(start_gauge, saved.hot_swap, shift_show, alloc_pixels());
     if opts.boot_demo {
         app.set_demo(true, Instant::now().as_millis());

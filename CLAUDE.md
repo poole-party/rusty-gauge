@@ -146,6 +146,12 @@ builds at that board's size and for that crate's target.
   Changed segments go in last, in arcs of up to `render::ARC` added with `Rects::push`, which
   keeps overlapping rects apart: neighboring segments' boxes overlap, so merging them (as
   `Rects::add` does) would redraw the whole dial whenever many change at once.
+- With the face, `prepare` also draws the `warning_face` (a second PSRAM buffer): the whole
+  track cut and every block red. Under the warning, `compose` copies from it and rebuilds from
+  the plain face only the boxes of segments showing another color. Both incremental and full
+  redraws use that copy, so the incremental test can't catch a wrong warning face;
+  `the_warning_ring_matches_lighting_every_segment_over_the_face` checks it against lighting
+  every segment the long way.
 - The readout updates at most every `READOUT_INTERVAL_MS` (100 ms), but a fault shows immediately.
 - The shift dots are drawn over the face, not into it; a dot change returns only the changed
   dots' rects. `NAME_BASELINE` is set so the widest name (INTAKE AIR) clears them, and a test
@@ -162,7 +168,7 @@ builds at that board's size and for that crate's target.
 
 ### Things that are deliberate on the hardware
 
-- Large buffers (framebuffers, face, backdrop) live in PSRAM via `psram::alloc_pixels`. Ordinary
+- Large buffers (framebuffers, face, warning face, backdrop) live in PSRAM via `psram::alloc_pixels`. Ordinary
   heap allocations go to internal RAM first, because atomics don't work in PSRAM.
 - Flash and PSRAM share a bus. Slow flash reads or any flash write can starve display DMA, which
   is why the boards flash at QIO 80 MHz and settings are an append-only 4-byte record log

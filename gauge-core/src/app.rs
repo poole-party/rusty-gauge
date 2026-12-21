@@ -531,7 +531,7 @@ mod tests {
     }
 
     fn setup_with(active: GaugeKind, hot_swap: Option<GaugeKind>) -> (App, Renderer, Vec<Color>) {
-        (App::new(active, hot_swap, ShiftShow::default(), leak_pixels()), Renderer::new(leak_pixels()), vec![0u16; WIDTH * HEIGHT])
+        (App::new(active, hot_swap, ShiftShow::default(), leak_pixels()), Renderer::new(leak_pixels(), leak_pixels()), vec![0u16; WIDTH * HEIGHT])
     }
 
     /// A tap in the middle of the gauge.

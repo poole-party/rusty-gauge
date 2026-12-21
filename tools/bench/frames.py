@@ -62,12 +62,6 @@ def engine(oil_temp_f, afr):
     return oil + a + bytes([0xFF] * 4)
 
 
-def mixture_reply(lam):
-    """A 0x7E8 reply to PID 0x34 for this lambda: (A*256 + B) * 2 / 65536."""
-    raw = _clamp(round(lam * 65536 / 2), 0, 0xFFFF)
-    return bytes([0x06, 0x41, 0x34]) + raw.to_bytes(2, "big") + bytes([0, 0, 0])
-
-
 def f_to_c(f):
     return (f - 32.0) * 5.0 / 9.0
 

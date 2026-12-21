@@ -19,11 +19,6 @@ class Frames(unittest.TestCase):
         self.assertEqual(frames.REQUEST, bytes([0x52, 0x47, 0x01, 0x01, 0, 0, 0, 0]))
         self.assertEqual(frames.MIXTURE_REQUEST, bytes([0x02, 0x01, 0x34, 0, 0, 0, 0, 0]))
 
-    def test_mixture_reply(self):
-        # OBDb: A=0x57, B=0xA2 is lambda 0.685
-        self.assertEqual(frames.mixture_reply(0x57A2 * 2 / 65536)[:5], bytes([0x06, 0x41, 0x34, 0x57, 0xA2]))
-        self.assertEqual(len(frames.mixture_reply(1.0)), 8)
-
     def test_obdb_replies(self):
         self.assertEqual(len(frames.OBDB_REPLIES), 5)
         self.assertEqual(frames.OBDB_REPLIES[0], bytes([0x06, 0x41, 0x34, 0x57, 0xA2, 0x7D, 0xB4, 0x00]))

@@ -1,49 +1,52 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 530" width="920" height="530" font-family="Helvetica, Arial, sans-serif">
-  <title>SN65HVD230 CAN transceiver wiring: OBD-II port to ESP32-S3 board</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 572" width="1060" height="572" font-family="Helvetica, Arial, sans-serif">
+  <title>SN65HVD230 CAN transceiver and TPS3840 power-up hold wired to the ESP32-S3-Touch-LCD-2.1's J10, to the hub's display bus or the car</title>
   <style>
     .box { fill: #f8fafc; stroke: #1f2937; stroke-width: 2; }
     .stub { stroke: #1f2937; stroke-width: 2; }
     .wire { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
     .can { stroke: #b45309; }
     .rxd { stroke: #1d4ed8; }
+    .txd { stroke: #0f766e; }
+    .rs { stroke: #7e22ce; }
+    .v12 { stroke: #be185d; }
     .v33 { stroke: #b91c1c; }
     .gnd { stroke: #374151; }
+    .part { fill: #ffffff; stroke: #1f2937; stroke-width: 2; }
     .title { font-size: 15px; font-weight: bold; fill: #111827; text-anchor: middle; }
     .sub { font-size: 12px; fill: #4b5563; text-anchor: middle; }
     .pin { font-size: 13px; fill: #111827; }
     .num { font-size: 10px; fill: #6b7280; }
     .label { font-size: 11px; fill: #4b5563; text-anchor: middle; }
+    .start { text-anchor: start; }
+    .end { text-anchor: end; }
     .note { font-size: 12.5px; fill: #1f2937; }
   </style>
+  <rect width="1060" height="572" rx="8" fill="#ffffff"/>
 
-  <rect width="920" height="530" rx="8" fill="#ffffff"/>
-
-  <!-- OBD-II port -->
-  <text class="title" x="125" y="62">OBD-II port</text>
-  <text class="sub" x="125" y="80">car side</text>
-  <rect class="box" x="40" y="90" width="170" height="240" rx="4"/>
+  <!-- The bus: the hub's display bus, or the car -->
+  <text class="title" x="125" y="44">To the hub's display bus,</text>
+  <text class="title" x="125" y="62">or the car</text>
+  <text class="sub" x="125" y="80">(OBD-II pin numbers shown)</text>
+  <rect class="box" x="40" y="90" width="170" height="200" rx="4"/>
   <g class="pin" text-anchor="end">
     <text x="200" y="124">CAN-H</text>
     <text x="200" y="164">CAN-L</text>
-    <text x="200" y="264">Chassis GND</text>
-    <text x="200" y="304">Signal GND</text>
+    <text x="200" y="264">GND</text>
   </g>
   <g class="stub">
     <line x1="210" y1="120" x2="230" y2="120"/>
     <line x1="210" y1="160" x2="230" y2="160"/>
     <line x1="210" y1="260" x2="230" y2="260"/>
-    <line x1="210" y1="300" x2="230" y2="300"/>
   </g>
   <g class="num" text-anchor="middle">
     <text x="220" y="114">6</text>
     <text x="220" y="154">14</text>
-    <text x="220" y="254">4</text>
-    <text x="220" y="294">5</text>
+    <text x="220" y="254">4, 5</text>
   </g>
 
   <!-- SN65HVD230 -->
   <text class="title" x="470" y="62">U1 SN65HVD230</text>
-  <text class="sub" x="470" y="80">3.3 V CAN transceiver</text>
+  <text class="sub" x="470" y="80">3.3 V CAN transceiver module</text>
   <rect class="box" x="400" y="90" width="140" height="180" rx="4"/>
   <g class="pin">
     <text x="408" y="124">CANH</text>
@@ -82,19 +85,51 @@
     <text x="478" y="285" text-anchor="start">2</text>
   </g>
 
-  <!-- ESP32-S3 board -->
-  <text class="title" x="810" y="62">ESP32-S3-Touch-LCD-2.1</text>
-  <text class="sub" x="810" y="80">12-pin header</text>
-  <rect class="box" x="740" y="90" width="140" height="250" rx="4"/>
+  <!-- TPS3840PH29 power-up hold -->
+  <rect class="box" x="640" y="216" width="120" height="120" rx="4"/>
+  <text class="pin" x="700" y="274" text-anchor="middle">U2 TPS3840</text>
+  <text class="num" x="700" y="290" text-anchor="middle">PH29, power-up hold</text>
   <g class="pin">
-    <text x="748" y="124">GPIO44 (RXD)</text>
-    <text x="748" y="204">3V3</text>
-    <text x="748" y="324">GND</text>
+    <text x="648" y="244">RESET</text>
+  </g>
+  <g class="pin" text-anchor="middle">
+    <text x="680" y="232">VDD</text>
+    <text x="730" y="232">MR</text>
+    <text x="670" y="328">CT</text>
+    <text x="730" y="328">GND</text>
   </g>
   <g class="stub">
-    <line x1="720" y1="120" x2="740" y2="120"/>
-    <line x1="720" y1="200" x2="740" y2="200"/>
-    <line x1="720" y1="320" x2="740" y2="320"/>
+    <line x1="680" y1="200" x2="680" y2="216"/>
+    <line x1="730" y1="200" x2="730" y2="216"/>
+    <line x1="670" y1="336" x2="670" y2="352"/>
+    <line x1="730" y1="336" x2="730" y2="380"/>
+    <line x1="658" y1="352" x2="682" y2="352"/>
+    <line x1="658" y1="360" x2="682" y2="360"/>
+    <line x1="670" y1="360" x2="670" y2="380"/>
+  </g>
+  <text class="label end" x="652" y="360">10 µF</text>
+
+  <!-- Board -->
+  <text class="title" x="930" y="62">ESP32-S3-Touch-LCD-2.1</text>
+  <text class="sub" x="930" y="80">J10 (4-pin UART connector)</text>
+  <rect class="box" x="840" y="90" width="180" height="250" rx="4"/>
+  <g class="pin">
+    <text x="848" y="124">GPIO44 (UART_RXD)</text>
+    <text x="848" y="164">GPIO43 (UART_TXD)</text>
+    <text x="848" y="204">3V3</text>
+    <text x="848" y="324">GND</text>
+  </g>
+  <g class="num">
+    <text x="848" y="137">J10 pin 1</text>
+    <text x="848" y="177">J10 pin 2</text>
+    <text x="848" y="217">J10 pin 3</text>
+    <text x="848" y="337">J10 pin 4</text>
+  </g>
+  <g class="stub">
+    <line x1="820" y1="120" x2="840" y2="120"/>
+    <line x1="820" y1="160" x2="840" y2="160"/>
+    <line x1="820" y1="200" x2="840" y2="200"/>
+    <line x1="820" y1="320" x2="840" y2="320"/>
   </g>
 
   <!-- CAN bus -->
@@ -104,35 +139,48 @@
   <text class="label" x="305" y="180">no 120 Ω termination</text>
 
   <!-- Receive line -->
-  <path class="wire rxd" d="M560 120 H720"/>
-  <text class="label" x="640" y="112">RXD</text>
+  <path class="wire rxd" d="M560 120 H820"/>
+  <text class="label" x="720" y="112">RXD</text>
 
-  <!-- 3V3: supply and D (TXD) held high -->
-  <path class="wire v33" d="M560 160 H620 V200"/>
-  <path class="wire v33" d="M560 200 H720"/>
-  <circle cx="620" cy="200" r="4" fill="#b91c1c"/>
-  <text class="label" x="680" y="192">3V3</text>
+  <!-- Transmit line, held recessive by its pull-up -->
+  <path class="wire txd" d="M560 160 H820"/>
+  <text class="label" x="770" y="152">TXD</text>
+  <path class="wire v33" d="M600 160 V170 M600 190 V200"/>
+  <rect class="part" x="592" y="170" width="16" height="20"/>
+  <text class="label start" x="616" y="184">4.7 kΩ</text>
+  <circle cx="600" cy="160" r="4" fill="#0f766e"/>
+
+  <!-- 3V3: transceiver supply, pull-up, TPS3840 VDD and MR -->
+  <path class="wire v33" d="M560 200 H820"/>
+  <circle cx="600" cy="200" r="4" fill="#b91c1c"/>
+  <circle cx="680" cy="200" r="4" fill="#b91c1c"/>
+  <circle cx="730" cy="200" r="4" fill="#b91c1c"/>
+  <text class="label" x="790" y="192">3V3</text>
+
+  <!-- Rs wire from the TPS3840's output -->
+  <path class="wire rs" d="M560 240 H640"/>
+  <text class="label" x="600" y="232">Rs wire</text>
 
   <!-- Ground -->
-  <path class="wire gnd" d="M230 260 H290 V380 H690 V320 H720"/>
-  <path class="wire gnd" d="M230 300 H290"/>
+  <path class="wire gnd" d="M230 260 H290 V380 H790 V320 H820"/>
   <path class="wire gnd" d="M470 290 V380"/>
-  <path class="wire gnd" d="M560 240 H660 V380"/>
-  <circle cx="290" cy="300" r="4" fill="#374151"/>
   <circle cx="470" cy="380" r="4" fill="#374151"/>
-  <circle cx="660" cy="380" r="4" fill="#374151"/>
+  <circle cx="670" cy="380" r="4" fill="#374151"/>
+  <circle cx="730" cy="380" r="4" fill="#374151"/>
   <circle cx="380" cy="380" r="4" fill="#374151"/>
   <g class="wire gnd">
     <path d="M380 380 V396"/>
     <path d="M368 396 H392 M372 401 H388 M376 406 H384"/>
   </g>
-  <text class="label" x="580" y="372">GND</text>
+  <text class="label" x="560" y="372">GND</text>
 
   <!-- Notes -->
   <g class="note">
-    <text x="40" y="444">• D (TXD) is tied to 3V3, which holds the transceiver recessive: it never drives the bus.</text>
-    <text x="40" y="466">• Rs to GND selects normal high-speed mode. Vref (pin 5) is not connected.</text>
-    <text x="40" y="488">• The car's bus is already terminated: remove the 120 Ω resistor if your module has one.</text>
-    <text x="40" y="510">• Modules often label R and D as CRX and CTX. With a bare chip, add 0.1 µF from VCC to GND.</text>
+    <text x="40" y="432">• D (TXD) goes to the board's transmit pin (GPIO43 (UART_TXD)), with a 4.7 kΩ pull-up to 3V3 that holds the transceiver recessive.</text>
+    <text x="40" y="453">• The TPS3840PH29 holds Rs high (standby, driver off) for about 6.2 s after 3V3 comes up (about 0.62 s per µF on CT), then Rs goes low: high-speed mode.</text>
+    <text x="40" y="474">• The Rs wire is soldered to the end of the module's 10 kΩ resistor that goes to the chip's Rs pin (the resistor stays). The TPS3840's push-pull output overrides it.</text>
+    <text x="40" y="495">• Remove the module's 120 Ω resistor: the display bus is terminated at the hub and at its far end, and the car's bus is already terminated.</text>
+    <text x="40" y="516">• Vref (pin 5) is not connected. Modules often label R and D as CRX and CTX. With a bare chip, add 0.1 µF from VCC to GND.</text>
+    <text x="40" y="537">• Power the board through J9 pin 2 (USB_5V), not its USB-C port: on USB-C power J10 is cut off from GPIO43 and GPIO44.</text>
   </g>
 </svg>

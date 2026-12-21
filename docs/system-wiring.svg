@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 540" width="1200" height="540" font-family="Helvetica, Arial, sans-serif">
+  <title>System wiring: the car's CAN bus to the hub, and the hub's display bus to the displays, terminated at the hub and at its far end</title>
+  <style>
+    .box { fill: #f8fafc; stroke: #1f2937; stroke-width: 2; }
+    .stub { stroke: #1f2937; stroke-width: 2; }
+    .wire { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
+    .can { stroke: #b45309; }
+    .rxd { stroke: #1d4ed8; }
+    .txd { stroke: #0f766e; }
+    .rs { stroke: #7e22ce; }
+    .v12 { stroke: #be185d; }
+    .v33 { stroke: #b91c1c; }
+    .gnd { stroke: #374151; }
+    .part { fill: #ffffff; stroke: #1f2937; stroke-width: 2; }
+    .title { font-size: 15px; font-weight: bold; fill: #111827; text-anchor: middle; }
+    .sub { font-size: 12px; fill: #4b5563; text-anchor: middle; }
+    .pin { font-size: 13px; fill: #111827; }
+    .num { font-size: 10px; fill: #6b7280; }
+    .label { font-size: 11px; fill: #4b5563; text-anchor: middle; }
+    .start { text-anchor: start; }
+    .end { text-anchor: end; }
+    .note { font-size: 12.5px; fill: #1f2937; }
+  </style>
+  <rect width="1200" height="540" rx="8" fill="#ffffff"/>
+
+  <!-- Car -->
+  <rect class="box" x="20" y="150" width="120" height="80" rx="4"/>
+  <text class="title" x="80" y="186">Car</text>
+  <text class="sub" x="80" y="206">OBD-II port</text>
+  <path class="wire can" d="M140 190 H250"/>
+  <text class="label" x="195" y="180">pins 6, 14</text>
+  <text class="label" x="195" y="208">500 kbit/s</text>
+
+  <!-- Car-side module -->
+  <rect class="box" x="250" y="150" width="110" height="80" rx="4"/>
+  <text class="title" x="305" y="178">Car-side</text>
+  <text class="sub" x="305" y="196">SN65HVD230</text>
+  <text class="sub" x="305" y="212">no 120 Ω</text>
+  <path class="wire txd" d="M360 190 H440"/>
+  <text class="label" x="400" y="180">R, D, Rs</text>
+  <text class="label" x="400" y="208">GPIO22, 21, 3</text>
+
+  <!-- Hub -->
+  <rect class="box" x="440" y="130" width="140" height="120" rx="4"/>
+  <text class="title" x="510" y="164">Hub</text>
+  <text class="sub" x="510" y="184">ESP32-C6-Zero-B</text>
+  <text class="sub" x="510" y="206">forwards the car frames,</text>
+  <text class="sub" x="510" y="222">polls the mixture</text>
+  <text class="num" x="510" y="240" text-anchor="middle">oil temperature on GPIO0</text>
+  <path class="wire v12" d="M510 80 V130"/>
+  <rect class="box" x="430" y="30" width="160" height="50" rx="4"/>
+  <text class="title" x="510" y="52">Switched 12 V</text>
+  <text class="sub" x="510" y="70">through a 1 A fuse</text>
+  <path class="wire rxd" d="M510 250 V320"/>
+  <rect class="box" x="420" y="320" width="180" height="50" rx="4"/>
+  <text class="title" x="510" y="342">Oil temperature probe</text>
+  <text class="sub" x="510" y="360">divider at the hub</text>
+  <path class="wire txd" d="M580 190 H660"/>
+  <text class="label" x="620" y="180">R, D</text>
+  <text class="label" x="620" y="208">GPIO17, 16</text>
+
+  <!-- Display-side module -->
+  <rect class="box" x="660" y="150" width="110" height="80" rx="4"/>
+  <text class="title" x="715" y="178">Display-side</text>
+  <text class="sub" x="715" y="196">SN65HVD230</text>
+  <text class="sub" x="715" y="212">keeps its 120 Ω</text>
+
+  <!-- Display bus -->
+  <path class="wire can" d="M770 190 H1110"/>
+  <text class="label" x="960" y="176">display bus: CAN-H and CAN-L, 500 kbit/s</text>
+  <!-- hub-end termination -->
+  <path class="wire can" d="M800 190 V158"/>
+  <circle cx="800" cy="190" r="4" fill="#b45309"/>
+  <rect class="part" x="788" y="132" width="24" height="26"/>
+  <text class="label start" x="820" y="146">120 Ω across</text>
+  <text class="label start" x="820" y="160">CAN-H and CAN-L</text>
+  <text class="label" x="800" y="122">hub end</text>
+  <!-- far-end termination -->
+  <path class="wire can" d="M1110 190 V158"/>
+  <rect class="part" x="1098" y="132" width="24" height="26"/>
+  <text class="label" x="1110" y="122">far end</text>
+  <text class="label end" x="1090" y="146">120 Ω across</text>
+  <text class="label end" x="1090" y="160">CAN-H and CAN-L</text>
+  <path class="wire can" d="M870 190 V290"/>
+  <circle cx="870" cy="190" r="4" fill="#b45309"/>
+  <rect class="box" x="815" y="290" width="110" height="64" rx="4"/>
+  <text class="title" x="870" y="318">Display 1</text>
+  <text class="sub" x="870" y="338">no 120 Ω</text>
+  <path class="wire can" d="M990 190 V290"/>
+  <circle cx="990" cy="190" r="4" fill="#b45309"/>
+  <rect class="box" x="935" y="290" width="110" height="64" rx="4"/>
+  <text class="title" x="990" y="318">Display 2</text>
+  <text class="sub" x="990" y="338">no 120 Ω</text>
+
+  <text class="label" x="930" y="384">short stubs, any number of displays</text>
+
+  <!-- Notes -->
+  <g class="note">
+    <text x="40" y="440">• The car's bus reaches only the hub's car port, and is already terminated: the car-side module's 120 Ω is removed.</text>
+    <text x="40" y="462">• The display bus is a daisy chain with short stubs, terminated at both ends: the hub's display-side module keeps its 120 Ω, and the far end has a</text>
+    <text x="40" y="480">   120 Ω across CAN-H and CAN-L in the last connector or a plug. No display has a 120 Ω of its own.</text>
+    <text x="40" y="502">• The display cable carries CAN-H, CAN-L (twisted together) and GND. Use different connectors for the hub's car and display ports.</text>
+  </g>
+</svg>

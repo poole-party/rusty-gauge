@@ -1,0 +1,252 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1270 660" width="1270" height="660" font-family="Helvetica, Arial, sans-serif">
+  <title>The hub's wiring: ESP32-C6-Zero-B, its car-side and display-side CAN transceivers, the oil temperature divider and its fused 12 V supply</title>
+  <style>
+    .box { fill: #f8fafc; stroke: #1f2937; stroke-width: 2; }
+    .stub { stroke: #1f2937; stroke-width: 2; }
+    .wire { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
+    .can { stroke: #b45309; }
+    .rxd { stroke: #1d4ed8; }
+    .txd { stroke: #0f766e; }
+    .rs { stroke: #7e22ce; }
+    .v12 { stroke: #be185d; }
+    .v33 { stroke: #b91c1c; }
+    .gnd { stroke: #374151; }
+    .part { fill: #ffffff; stroke: #1f2937; stroke-width: 2; }
+    .title { font-size: 15px; font-weight: bold; fill: #111827; text-anchor: middle; }
+    .sub { font-size: 12px; fill: #4b5563; text-anchor: middle; }
+    .pin { font-size: 13px; fill: #111827; }
+    .num { font-size: 10px; fill: #6b7280; }
+    .label { font-size: 11px; fill: #4b5563; text-anchor: middle; }
+    .start { text-anchor: start; }
+    .end { text-anchor: end; }
+    .note { font-size: 12.5px; fill: #1f2937; }
+  </style>
+  <rect width="1270" height="660" rx="8" fill="#ffffff"/>
+
+  <!-- OBD-II port -->
+  <text class="title" x="85" y="40">OBD-II port</text>
+  <text class="sub" x="85" y="58">car side</text>
+  <rect class="box" x="20" y="100" width="130" height="120" rx="4"/>
+  <g class="pin" text-anchor="end">
+    <text x="142" y="144">CAN-H</text>
+    <text x="142" y="184">CAN-L</text>
+  </g>
+  <g class="stub">
+    <line x1="150" y1="140" x2="170" y2="140"/>
+    <line x1="150" y1="180" x2="170" y2="180"/>
+  </g>
+  <g class="num" text-anchor="middle">
+    <text x="160" y="134">6</text>
+    <text x="160" y="174">14</text>
+  </g>
+  <path class="wire can" d="M170 140 H270"/>
+  <path class="wire can" d="M170 180 H270"/>
+  <text class="label" x="220" y="130">twisted pair</text>
+  <text class="label" x="220" y="198">no 120 Ω</text>
+
+  <!-- Car-side module -->
+  <text class="title" x="355" y="40">Car-side module</text>
+  <text class="sub" x="355" y="58">SN65HVD230, 120 Ω removed</text>
+  <rect class="box" x="290" y="100" width="130" height="160" rx="4"/>
+  <g class="pin">
+    <text x="298" y="144">CANH</text>
+    <text x="298" y="184">CANL</text>
+  </g>
+  <g class="pin" text-anchor="end">
+    <text x="412" y="144">D</text>
+    <text x="412" y="184">R</text>
+    <text x="412" y="224">Rs</text>
+  </g>
+  <g class="pin" text-anchor="middle">
+    <text x="355" y="118">VCC</text>
+    <text x="355" y="252">GND</text>
+  </g>
+  <g class="stub">
+    <line x1="270" y1="140" x2="290" y2="140"/>
+    <line x1="270" y1="180" x2="290" y2="180"/>
+    <line x1="420" y1="140" x2="440" y2="140"/>
+    <line x1="420" y1="180" x2="440" y2="180"/>
+    <line x1="420" y1="220" x2="440" y2="220"/>
+    <line x1="355" y1="84" x2="355" y2="100"/>
+  </g>
+  <g class="num" text-anchor="middle">
+    <text x="280" y="134">7</text>
+    <text x="280" y="174">6</text>
+    <text x="430" y="134">1</text>
+    <text x="430" y="174">4</text>
+    <text x="430" y="214">8</text>
+    <text x="363" y="96" text-anchor="start">3</text>
+    <text x="363" y="274" text-anchor="start">2</text>
+  </g>
+  <path class="wire v33" d="M343 84 H367"/><text class="label start" x="369" y="79">3V3</text>
+  <path class="wire gnd" d="M355 260 V276 M343 276 H367 M347 281 H363 M351 286 H359"/>
+
+  <!-- The hub -->
+  <text class="title" x="670" y="40">ESP32-C6-Zero-B</text>
+  <text class="sub" x="670" y="58">the hub</text>
+  <rect class="box" x="580" y="100" width="180" height="440" rx="4"/>
+  <g class="pin">
+    <text x="588" y="144">GPIO21</text>
+    <text x="588" y="184">GPIO22</text>
+    <text x="588" y="224">GPIO3</text>
+    <text x="588" y="334">3V3</text>
+    <text x="588" y="394">GPIO0</text>
+  </g>
+  <g class="num">
+    <text x="588" y="157">TX, car D</text>
+    <text x="588" y="197">RX, car R</text>
+    <text x="588" y="237">car Rs</text>
+    <text x="588" y="407">ADC1_CH0, oil</text>
+  </g>
+  <g class="pin" text-anchor="end">
+    <text x="752" y="144">GPIO17 (RX)</text>
+    <text x="752" y="184">GPIO16 (TX)</text>
+    <text x="752" y="424">HV_VCC</text>
+    <text x="752" y="484">GND</text>
+  </g>
+  <g class="num" text-anchor="end">
+    <text x="752" y="157">display R</text>
+    <text x="752" y="197">display D</text>
+    <text x="752" y="437">5–36 V in</text>
+  </g>
+  <g class="stub">
+    <line x1="560" y1="140" x2="580" y2="140"/>
+    <line x1="560" y1="180" x2="580" y2="180"/>
+    <line x1="560" y1="220" x2="580" y2="220"/>
+    <line x1="560" y1="330" x2="580" y2="330"/>
+    <line x1="560" y1="390" x2="580" y2="390"/>
+    <line x1="760" y1="140" x2="780" y2="140"/>
+    <line x1="760" y1="180" x2="780" y2="180"/>
+    <line x1="760" y1="420" x2="780" y2="420"/>
+    <line x1="760" y1="480" x2="780" y2="480"/>
+  </g>
+
+  <!-- Car side: D, R and Rs wires -->
+  <path class="wire txd" d="M440 140 H560"/>
+  <path class="wire rxd" d="M440 180 H560"/>
+  <path class="wire rs" d="M440 220 H560"/>
+  <text class="label" x="478" y="132">D (TXD)</text>
+  <text class="label" x="478" y="172">R (RXD)</text>
+  <text class="label" x="478" y="212">Rs wire</text>
+  <!-- D pull-up: 4.7 kΩ to 3V3 -->
+  <path class="wire txd" d="M520 140 V122"/>
+  <path class="wire v33" d="M520 98 V86"/>
+  <rect class="part" x="512" y="98" width="16" height="24"/>
+  <circle cx="520" cy="140" r="4" fill="#0f766e"/>
+  <path class="wire v33" d="M508 86 H532"/><text class="label start" x="534" y="81">3V3</text>
+  <text class="label start" x="536" y="114">4.7 kΩ</text>
+  <!-- Rs pull-up: 1 kΩ to 3V3 -->
+  <path class="wire rs" d="M520 220 V240"/>
+  <path class="wire v33" d="M520 264 V280"/>
+  <rect class="part" x="512" y="240" width="16" height="24"/>
+  <circle cx="520" cy="220" r="4" fill="#7e22ce"/>
+  <path class="wire v33" d="M508 280 H532"/><text class="label start" x="534" y="275">3V3</text>
+  <text class="label start" x="536" y="256">1 kΩ</text>
+
+  <!-- Display side -->
+  <text class="title" x="945" y="40">Display-side module</text>
+  <text class="sub" x="945" y="58">SN65HVD230, unmodified, keeps its 120 Ω</text>
+  <rect class="box" x="880" y="100" width="130" height="160" rx="4"/>
+  <g class="pin">
+    <text x="888" y="144">R</text>
+    <text x="888" y="184">D</text>
+    <text x="888" y="224">Rs</text>
+  </g>
+  <g class="pin" text-anchor="end">
+    <text x="1002" y="144">CANH</text>
+    <text x="1002" y="184">CANL</text>
+  </g>
+  <g class="pin" text-anchor="middle">
+    <text x="945" y="118">VCC</text>
+    <text x="945" y="252">GND</text>
+  </g>
+  <g class="stub">
+    <line x1="860" y1="140" x2="880" y2="140"/>
+    <line x1="860" y1="180" x2="880" y2="180"/>
+    <line x1="860" y1="220" x2="880" y2="220"/>
+    <line x1="1010" y1="140" x2="1030" y2="140"/>
+    <line x1="1010" y1="180" x2="1030" y2="180"/>
+    <line x1="945" y1="84" x2="945" y2="100"/>
+  </g>
+  <g class="num" text-anchor="middle">
+    <text x="870" y="134">4</text>
+    <text x="870" y="174">1</text>
+    <text x="870" y="214">8</text>
+    <text x="1020" y="134">7</text>
+    <text x="1020" y="174">6</text>
+    <text x="953" y="96" text-anchor="start">3</text>
+    <text x="953" y="274" text-anchor="start">2</text>
+  </g>
+  <path class="wire v33" d="M933 84 H957"/><text class="label start" x="959" y="79">3V3</text>
+  <path class="wire gnd" d="M945 260 V276 M933 276 H957 M937 281 H953 M941 286 H949"/>
+  <path class="wire rxd" d="M780 140 H860"/>
+  <path class="wire txd" d="M780 180 H860"/>
+  <text class="label" x="820" y="132">R (RXD)</text>
+  <text class="label" x="820" y="172">D (TXD)</text>
+  <!-- Rs: the module's own 10 kΩ to GND -->
+  <path class="wire rs" d="M860 220 H830 V240"/>
+  <rect class="part" x="822" y="240" width="16" height="24"/>
+  <path class="wire gnd" d="M830 264 V280 M818 280 H842 M822 285 H838 M826 290 H834"/>
+  <text class="label" x="830" y="308">10 kΩ, as built</text>
+
+  <!-- Display bus, terminated at this end -->
+  <path class="wire can" d="M1030 140 H1150"/>
+  <path class="wire can" d="M1030 180 H1150"/>
+  <path class="wire can" d="M1060 140 V150 M1060 170 V180"/>
+  <rect class="part" x="1052" y="150" width="16" height="20"/>
+  <circle cx="1060" cy="140" r="4" fill="#b45309"/>
+  <circle cx="1060" cy="180" r="4" fill="#b45309"/>
+  <text class="label start" x="1076" y="164">120 Ω</text>
+  <text class="label" x="1100" y="130">twisted pair</text>
+  <text class="title" x="1200" y="40">Display bus</text>
+  <text class="sub" x="1200" y="58">to the displays</text>
+  <rect class="box" x="1150" y="100" width="100" height="120" rx="4"/>
+  <g class="pin">
+    <text x="1158" y="144">CAN-H</text>
+    <text x="1158" y="184">CAN-L</text>
+  </g>
+
+  <!-- Oil temperature divider -->
+  <text class="pin" x="20" y="320" font-weight="bold">Oil temperature</text>
+  <path class="wire v33" d="M560 330 H330 V345"/>
+  <text class="label" x="445" y="322">3V3</text>
+  <rect class="part" x="318" y="345" width="24" height="30"/>
+  <text class="label end" x="306" y="356">Oil temperature probe</text>
+  <text class="label end" x="306" y="372">50 kΩ NTC, two wires</text>
+  <path class="wire rxd" d="M330 375 V390 H560"/>
+  <path class="wire rxd" d="M430 390 V400 M430 424 V450 M520 390 V404 M520 412 V450"/>
+  <rect class="part" x="422" y="400" width="16" height="24"/>
+  <path class="wire rxd" d="M508 404 H532 M508 412 H532"/>
+  <circle cx="430" cy="390" r="4" fill="#1d4ed8"/>
+  <circle cx="520" cy="390" r="4" fill="#1d4ed8"/>
+  <path class="wire gnd" d="M430 450 H520 M475 450 V466 M463 466 H487 M467 471 H483 M471 476 H479"/>
+  <circle cx="475" cy="450" r="4" fill="#374151"/>
+  <text class="label start" x="446" y="418">4.7 kΩ</text>
+  <text class="label start" x="534" y="412">100 nF</text>
+  <text class="label" x="490" y="382">to GPIO0</text>
+
+  <!-- Power -->
+  <text class="title" x="1045" y="366">Car</text>
+  <rect class="box" x="960" y="380" width="170" height="130" rx="4"/>
+  <g class="pin">
+    <text x="968" y="424">switched 12 V</text>
+    <text x="968" y="484">ground</text>
+  </g>
+  <g class="stub">
+    <line x1="940" y1="420" x2="960" y2="420"/>
+    <line x1="940" y1="480" x2="960" y2="480"/>
+  </g>
+  <path class="wire v12" d="M780 420 H830 M890 420 H940"/>
+  <rect class="part" x="830" y="410" width="60" height="20" rx="10"/>
+  <text class="label" x="860" y="404">1 A inline fuse</text>
+  <path class="wire gnd" d="M780 480 H940"/>
+  <text class="label" x="860" y="472">GND</text>
+
+  <!-- Notes -->
+  <g class="note">
+    <text x="40" y="568">• Every 3V3 and GND symbol is the hub's 3V3 and GND pin. The hub's GND goes to the car's ground, and so does the displays' ground.</text>
+    <text x="40" y="590">• Car side: the Rs wire is soldered to the module's 10 kΩ resistor (which stays). With the 1 kΩ pull-up Rs idles high (standby); GPIO3 drives it low only while polling.</text>
+    <text x="40" y="612">• Display side: the module is unmodified. Its 120 Ω terminates the display bus at the hub; the far end needs another 120 Ω.</text>
+    <text x="40" y="634">• Oil probe: either wire to 3V3, neither to ground or the engine block. Vref (pin 5) is not connected on either module.</text>
+  </g>
+</svg>

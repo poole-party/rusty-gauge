@@ -821,6 +821,7 @@ checksum = "e933ff78374b763b65998b64ad671b4890ed4ba13a80deff9f53afe95ede289d"
 dependencies = [
  "document-features",
  "esp-metadata-generated",
+ "esp32c6",
  "esp32s3",
 ]
 
@@ -863,6 +864,7 @@ dependencies = [
  "esp-metadata-generated",
  "esp-rom-sys",
  "esp-sync",
+ "esp32c6",
  "esp32s3",
 ]
 
@@ -1524,6 +1526,24 @@ dependencies = [
  "gauge-firmware",
  "log",
  "static_cell",
+]
+
+[[package]]
+name = "rusty-gauge-hub"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "embassy-executor",
+ "embassy-sync 0.8.0",
+ "embassy-time",
+ "esp-alloc",
+ "esp-backtrace",
+ "esp-bootloader-esp-idf",
+ "esp-hal",
+ "esp-println",
+ "esp-rtos",
+ "gauge-core",
+ "log",
 ]
 
 [[package]]

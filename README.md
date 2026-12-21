@@ -185,11 +185,12 @@ TPS3840 that holds it quiet at power-up are described under [Transceivers](#tran
   no power: on USB-C power the gauge hears no CAN at all.
 - GPIO43 is UART0's transmit pin, and the boot ROM prints on it after every reset. The
   transceiver's power-up hold keeps that text off the bus after a power-on or brown-out reset
-  only: a reset with the power held (the EN button) prints it while Rs is already low. The car
-  build has no reset source of its own (its watchdogs are off, and a panic halts), so that
-  takes someone pressing EN; don't, with the display on the car's bus. Right after start-up
-  GPIO43 comes off UART0 and stays a plain input, the pull-up holding D recessive, until the
-  CAN task asks the hub for the mixture. So a car build logs nothing.
+  only: a reset with the power held prints it while Rs is already low. The car build's
+  watchdogs are off and a panic halts, which leaves the EN button (don't press it with the
+  display on the car's bus) and, rarely, the chip's clock-glitch reset, which the bootloader
+  turns on and esp-hal leaves on. Right after start-up GPIO43 comes off UART0 and stays a
+  plain input, the pull-up holding D recessive, until the CAN task asks the hub for the
+  mixture. So a car build logs nothing.
 - **Never install a `uart-log` build in the car.** The `uart-log` feature (which `scroll-bench`
   turns on) leaves GPIO43 on UART0 for the log. The CAN task then gets no transmit pin, so the
   build never sends a CAN frame (the mixture shows `- -`), but the log text itself goes out on
@@ -617,10 +618,13 @@ during the hold.
   reset the S3 trips the hold too, and the reboot's ROM text stays off the bus. A dip below
   2.9 V that doesn't reset the S3 also starts a new hold: a request during it fails, and the
   mixture shows `- -` until the gauge leaves the screen and comes back.
-- **Power-on and brown-out resets only.** A reset with the power held, from the EN button,
-  doesn't restart the hold: on the 2.1" the ROM text then goes out on D with Rs already low.
-  The car build has no reset source of its own (its watchdogs are off, and a panic halts), so
-  that takes someone pressing EN; don't, with the display on the car's bus.
+- **Power-on and brown-out resets only.** A reset with the power held doesn't restart the
+  hold: on the 2.1" the ROM text then goes out on D with Rs already low, and on the 1.75"
+  GPIO17's 60 µs glitch may too (the datasheet lists it for power-up). The car build's
+  watchdogs are off and a panic halts, so two sources remain: the EN button (don't press it
+  with the display on the car's bus) and the S3's clock-glitch reset. That one is rare, but
+  the ESP-IDF bootloader turns it on and esp-hal leaves it on; turning it off would be a
+  firmware change.
 
 Each board's section has its wiring diagram: [the 2.1"](#waveshare-esp32-s3-touch-lcd-21),
 [the 1.75"](#waveshare-esp32-s3-touch-amoled-175) and [the hub](#the-hub-esp32-c6-zero-b).
@@ -844,7 +848,7 @@ listen-only mode are `ip link` settings, not the scripts':
 
 ```sh
 sudo ip link set can0 down
-sudo ip link set can0 type can bitrate 500000 listen-only off one-shot on   # setups 1–3: the scripts send
+sudo ip link set can0 type can bitrate 500000 listen-only off one-shot on berr-reporting on   # setups 1–3: the scripts send
 sudo ip link set can0 type can bitrate 500000 listen-only on one-shot off   # setup 4: the car
 sudo ip link set can0 up
 candump -t d -e can0                                     # log every frame and error frame
@@ -857,6 +861,17 @@ forever, the frames behind it never go, and within a second the script stops wit
 transmit-buffer error from python-can. Sent once each, the frames reach the listening nodes
 once the adapter has gone error passive, after its first 16. (The hub's display side doesn't
 have this problem: it sends in self-test mode.)
+
+**`berr-reporting on`** makes the adapter report every bus error it sees, as an error frame in
+`candump -e`. Without it, current candleLight reports only its own state changes (error
+warning, error passive, bus-off), so a display's stray bit would never show.
+
+**The adapter's firmware.** `one-shot` needs candleLight from June 2024 or later, and
+`berr-reporting` from June 2026 or later. On older firmware `ip link` refuses the setting with
+`RTNETLINK answers: Operation not supported`. Firmware from between those dates reports every
+bus error anyway, so there leave out `berr-reporting on`. Older than that, update the adapter
+over USB DFU: candleLight's CI builds include the CANable image (`canable_fw`), and its README
+gives the `dfu-util` steps.
 
 The adapter has a built-in 120 Ω terminator; check on the board how it is switched in. A
 multimeter is enough for the Rs levels; no logic analyzer is needed.
@@ -904,10 +919,18 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
 - **The power-up hold.** Measure Rs at power-up: it must fall well before 8 s. Then power up
   with the mixture gauge as the saved gauge: the first request must succeed, with no gauge
   switch.
-- **Requests stop cleanly.** After the mixture gauge leaves the screen, the transmit pin is
-  released: `candump -e` shows no more requests and no error frames from that display. A scope
-  on D, triggered on a falling edge while the gauge comes up and goes away, must show no
-  dominant pulse as the display enters or leaves normal mode.
+- **Requests stop cleanly.** After the mixture gauge leaves the screen, `candump -e` (with
+  `berr-reporting on`) shows no more requests. With nothing acknowledging `hub.py` any more,
+  the adapter's own errors follow and are expected: `no-acknowledgement-on-tx` on its frames,
+  and `controller-problem` frames as it goes error warning, then error passive. Any other
+  error frame (a bit, stuff or form error) points at the display. A scope on D, triggered on a
+  falling edge while the gauge comes up and goes away, must show no dominant pulse as the
+  display enters or leaves normal mode.
+- **After more than a few seconds of requests** the adapter is error active again, so when the
+  gauge leaves the screen it loses about 16 frames (about 0.5 s of `hub.py`'s 30 a second)
+  before it is error passive. The display may then log `CAN: no valid oil temp (hub) (0x602)
+  for 500 ms` and show the oil temperature as `- -` for a moment. That is the adapter, not the
+  display.
 - **A default 2.1" build:** GPIO43 is silent after the ROM text.
 - **D unwired:** exactly one `CAN: transmit failed; is the transceiver's D wired to …?`, then
   `CAN: listen-only`, and the mixture stays at `- -` until the gauge leaves and comes back.

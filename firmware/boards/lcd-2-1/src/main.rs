@@ -17,9 +17,10 @@
 //!   so the boot ROM never drives it. GPIO43 is UART0's transmit pin, and the
 //!   boot ROM prints on it after every reset. The transceiver's power-up hold
 //!   on Rs (see `can.rs`) keeps that off the bus after a power-on or brown-out
-//!   reset only: a reset with the power held (the EN button) prints while Rs
-//!   is already low. This build has no reset source of its own (its watchdogs
-//!   are off, and a panic halts). Right after start-up GPIO43 comes off UART0,
+//!   reset only: a reset with the power held prints while Rs is already low.
+//!   This build's watchdogs are off and a panic halts, which leaves the EN
+//!   button and, rarely, the S3's clock-glitch reset (the bootloader turns it
+//!   on; esp-hal leaves it on). Right after start-up GPIO43 comes off UART0,
 //!   so no log line or panic message can reach the bus (this build logs
 //!   nothing), and it stays a plain input, the pull-up holding D recessive,
 //!   until the CAN task asks the hub for the mixture (normal mode).

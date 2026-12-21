@@ -1,9 +1,10 @@
-//! Firmware shared by every rusty-gauge board: the frame loop, the CAN
-//! and touch tasks, the settings store, and drivers for the chips the boards
-//! use.
+//! Firmware shared by every rusty-gauge display board: the frame loop, the
+//! CAN and touch tasks, the shared readings, the settings store, and drivers
+//! for the chips the boards use.
 //!
 //! Each board is its own binary crate under `boards/`, which wires these up
-//! to its pins. The chip is chosen with a feature (`esp32s3`).
+//! to its pins. The chip is chosen with a feature (`esp32s3`). The hub
+//! (`hub/`, an ESP32-C6) doesn't use this crate: it has no display.
 
 #![no_std]
 #![deny(

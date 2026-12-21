@@ -18,9 +18,13 @@ bench = false
 test-pattern = []
 # Start with demo mode on.
 boot-demo = []
-# Log on UART0. Bench only: the log goes out on GPIO43, which the car build
-# uses to transmit, so a display built with this never transmits (the mixture
-# gauge shows `- -`). Never install it.
+# Log on UART0, for bench work with no CAN (such as scroll-bench). GPIO43
+# stays on UART0, so the CAN task gets no transmit pin and this build never
+# sends a CAN frame (the mixture gauge shows `- -`). But the log text itself
+# goes out on GPIO43, the CAN transceiver's D, onto the bus, whenever J10 is
+# connected, which is whenever the board runs on J9 power: never install it in
+# the car. On USB-C power the log reaches the CH343P and J10 is cut off, so no
+# CAN frames arrive either; use the 1.75" for log checks with the hub.
 uart-log = []
 # Open the menu and scroll it up and down by itself, to measure scrolling. It
 # reports through the log, which needs `uart-log` on this board.

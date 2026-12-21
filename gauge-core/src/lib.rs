@@ -1,9 +1,11 @@
 //! Platform-independent core of the rusty-gauge firmware.
 //!
 //! Everything that doesn't touch hardware lives here: sensor conversions, CAN decoding, gauge
-//! definitions, the software renderer, the touch menu and the app state machine.
-//! It is `no_std` (with `alloc`) so the firmware can use it, and it is unit-tested
-//! and driven by the desktop simulator on the host.
+//! definitions, the software renderer, the touch menu and the app state machine. So do the
+//! frames between the hub and the displays and every rule for when a display or the hub may
+//! transmit ([`link`], [`obd`], [`hub`]), so those rules get host tests.
+//! It is `no_std` (with `alloc`) so the firmware, the displays' and the hub's, can use it, and
+//! it is unit-tested and driven by the desktop simulator on the host.
 
 #![cfg_attr(not(test), no_std)]
 

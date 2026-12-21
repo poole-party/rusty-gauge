@@ -1,5 +1,6 @@
-//! Rusty Gauge: oil temperature, boost, tachometer, coolant temperature and
-//! intake air temperature gauges for the Waveshare ESP32-S3-Touch-LCD-2.1.
+//! Rusty Gauge: oil temperature, boost, tachometer, coolant temperature,
+//! intake air temperature and mixture gauges for the Waveshare
+//! ESP32-S3-Touch-LCD-2.1.
 //!
 //! Bring-up order matters on this board: the TCA9554 expander must be set up
 //! first because it holds the panel and touch controller in reset and drives
@@ -14,8 +15,11 @@
 //!   the transceiver's R, pin 2 (UART_TXD, GPIO43) to its D with a 4.7 kΩ
 //!   pull-up from D to 3V3, pin 3 3V3, pin 4 GND. GPIO44 is an input at boot,
 //!   so the boot ROM never drives it. GPIO43 is UART0's transmit pin, and the
-//!   boot ROM prints on it: the transceiver's power-up hold on Rs keeps that
-//!   off the bus (see `can.rs`). Right after start-up GPIO43 comes off UART0,
+//!   boot ROM prints on it after every reset. The transceiver's power-up hold
+//!   on Rs (see `can.rs`) keeps that off the bus after a power-on or brown-out
+//!   reset only: a reset with the power held (the EN button) prints while Rs
+//!   is already low. This build has no reset source of its own (its watchdogs
+//!   are off, and a panic halts). Right after start-up GPIO43 comes off UART0,
 //!   so no log line or panic message can reach the bus (this build logs
 //!   nothing), and it stays a plain input, the pull-up holding D recessive,
 //!   until the CAN task asks the hub for the mixture (normal mode).
@@ -26,9 +30,13 @@
 //! - `test-pattern`: show color bars and alignment marks instead of the gauge
 //!   (for checking a new board's wiring and timing).
 //! - `boot-demo`: start with demo mode on.
-//! - `uart-log`: log on UART0. For the bench only: the log goes out on GPIO43,
-//!   which the car build uses to transmit, so this display never transmits
-//!   (the mixture gauge shows `- -`). Never install it.
+//! - `uart-log`: log on UART0, for bench work with no CAN (`scroll-bench`).
+//!   GPIO43 stays on UART0, so the CAN task gets no transmit pin and this
+//!   build never sends a CAN frame (the mixture gauge shows `- -`). But the
+//!   log text itself goes out on GPIO43, the transceiver's D, whenever J10 is
+//!   connected, which is whenever the board runs on J9 power: never install it
+//!   in the car. On USB-C power the log reaches the CH343P and J10 is cut off,
+//!   CAN receive included.
 //! - `scroll-bench`: open the menu and scroll it up and down by itself, so the
 //!   frame stats in the log show what scrolling costs. It turns on `uart-log`.
 
@@ -95,8 +103,8 @@ async fn main(spawner: Spawner) -> ! {
     // GPIO43 is both UART0's transmit pin and the CAN transceiver's D. Before
     // anything else it comes off UART0 (a plain input, its output off), so no
     // log line or panic message reaches the bus, and no logger starts. With
-    // `uart-log` it stays on UART0 for the log, and this display never
-    // transmits.
+    // `uart-log` it stays on UART0 for the log: this display never sends a CAN
+    // frame, but its log reaches D whenever J10 is connected (bench only).
     let can_tx: Option<AnyPin<'static>> = if cfg!(feature = "uart-log") {
         esp_println::logger::init_logger_from_env();
         None

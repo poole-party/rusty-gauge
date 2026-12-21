@@ -1,6 +1,6 @@
-//! Rusty Gauge: oil temperature, boost, tachometer, coolant temperature and
-//! intake air temperature gauges for the Waveshare ESP32-S3-Touch-AMOLED-1.75
-//! (466×466 round AMOLED, CO5300 over QSPI).
+//! Rusty Gauge: oil temperature, boost, tachometer, coolant temperature,
+//! intake air temperature and mixture gauges for the Waveshare
+//! ESP32-S3-Touch-AMOLED-1.75 (466×466 round AMOLED, CO5300 over QSPI).
 //!
 //! Bring-up: PSRAM, the saved gauge, the I2C bus, then the panel (reset, init
 //! with brightness at zero), the first frame, and only then brightness. The

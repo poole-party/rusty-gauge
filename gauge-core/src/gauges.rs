@@ -1,7 +1,8 @@
 //! The gauges: ranges, scales, tick marks, labels, zone colors and readout
-//! formatting. Oil temp comes from an analog sensor; boost, the tachometer,
-//! coolant temperature and intake air temperature are read off the CAN bus.
-//! The mixture (air-fuel ratio) arrives from the hub.
+//! formatting. Boost, the tachometer, coolant temperature and intake air
+//! temperature are read off the car's CAN bus. The oil temperature (from the
+//! analog probe on the hub) and the mixture (air-fuel ratio, which the hub
+//! polls from the engine computer) arrive in the hub's engine frame.
 
 use alloc::format;
 use alloc::string::String;

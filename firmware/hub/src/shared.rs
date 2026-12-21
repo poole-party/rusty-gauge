@@ -21,6 +21,10 @@ pub struct Stats {
     /// Replies on 0x7E8 that aren't the mixture's.
     pub tester_replies: u32,
     pub transmit_failures: u32,
+    /// Forwarded car frames sent on the display bus.
+    pub display_sent: u32,
+    /// Display-bus sends that failed or timed out (any frame).
+    pub display_failures: u32,
 }
 
 pub struct Shared {
@@ -35,14 +39,13 @@ pub static SHARED: Mutex<RefCell<Shared>> = Mutex::new(RefCell::new(Shared {
     poller: Poller::new(),
     port: PortState::WaitingForCar,
     oil_temp_f: None,
-    stats: Stats { forwarded: 0, dropped: 0, requests_sent: 0, mixture_replies: 0, tester_replies: 0, transmit_failures: 0 },
+    stats: Stats { forwarded: 0, dropped: 0, requests_sent: 0, mixture_replies: 0, tester_replies: 0, transmit_failures: 0, display_sent: 0, display_failures: 0 },
 }));
 
 pub fn with<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
     critical_section::with(|cs| f(&mut SHARED.borrow_ref_mut(cs)))
 }
 
-#[allow(dead_code, reason = "the display task reads the fields")]
 /// A car frame on its way to the display bus.
 #[derive(Clone, Copy)]
 pub struct Forward {

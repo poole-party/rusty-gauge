@@ -40,6 +40,7 @@
 )]
 
 mod car;
+mod display;
 mod oil;
 mod shared;
 
@@ -65,14 +66,15 @@ async fn main(spawner: Spawner) -> ! {
 
     spawner.spawn(oil::oil_task(peripherals.ADC1, peripherals.GPIO0).expect("oil task"));
     spawner.spawn(car::car_task(peripherals.TWAI0, peripherals.GPIO22, peripherals.GPIO21, peripherals.GPIO3).expect("car task"));
+    spawner.spawn(display::display_task(peripherals.TWAI1, peripherals.GPIO17, peripherals.GPIO16).expect("display task"));
 
     loop {
         Timer::after_secs(10).await;
         let now_ms = Instant::now().as_millis();
         let (stats, port, poll, oil_f, afr) = shared::with(|s| (s.stats, s.port, s.poller.state(now_ms), s.oil_temp_f, s.poller.afr(now_ms)));
         info!(
-            "hub: forwarded {} dropped {}; display port {:?}; poll {:?} (requests {}, mixture replies {}, other replies {}, transmit failures {}); oil {:?} F; AFR {:?}",
-            stats.forwarded, stats.dropped, port, poll, stats.requests_sent, stats.mixture_replies, stats.tester_replies, stats.transmit_failures, oil_f, afr
+            "hub: forwarded {} dropped {} sent {}; display port {:?} (send failures {}); poll {:?} (requests {}, mixture replies {}, other replies {}, transmit failures {}); oil {:?} F; AFR {:?}",
+            stats.forwarded, stats.dropped, stats.display_sent, port, stats.display_failures, poll, stats.requests_sent, stats.mixture_replies, stats.tester_replies, stats.transmit_failures, oil_f, afr
         );
     }
 }

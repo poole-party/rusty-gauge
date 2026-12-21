@@ -8,7 +8,7 @@ pub const NOMINAL_RAIL_V: f32 = 3.3;
 /// resistor you use.
 ///
 /// 4.7 kΩ puts the warning range (about 285 °F) at mid-upper scale, well under
-/// the ESP32 ADC's ~3.1 V ceiling, with about 7.6 mV per °F there.
+/// the ~3.1 V the ADC is good to, with about 7.6 mV per °F there.
 pub const R_FIXED: f32 = 4700.0;
 
 /// Steinhart–Hart coefficients fitted (least squares) to the sensor's 83-point
@@ -42,11 +42,13 @@ pub fn c_to_f(c: f32) -> f32 {
 }
 
 /// Oil temperature in °F from the sensor voltage and the rail it is divided from.
+/// A shorted sensor puts the whole rail on the input, which reads as the hottest
+/// valid temperature rather than a fault: it fails toward red.
 pub fn oil_temp_f(sensor_v: f32, rail_v: f32) -> Option<f32> {
     if rail_v.is_nan() || rail_v <= 1.0 {
         return None;
     }
-    thermistor_c(sensor_v / rail_v).map(c_to_f)
+    thermistor_c((sensor_v / rail_v).min(RATIO_SHORT)).map(c_to_f)
 }
 
 /// Exponential moving average with a time constant, tolerant of uneven sample spacing.
@@ -147,9 +149,11 @@ mod tests {
     }
 
     #[test]
-    fn adc_ceiling_reads_hot_not_fault() {
-        // A shorted sensor on the ESP32's ADC saturates near 3.1 V: very hot, not "- -".
-        assert!(oil_temp_f(3.1, 3.3).is_some_and(|f| f > 320.0));
+    fn a_shorted_sensor_reads_hot_not_fault() {
+        // The whole rail on the input, or a little over the assumed 3.3 V: very hot, not "- -".
+        for volts in [3.1, 3.3, 3.4] {
+            assert!(oil_temp_f(volts, 3.3).is_some_and(|f| f > 320.0), "{volts} V");
+        }
     }
 
     #[test]

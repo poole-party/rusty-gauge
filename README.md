@@ -357,8 +357,8 @@ until the display bus comes up. The hub logs over USB only, never over UART0.
 GPIO0, 4.7 kΩ from GPIO0 to GND, plus **100 nF** from GPIO0 to GND (Espressif measures its ADC
 figures with one). ADC1 reads it at 11 dB attenuation, good to about 3.1 V, with eFuse
 calibration: 16 conversions averaged every 50 ms, then smoothed with a 1 s time constant. The
-3V3 rail isn't measured; 3.30 V is assumed. A shorted probe puts the whole rail on GPIO0, past
-the ADC's ceiling, so it reads as very hot oil rather than `- -`. An open probe reads 0 V and
+3V3 rail isn't measured; 3.30 V is assumed. A shorted probe puts the whole rail on GPIO0; the
+conversion caps it, so it reads as very hot oil rather than `- -`. An open probe reads 0 V and
 shows `- -`, as does an ADC that stops answering (logged as `oil: ADC not answering; no oil
 temperature`).
 
@@ -736,10 +736,10 @@ The conversion takes volts at the ADC input, so any ADC can feed it:
   10 kΩ is `r = (R_FIXED / 10 kΩ) · (1 − x)/x`, and `1/T = A + B·ln r + C·(ln r)³`, where
   A = 2.945005e-3, B = 2.558579e-4 and C = −2.471206e-6. The curve was fitted to an 83-point
   calibration table for the sensor and matches every point to within 0.92 °C (`cargo test`
-  checks this). A divider ratio below 0.005 or above 0.99 means an open or shorted sensor:
-  with 4.7 kΩ, colder than about 5 °F or hotter than about 461 °F.
-  - 4.7 kΩ rather than the old gauge's 10 kΩ keeps hot oil well under the ESP32 ADC's
-    ~3.1 V ceiling: about 2.65 V at 285 °F (7.6 mV per °F there), 0.66 V at 120 °F and
+  checks this). A divider ratio below 0.005 (with 4.7 kΩ, colder than about 5 °F) means an
+  open sensor and gives no reading; one above 0.99 means a shorted sensor and reads about 461 °F.
+  - 4.7 kΩ rather than the old gauge's 10 kΩ keeps hot oil well under the ~3.1 V the
+    ADC is good to: about 2.65 V at 285 °F (7.6 mV per °F there), 0.66 V at 120 °F and
     0.07 V at 32 °F.
 
 The hub reads it (`firmware/hub/src/oil.rs`) and sends it to the displays in its engine frame;

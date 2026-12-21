@@ -68,19 +68,15 @@
   <!-- Display bus -->
   <path class="wire can" d="M770 190 H1110"/>
   <text class="label" x="960" y="176">display bus: CAN-H and CAN-L, 500 kbit/s</text>
-  <!-- hub-end termination -->
-  <path class="wire can" d="M800 190 V158"/>
-  <circle cx="800" cy="190" r="4" fill="#b45309"/>
-  <rect class="part" x="788" y="132" width="24" height="26"/>
-  <text class="label start" x="820" y="146">120 Ω across</text>
-  <text class="label start" x="820" y="160">CAN-H and CAN-L</text>
-  <text class="label" x="800" y="122">hub end</text>
+  <!-- hub-end termination: the display-side module's own 120 Ω, no separate part -->
+  <text class="label" x="715" y="132">hub end: the module's own</text>
+  <text class="label" x="715" y="144">120 Ω terminates the bus</text>
   <!-- far-end termination -->
   <path class="wire can" d="M1110 190 V158"/>
   <rect class="part" x="1098" y="132" width="24" height="26"/>
-  <text class="label" x="1110" y="122">far end</text>
-  <text class="label end" x="1090" y="146">120 Ω across</text>
-  <text class="label end" x="1090" y="160">CAN-H and CAN-L</text>
+  <text class="label" x="1110" y="122">far end: a separate 120 Ω</text>
+  <text class="label end" x="1090" y="146">across CAN-H</text>
+  <text class="label end" x="1090" y="160">and CAN-L</text>
   <path class="wire can" d="M870 190 V290"/>
   <circle cx="870" cy="190" r="4" fill="#b45309"/>
   <rect class="box" x="815" y="290" width="110" height="64" rx="4"/>

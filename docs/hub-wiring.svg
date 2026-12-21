@@ -196,7 +196,8 @@
   <rect class="part" x="1052" y="150" width="16" height="20"/>
   <circle cx="1060" cy="140" r="4" fill="#b45309"/>
   <circle cx="1060" cy="180" r="4" fill="#b45309"/>
-  <text class="label start" x="1076" y="164">120 Ω</text>
+  <text class="label start" x="1076" y="158">120 Ω, on the</text>
+  <text class="label start" x="1076" y="171">module (keep)</text>
   <text class="label" x="1100" y="130">twisted pair</text>
   <text class="title" x="1200" y="40">Display bus</text>
   <text class="sub" x="1200" y="58">to the displays</text>

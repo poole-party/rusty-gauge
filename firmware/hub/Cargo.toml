@@ -20,7 +20,9 @@ esp-hal = { workspace = true, features = ["esp32c6"] }
 esp-rtos = { workspace = true, features = ["esp32c6"] }
 esp-bootloader-esp-idf = { workspace = true, features = ["esp32c6"] }
 esp-alloc = { workspace = true, features = ["esp32c6"] }
-esp-backtrace = { workspace = true, features = ["esp32c6"] }
+# `custom-pre-backtrace`: a panic first calls `car::custom_pre_backtrace`, which
+# releases the car transceiver's Rs (standby) before the hub halts.
+esp-backtrace = { workspace = true, features = ["esp32c6", "custom-pre-backtrace"] }
 # Not the workspace's esp-println: its `auto` output can't be removed, and falls
 # back to UART0 when USB isn't connected. UART0's TX (GPIO16) is the display
 # bus's transmit line here. esp-println also refuses `auto` and `jtag-serial`

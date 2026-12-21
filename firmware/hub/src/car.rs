@@ -14,8 +14,8 @@
 //! extended frame.
 //!
 //! This is the only code that transmits on the car's bus, and only while
-//! [`hub::Poller`] says `Polling`. Then Rs goes low first, and TWAI0 is rebuilt
-//! in normal mode on GPIO21. A request ([`obd::MIXTURE_REQUEST`] to
+//! [`hub::Poller`] says `Polling`. Then Rs goes low first, and 1 ms later TWAI0
+//! is rebuilt in normal mode on GPIO21. A request ([`obd::MIXTURE_REQUEST`] to
 //! [`obd::REQUEST_ID`], never 0x7DF) goes out whenever the poller says one is
 //! due, and is awaited, for up to 50 ms, before anything else happens. A
 //! request that is aborted (no acknowledgment), ends in bus-off or isn't out
@@ -26,6 +26,13 @@
 //! Outside polling two locks keep the hub off the car's bus: the controller is
 //! listen-only with no transmit pin, and the transceiver is in standby.
 //!
+//! A panic halts the hub without a reset (esp-backtrace), and a controller left
+//! in normal mode would go on acknowledging frames and sending error frames on
+//! the car's bus until power-off. So the panic handler first calls
+//! [`custom_pre_backtrace`], which releases Rs with one register write: the
+//! transceiver goes to standby, and nothing the halted controller does reaches
+//! the bus.
+//!
 //! Wiring:
 //! - GPIO22: transceiver R (RXD).
 //! - GPIO21: transceiver D (TXD), with a 4.7 kΩ pull-up to 3V3. The pin is an
@@ -34,14 +41,15 @@
 //! - GPIO3: transceiver Rs (a wire added to the module), with a 1 kΩ pull-up to
 //!   3V3 against the module's 10 kΩ to ground. An open-drain output: released,
 //!   Rs sits near 3.0 V, above the 0.75 × VCC standby threshold, so the
-//!   transceiver's driver is off through power-up, boot and any reset. Driven
-//!   low, the transceiver can drive the bus. The receiver works either way.
+//!   transceiver's driver is off through power-up, boot, any reset and a panic.
+//!   Driven low, the transceiver can drive the bus. The receiver works either
+//!   way.
 
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::{
     Async,
-    gpio::{DriveMode, Flex, Input, InputConfig, Level, NoPin, Output, OutputConfig},
-    peripherals::{GPIO3, GPIO21, GPIO22, TWAI0},
+    gpio::{DriveMode, Flex, Input, InputConfig, Level, NoPin, Output, OutputConfig, Pin},
+    peripherals::{GPIO, GPIO3, GPIO21, GPIO22, TWAI0},
     twai::{self, BaudRate, EspTwaiError, EspTwaiFrame, StandardId, Twai, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
 };
 use gauge_core::{
@@ -62,6 +70,28 @@ const TICK: Duration = Duration::from_millis(10);
 const SEND_TIMEOUT: Duration = Duration::from_millis(50);
 /// How often to check whether bus-off recovery has finished.
 const BUS_OFF_POLL: Duration = Duration::from_millis(50);
+/// The wait between driving Rs low and building the normal-mode controller,
+/// for the transceiver to leave standby. The design gives no wake time, so
+/// this is margin.
+const RS_SETTLE: Duration = Duration::from_millis(1);
+/// Rs's GPIO number, for [`custom_pre_backtrace`]. [`car_task`] checks it
+/// against the pin it's given.
+const RS_GPIO: u8 = 3;
+
+/// Releases Rs to its pull-up on a panic, which puts the transceiver in
+/// standby: esp-backtrace's panic handler calls this first (its
+/// `custom-pre-backtrace` feature), then prints and halts without a reset. A
+/// controller halted in normal mode would otherwise go on acknowledging frames
+/// and sending error frames on the car's bus until power-off.
+///
+/// One register write, needing no driver state: GPIO3's output enable cleared,
+/// which lets go of the open-drain output whatever it was driving. TWAI0 isn't
+/// touched.
+#[unsafe(no_mangle)]
+fn custom_pre_backtrace() {
+    // SAFETY: a write-1-to-clear register: only GPIO3's output enable changes.
+    GPIO::regs().enable_w1tc().write(|w| unsafe { w.bits(1 << RS_GPIO) });
+}
 
 /// Starts the controller on reborrowed pins: in normal mode on `tx`, or
 /// listen-only with its transmit output on no pin. Either way it passes
@@ -112,6 +142,8 @@ fn release(tx: &mut GPIO21<'_>) {
 /// mixture while the poller allows it (see the module doc).
 #[embassy_executor::task]
 pub async fn car_task(mut twai: TWAI0<'static>, mut rx: GPIO22<'static>, mut tx: GPIO21<'static>, rs: GPIO3<'static>) -> ! {
+    // The panic hook releases Rs by its number.
+    assert_eq!(rs.number(), RS_GPIO, "RS_GPIO must name the Rs pin");
     // Before TWAI0 is touched: Rs released to its pull-up (standby), and D
     // recessive whatever the pin was doing.
     let mut rs = Output::new(rs, Level::High, OutputConfig::default().with_drive_mode(DriveMode::OpenDrain));
@@ -159,8 +191,10 @@ pub async fn car_task(mut twai: TWAI0<'static>, mut rx: GPIO22<'static>, mut tx:
             let polling = !bus_off && state == PollState::Polling;
             if polling != normal {
                 if polling {
-                    // Rs low first, then the controller that can drive D.
+                    // Rs low first, then the controller that can drive D. The
+                    // listen-only one goes on receiving through the wait.
                     rs.set_low();
+                    Timer::after(RS_SETTLE).await;
                     drop(bus);
                     bus = start(twai.reborrow(), rx.reborrow(), Some(tx.reborrow()));
                 } else {

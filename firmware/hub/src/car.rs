@@ -1,0 +1,255 @@
+//! The car side: TWAI0 on the car's own bus, through a transceiver whose Rs
+//! the hub drives.
+//!
+//! The controller runs listen-only, its transmit output on no pin. It hears the
+//! gauges' frames and the OBD-II reply ([`hub::CAR_FILTER_GROUPS`]):
+//! - the RPM frame, with a valid value, tells the poller the engine computer is
+//!   awake.
+//! - a reply on [`obd::REPLY_ID`] goes to the poller: the mixture, or another
+//!   tester's traffic.
+//! - a frame in [`link::FORWARDED_IDS`] is queued for the display bus as it
+//!   came (ID, length and data). Nothing else is forwarded.
+//!
+//! Only standard data frames are used: an 11-bit filter can also pass an
+//! extended frame.
+//!
+//! This is the only code that transmits on the car's bus, and only while
+//! [`hub::Poller`] says `Polling`. Then Rs goes low first, and TWAI0 is rebuilt
+//! in normal mode on GPIO21. A request ([`obd::MIXTURE_REQUEST`] to
+//! [`obd::REQUEST_ID`], never 0x7DF) goes out whenever the poller says one is
+//! due, and is awaited, for up to 50 ms, before anything else happens. A
+//! request that is aborted (no acknowledgment), ends in bus-off or isn't out
+//! within 50 ms is a transmit failure: polling stops until the gauge leaves the
+//! screen and comes back. Once polling stops, TWAI0 is rebuilt listen-only and
+//! GPIO21 made a plain input first, then Rs goes high.
+//!
+//! Outside polling two locks keep the hub off the car's bus: the controller is
+//! listen-only with no transmit pin, and the transceiver is in standby.
+//!
+//! Wiring:
+//! - GPIO22: transceiver R (RXD).
+//! - GPIO21: transceiver D (TXD), with a 4.7 kΩ pull-up to 3V3. The pin is an
+//!   input except in normal mode, so the pull-up holds D recessive at power-up,
+//!   through boot and while listening.
+//! - GPIO3: transceiver Rs (a wire added to the module), with a 1 kΩ pull-up to
+//!   3V3 against the module's 10 kΩ to ground. An open-drain output: released,
+//!   Rs sits near 3.0 V, above the 0.75 × VCC standby threshold, so the
+//!   transceiver's driver is off through power-up, boot and any reset. Driven
+//!   low, the transceiver can drive the bus. The receiver works either way.
+
+use embassy_time::{Duration, Instant, Timer, with_timeout};
+use esp_hal::{
+    Async,
+    gpio::{DriveMode, Flex, Input, InputConfig, Level, NoPin, Output, OutputConfig},
+    peripherals::{GPIO3, GPIO21, GPIO22, TWAI0},
+    twai::{self, BaudRate, EspTwaiError, EspTwaiFrame, StandardId, Twai, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
+};
+use gauge_core::{
+    can,
+    hub::{self, PollState},
+    link, obd,
+};
+use log::{info, warn};
+
+use crate::shared::{self, Forward};
+
+const _: () = assert!(can::BITRATE == 500_000, "BaudRate below must match can::BITRATE");
+
+/// The longest the task sleeps between looks at the poller, which wants one at
+/// least every 10 ms.
+const TICK: Duration = Duration::from_millis(10);
+/// How long a request may take to go out before it counts as failed.
+const SEND_TIMEOUT: Duration = Duration::from_millis(50);
+/// How often to check whether bus-off recovery has finished.
+const BUS_OFF_POLL: Duration = Duration::from_millis(50);
+
+/// Starts the controller on reborrowed pins: in normal mode on `tx`, or
+/// listen-only with its transmit output on no pin. Either way it passes
+/// [`hub::CAR_FILTER_GROUPS`], data frames only. The masks also pass other IDs
+/// that differ from a group only where the group differs (128 per group);
+/// [`receive`] ignores them.
+fn start<'a>(twai: TWAI0<'a>, rx: GPIO22<'a>, tx: Option<GPIO21<'a>>) -> Twai<'a, Async> {
+    let config = match tx {
+        Some(tx) => TwaiConfiguration::new(twai, rx, tx, BaudRate::B500K, TwaiMode::Normal),
+        // `new_no_transceiver` only differs from `new` in the pin setup: it puts a
+        // pull-up on RX and makes TX open-drain, which doesn't matter with no TX pin.
+        None => TwaiConfiguration::new_no_transceiver(twai, rx, NoPin, BaudRate::B500K, TwaiMode::ListenOnly),
+    };
+    let mut config = config.into_async();
+    let id = |raw| StandardId::new(raw).expect("11-bit id");
+    let [g1, g2] = hub::CAR_FILTER_GROUPS;
+    let (code1, mask1) = can::group_filter(g1);
+    let (code2, mask2) = can::group_filter(g2);
+    config.set_filter(DualStandardFilter::new_from_code_mask(
+        id(code1),
+        id(mask1),
+        false,
+        true,
+        0,
+        0,
+        id(code2),
+        id(mask2),
+        false,
+        true,
+    ));
+    config.start()
+}
+
+/// Takes GPIO21 off the controller: a plain input with its output off, so the
+/// 4.7 kΩ pull-up holds D recessive. esp-hal's TWAI driver never lets go of the
+/// pin, not even when dropped, so this follows every normal-mode controller.
+///
+/// It also sets the pin's output latch high (recessive): starting a normal-mode
+/// controller turns the pin's output on just before connecting the controller
+/// to it, and in between the pin drives that latch, which starts low.
+fn release(tx: &mut GPIO21<'_>) {
+    // `Flex::new` turns the output off before anything else.
+    Flex::new(tx.reborrow()).set_high();
+    let _ = Input::new(tx.reborrow(), InputConfig::default());
+}
+
+/// Listens to the car's bus, forwards the gauges' frames, and polls the
+/// mixture while the poller allows it (see the module doc).
+#[embassy_executor::task]
+pub async fn car_task(mut twai: TWAI0<'static>, mut rx: GPIO22<'static>, mut tx: GPIO21<'static>, rs: GPIO3<'static>) -> ! {
+    // Before TWAI0 is touched: Rs released to its pull-up (standby), and D
+    // recessive whatever the pin was doing.
+    let mut rs = Output::new(rs, Level::High, OutputConfig::default().with_drive_mode(DriveMode::OpenDrain));
+    release(&mut tx);
+
+    let request = EspTwaiFrame::new(StandardId::new(obd::REQUEST_ID).expect("11-bit id"), &obd::MIXTURE_REQUEST).expect("8 bytes");
+    let mut bus = start(twai.reborrow(), rx.reborrow(), None);
+    // Whether `bus` is in normal mode, with Rs low.
+    let mut normal = false;
+    // The poller's state as last logged.
+    let mut logged = PollState::Idle;
+
+    loop {
+        let received = with_timeout(TICK, bus.receive_async()).await;
+        // One time for every poller call in this wake.
+        let now = Instant::now().as_millis();
+
+        let mut bus_off = false;
+        match received {
+            Ok(Ok(frame)) => receive(&frame, now),
+            // Bus-off, reported by the driver or found once the wait timed out.
+            // A report this controller doesn't bear out is stale: the driver's
+            // receive queue outlives a dropped controller.
+            Ok(Err(EspTwaiError::BusOff)) | Err(_) if bus.is_bus_off() => bus_off = true,
+            // A garbled or overrun frame, a stale bus-off, or the wait timed out.
+            Ok(Err(_)) | Err(_) => {}
+        }
+
+        if bus_off && normal {
+            // Only a transmitter's errors count towards bus-off, so in normal
+            // mode it means the requests are failing.
+            transmit_failed("bus-off");
+        }
+
+        // Settle the mode for this wake, then send the request if one is due.
+        // A send is awaited before anything else, so a rebuild never cuts one
+        // short.
+        loop {
+            let state = shared::with(|s| s.poller.state(now));
+            if state != logged {
+                report(state);
+                logged = state;
+            }
+            // A bus-off controller is rebuilt listen-only before it recovers.
+            let polling = !bus_off && state == PollState::Polling;
+            if polling != normal {
+                if polling {
+                    // Rs low first, then the controller that can drive D.
+                    rs.set_low();
+                    drop(bus);
+                    bus = start(twai.reborrow(), rx.reborrow(), Some(tx.reborrow()));
+                } else {
+                    // Stopped first, so its transmit output is recessive when its
+                    // clock stops; then the pin comes off it. Rs goes high only
+                    // once the controller is listen-only.
+                    drop(bus.stop());
+                    release(&mut tx);
+                    bus = start(twai.reborrow(), rx.reborrow(), None);
+                    rs.set_high();
+                }
+                normal = polling;
+            }
+            if !(normal && shared::with(|s| s.poller.request_due(now))) {
+                break;
+            }
+            // The poller stops polling after a failure, so the next pass goes
+            // back to listen-only.
+            let reason = match with_timeout(SEND_TIMEOUT, bus.transmit_async(&request)).await {
+                Ok(Ok(())) => {
+                    shared::with(|s| s.stats.requests_sent += 1);
+                    break;
+                }
+                Ok(Err(EspTwaiError::TransmissionAborted)) => "aborted, no acknowledgment",
+                Ok(Err(EspTwaiError::BusOff)) => "bus-off",
+                Ok(Err(_)) => "transmit error",
+                Err(_) => "not sent within 50 ms",
+            };
+            transmit_failed(reason);
+        }
+
+        if bus_off {
+            recover_from_bus_off(&mut bus).await;
+        }
+    }
+}
+
+/// Uses a frame from the car (see the module doc).
+fn receive(frame: &EspTwaiFrame, now: u64) {
+    let twai::Id::Standard(id) = frame.identifier() else { return };
+    if frame.is_remote_request() {
+        return;
+    }
+    let (id, data) = (id.as_raw(), frame.data());
+    if can::decode_rpm(id, data).is_some() {
+        shared::with(|s| s.poller.rpm_seen(now));
+    }
+    if id == obd::REPLY_ID {
+        shared::with(|s| match s.poller.reply(data, now) {
+            obd::Reply::Mixture { .. } => s.stats.mixture_replies += 1,
+            obd::Reply::Other => s.stats.tester_replies += 1,
+        });
+    }
+    if link::FORWARDED_IDS.contains(&id) {
+        let mut padded = [0; 8];
+        padded[..data.len()].copy_from_slice(data);
+        shared::forward(Forward { id, len: data.len() as u8, data: padded });
+    }
+}
+
+/// Tells the poller a request failed, which stops polling until the gauge
+/// leaves the screen and comes back.
+fn transmit_failed(reason: &str) {
+    shared::with(|s| {
+        s.poller.transmit_failed();
+        s.stats.transmit_failures += 1;
+    });
+    warn!("hub: mixture request failed ({reason}); is the car transceiver's D wired to GPIO21 and Rs to GPIO3?");
+}
+
+/// Logs a change of the poller's state.
+fn report(state: PollState) {
+    match state {
+        PollState::Polling => info!("hub: polling the mixture"),
+        PollState::Idle => info!("hub: not polling (no request)"),
+        PollState::Blocked(why) => info!("hub: not polling ({why:?})"),
+    }
+}
+
+/// Starts bus-off recovery once and waits for it to finish, yielding to the
+/// other tasks meanwhile. `receive_async` fails immediately for as long as it
+/// lasts. Only a transmitter goes bus-off, and a controller found bus-off in
+/// normal mode has already been rebuilt listen-only, a fresh start, so this
+/// rarely waits, and never runs in normal mode.
+async fn recover_from_bus_off(bus: &mut Twai<'_, Async>) {
+    warn!("hub: car CAN bus-off; recovering");
+    bus.initiate_recovery();
+    while bus.is_bus_off() {
+        Timer::after(BUS_OFF_POLL).await;
+    }
+    info!("hub: car CAN bus-off recovery complete");
+}

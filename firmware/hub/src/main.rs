@@ -39,6 +39,7 @@
     holding buffers for the duration of a data transfer."
 )]
 
+mod car;
 mod oil;
 mod shared;
 
@@ -63,6 +64,7 @@ async fn main(spawner: Spawner) -> ! {
     info!("hub starting");
 
     spawner.spawn(oil::oil_task(peripherals.ADC1, peripherals.GPIO0).expect("oil task"));
+    spawner.spawn(car::car_task(peripherals.TWAI0, peripherals.GPIO22, peripherals.GPIO21, peripherals.GPIO3).expect("car task"));
 
     loop {
         Timer::after_secs(10).await;

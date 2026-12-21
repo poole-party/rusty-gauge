@@ -42,7 +42,7 @@ pub fn with<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
     critical_section::with(|cs| f(&mut SHARED.borrow_ref_mut(cs)))
 }
 
-#[allow(dead_code, reason = "the car and display tasks use it")]
+#[allow(dead_code, reason = "the display task reads the fields")]
 /// A car frame on its way to the display bus.
 #[derive(Clone, Copy)]
 pub struct Forward {
@@ -51,11 +51,9 @@ pub struct Forward {
     pub data: [u8; 8],
 }
 
-#[allow(dead_code, reason = "the car and display tasks use it")]
 /// Car frames waiting for the display bus.
 pub static FORWARD: Channel<CriticalSectionRawMutex, Forward, 32> = Channel::new();
 
-#[allow(dead_code, reason = "the car and display tasks use it")]
 /// Queues `frame`. When the queue is full the oldest frame goes instead, and
 /// `stats.dropped` counts it.
 pub fn forward(frame: Forward) {

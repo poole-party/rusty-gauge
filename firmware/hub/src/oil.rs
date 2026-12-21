@@ -10,12 +10,13 @@
 //! - **Rail:** not measured; 3.30 V is assumed.
 //! - **Faults:** a conversion that doesn't finish in [`CONVERSION_TIMEOUT`]
 //!   clears the reading, so a stuck ADC shows `- -` rather than a frozen value.
+//!   Its start bit is cleared too, so the next reading can start a new one.
 
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::{
     Async,
     analog::adc::{Adc, AdcCalCurve, AdcConfig, AdcPin, Attenuation},
-    peripherals::{ADC1, GPIO0},
+    peripherals::{ADC1, APB_SARADC, GPIO0},
 };
 use gauge_core::sensor::{self, Ema};
 
@@ -36,7 +37,13 @@ type Cal = AdcCalCurve<ADC1<'static>>;
 async fn average_volts(adc: &mut Adc<'static, ADC1<'static>, Async>, pin: &mut AdcPin<GPIO0<'static>, ADC1<'static>, Cal>) -> Option<f32> {
     let mut sum_mv = 0u32;
     for _ in 0..SAMPLES {
-        sum_mv += with_timeout(CONVERSION_TIMEOUT, adc.read_oneshot(pin)).await.ok()? as u32;
+        let Ok(mv) = with_timeout(CONVERSION_TIMEOUT, adc.read_oneshot(pin)).await else {
+            // The ADC starts on this bit's rising edge, and esp-hal clears it only
+            // when a read completes: left set, no later conversion would start.
+            APB_SARADC::regs().onetime_sample().modify(|_, w| w.onetime_start().clear_bit());
+            return None;
+        };
+        sum_mv += mv as u32;
     }
     Some(sum_mv as f32 / SAMPLES as f32 / 1000.0)
 }

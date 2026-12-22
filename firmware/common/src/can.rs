@@ -124,9 +124,6 @@ const HUB_TAU_MS: f32 = 0.0;
 const TICK: Duration = Duration::from_millis(25);
 /// How long a request may take to go out before it counts as failed.
 const SEND_TIMEOUT: Duration = Duration::from_millis(50);
-/// The ID the link is given for an extended or remote frame: not an 11-bit ID,
-/// so not one the display bus carries.
-const NOT_ON_DISPLAY_BUS: u16 = u16::MAX;
 
 /// Starts the controller on reborrowed pins: in normal mode on `tx`, or
 /// listen-only with its transmit output on no pin. Either way it listens to
@@ -330,14 +327,13 @@ pub async fn can_task(mut pins: CanPins) {
         let mut bus_off = false;
         match received {
             Ok(Ok(frame)) => {
-                // The link sees every frame first. The display bus carries no
-                // extended or remote frames, so either one is the car's.
+                // The link sees every frame first.
                 let id = match frame.identifier() {
                     twai::Id::Standard(id) if !frame.is_remote_request() => Some(id.as_raw()),
                     _ => None,
                 };
-                match link.receive(id.unwrap_or(NOT_ON_DISPLAY_BUS), frame.data(), now_ms) {
-                    Event::CarFramesSeen(_) if id.is_none() => report_odd_frame(&frame),
+                match link.receive(id, frame.data(), now_ms) {
+                    Event::CarFramesSeen => report_car_frame(&frame),
                     event => report(event),
                 }
                 if let Some(id) = id {
@@ -423,22 +419,21 @@ pub async fn can_task(mut pins: CanPins) {
     }
 }
 
-/// Logs what the link reports.
+/// Logs what the link reports, except the car lock ([`report_car_frame`]).
 fn report(event: Event) {
     match event {
-        Event::None => {}
+        Event::None | Event::CarFramesSeen => {}
         Event::HubFound => info!("CAN: hub found (protocol {})", link::VERSION),
         Event::HubLost => warn!("CAN: hub lost"),
         Event::WrongVersion(version) => warn!("CAN: hub speaks protocol {version}, expected {}", link::VERSION),
-        Event::CarFramesSeen(id) => warn!("CAN: car frames seen (0x{id:03x}); not transmitting"),
     }
 }
 
-/// Logs the car lock for an extended or remote frame, with its real
-/// identifier (the link was given [`NOT_ON_DISPLAY_BUS`]).
-fn report_odd_frame(frame: &EspTwaiFrame) {
+/// Logs the car lock, with the frame that set it.
+fn report_car_frame(frame: &EspTwaiFrame) {
+    let remote = if frame.is_remote_request() { ", remote" } else { "" };
     match frame.identifier() {
-        twai::Id::Standard(id) => warn!("CAN: car frames seen (0x{:03x}, remote); not transmitting", id.as_raw()),
+        twai::Id::Standard(id) => warn!("CAN: car frames seen (0x{:03x}{remote}); not transmitting", id.as_raw()),
         twai::Id::Extended(id) => warn!("CAN: car frames seen (0x{:08x}, extended); not transmitting", id.as_raw()),
     }
 }

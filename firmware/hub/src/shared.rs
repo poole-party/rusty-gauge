@@ -7,6 +7,7 @@ use core::cell::RefCell;
 
 use critical_section::Mutex;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
+use esp_hal::twai::EspTwaiFrame;
 use gauge_core::hub::{Poller, PortState};
 
 /// Counts for the stats line.
@@ -46,30 +47,20 @@ pub fn with<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
     critical_section::with(|cs| f(&mut SHARED.borrow_ref_mut(cs)))
 }
 
-/// A car frame on its way to the display bus.
-#[derive(Clone, Copy)]
-pub struct Forward {
-    pub id: u16,
-    pub len: u8,
-    pub data: [u8; 8],
-}
-
 /// Car frames waiting for the display bus.
-pub static FORWARD: Channel<CriticalSectionRawMutex, Forward, 32> = Channel::new();
+pub static FORWARD: Channel<CriticalSectionRawMutex, EspTwaiFrame, 32> = Channel::new();
 
 /// Queues `frame`. When the queue is full the oldest frame goes instead, and
 /// `stats.dropped` counts it.
-pub fn forward(frame: Forward) {
-    if FORWARD.try_send(frame).is_err() {
-        let dropped = FORWARD.try_receive().is_ok();
-        // The room just made can only be taken by another sender, so a second
-        // failure drops this frame instead.
-        let sent = FORWARD.try_send(frame).is_ok();
-        with(|s| {
-            s.stats.dropped += dropped as u32 + !sent as u32;
-            s.stats.forwarded += sent as u32;
-        });
-    } else {
-        with(|s| s.stats.forwarded += 1);
+pub fn forward(frame: EspTwaiFrame) {
+    let full = FORWARD.try_send(frame).is_err();
+    if full {
+        // Only the car task sends, so the room this makes is still there.
+        let _ = FORWARD.try_receive();
+        let _ = FORWARD.try_send(frame);
     }
+    with(|s| {
+        s.stats.forwarded += 1;
+        s.stats.dropped += full as u32;
+    });
 }

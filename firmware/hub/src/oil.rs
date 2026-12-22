@@ -68,7 +68,7 @@ pub async fn oil_task(adc1: ADC1<'static>, pin: GPIO0<'static>) -> ! {
                 log::info!("oil: ADC answering again");
             }
         }
-        let sample = volts.and_then(|v| sensor::oil_temp_f(v, sensor::NOMINAL_RAIL_V));
+        let sample = volts.and_then(sensor::oil_temp_f);
         let filtered = ema.update(sample, now.saturating_sub(last_ms) as f32);
         last_ms = now;
         shared::with(|s| s.oil_temp_f = filtered);

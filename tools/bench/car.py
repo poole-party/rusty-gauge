@@ -28,10 +28,6 @@ def tri(t, lo, hi):
     return lo + (hi - lo) * p
 
 
-def c_to_f(c):
-    return c * 9.0 / 5.0 + 32.0
-
-
 def main():
     ap = argparse.ArgumentParser(description="Play the car for the hub's car port.")
     ap.add_argument("--channel", default="can0")
@@ -54,8 +50,8 @@ def main():
             (frames.RPM_ID, 0.010, lambda t: frames.rpm(tri(t, 800, 7000))),
             (frames.MAP_ID, 0.020, lambda t: frames.map_kpa(tri(t, 30, 170))),
             (frames.BARO_ID, 0.050, lambda t: frames.baro(101.3)),
-            (frames.COOLANT_ID, 0.100, lambda t: frames.coolant(c_to_f(tri(t, 80, 110)))),
-            (frames.INTAKE_ID, 0.100, lambda t: frames.intake(c_to_f(tri(t, 20, 60)))),
+            (frames.COOLANT_ID, 0.100, lambda t: frames.coolant(tri(t, 80, 110))),
+            (frames.INTAKE_ID, 0.100, lambda t: frames.intake(tri(t, 20, 60))),
         ]
         if args.scan_tool:
             # Service 09 PID 02 (VIN) reply start: anything that is not a mixture reply.

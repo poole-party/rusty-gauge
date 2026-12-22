@@ -90,8 +90,9 @@ is host-testable:
 
 **`firmware/hub`** is its own binary: `car.rs` (TWAI0 on the car's bus, the transceiver's Rs on
 GPIO3, forwarding and polling), `display.rs` (TWAI1 on the display bus: listen-first, heartbeat,
-engine frame, forwarded frames), `oil.rs` (the probe on ADC1) and `shared.rs` (the poller, stats
-and the forward queue, behind a critical section). It logs over USB Serial/JTAG only.
+engine frame, forwarded frames), `controller.rs` (starting a TWAI controller and releasing its
+transmit pin, for both), `oil.rs` (the probe on ADC1) and `shared.rs` (the poller, stats and the
+forward queue, behind a critical section). It logs over USB Serial/JTAG only.
 
 ### Data flow at runtime
 

@@ -189,8 +189,8 @@ pub enum Event {
     HubLost,
     /// The first heartbeat of another protocol version. It counts as absent; later ones report nothing.
     WrongVersion(u8),
-    /// The first frame with an ID the display bus never carries: this is the car's bus.
-    CarFramesSeen(u16),
+    /// The first frame the display bus never carries: this is the car's bus.
+    CarFramesSeen,
 }
 
 /// Decides when a display may transmit, which is only to ask the hub for the mixture. A display
@@ -200,9 +200,10 @@ pub enum Event {
 ///   [`HEARTBEAT_GAP_MS`] of the last, the latest less than [`HUB_LOST_MS`] old. The car sends no
 ///   heartbeat, so a display on the car's bus never gets this far. Time going backwards counts as
 ///   a lost hub.
-/// - The car lock: any ID [`allowed_on_display_bus`] rejects means this is the car's bus. It is
-///   checked on every frame before anything else and holds until the `DisplayLink` is dropped
-///   (power-off), whatever the heartbeat says. It is a second lock, independent of the hub's own.
+/// - The car lock: any ID [`allowed_on_display_bus`] rejects, or any extended or remote frame,
+///   means this is the car's bus. It is checked on every frame before anything else and holds
+///   until the `DisplayLink` is dropped (power-off), whatever the heartbeat says. It is a second
+///   lock, independent of the hub's own.
 /// - Only while the mixture gauge is on screen, and with no failure since the gauge came up, or
 ///   since the hub last came back after going missing. After a send is aborted
 ///   ([`transmit_failed`]) it stays silent until the gauge leaves the screen and comes back, so a
@@ -236,13 +237,14 @@ impl DisplayLink {
         DisplayLink { streak: 0, last_heartbeat_ms: 0, present: false, version_reported: false, locked: false, failed: false, failed_after_heartbeat: false, active: false, next_request_ms: None }
     }
 
-    /// Feeds every frame received. The car lock is checked first, whatever the frame.
-    pub fn receive(&mut self, id: u16, data: &[u8], now_ms: u64) -> Event {
-        if !allowed_on_display_bus(id) {
+    /// Feeds every frame received: `id` is its ID, or `None` for an extended or remote frame, which
+    /// the display bus never carries. The car lock is checked first, whatever the frame.
+    pub fn receive(&mut self, id: Option<u16>, data: &[u8], now_ms: u64) -> Event {
+        let Some(id) = id.filter(|&id| allowed_on_display_bus(id)) else {
             let first = !self.locked;
             self.locked = true;
-            return if first { Event::CarFramesSeen(id) } else { Event::None };
-        }
+            return if first { Event::CarFramesSeen } else { Event::None };
+        };
         if id != HEARTBEAT_ID {
             return Event::None;
         }
@@ -252,18 +254,13 @@ impl DisplayLink {
                 self.last_heartbeat_ms = now_ms;
                 // A failure before this heartbeat happened with the hub there to acknowledge it.
                 self.failed_after_heartbeat = false;
-                if in_a_row {
-                    self.streak = (self.streak + 1).min(PRESENT_AFTER);
-                    if self.streak >= PRESENT_AFTER && !self.present {
-                        self.present = true;
-                        return Event::HubFound;
-                    }
-                    Event::None
-                } else {
-                    // A late heartbeat starts the count again. A present hub stays present until 1 s of silence.
-                    self.streak = 1;
-                    Event::None
+                // A late heartbeat starts the count again. A present hub stays present until 1 s of silence.
+                self.streak = if in_a_row { (self.streak + 1).min(PRESENT_AFTER) } else { 1 };
+                if self.streak >= PRESENT_AFTER && !self.present {
+                    self.present = true;
+                    return Event::HubFound;
                 }
+                Event::None
             }
             Err(BadHeartbeat::Version(v)) => {
                 self.streak = 0;
@@ -288,14 +285,10 @@ impl DisplayLink {
     pub fn tick(&mut self, now_ms: u64) -> Event {
         if self.present && (now_ms < self.last_heartbeat_ms || now_ms - self.last_heartbeat_ms >= HUB_LOST_MS) {
             self.streak = 0;
-            return self.lose();
+            self.drop_hub();
+            return Event::HubLost;
         }
         Event::None
-    }
-
-    /// Drops the hub if it was present.
-    fn lose(&mut self) -> Event {
-        if self.drop_hub() { Event::HubLost } else { Event::None }
     }
 
     /// Marks the hub absent, and returns whether it was present. A present hub going missing clears
@@ -311,10 +304,6 @@ impl DisplayLink {
 
     pub fn hub_present(&self) -> bool {
         self.present
-    }
-
-    pub fn car_locked(&self) -> bool {
-        self.locked
     }
 
     /// Whether the controller may leave listen-only mode. Call it with whether the mixture gauge is
@@ -399,8 +388,6 @@ mod tests {
         for id in [0x601, 0x603, 0x605] {
             assert!(!allowed_on_display_bus(id), "0x{id:03x}");
         }
-        // The CAN tasks pass this for an extended or remote frame, which must latch the car lock.
-        assert!(!allowed_on_display_bus(u16::MAX));
     }
 
     #[test]
@@ -418,7 +405,7 @@ mod tests {
     const HB: [u8; 8] = Heartbeat { counter: 0, status: 0 }.encode();
 
     fn hb(l: &mut DisplayLink, t: u64) -> Event {
-        l.receive(HEARTBEAT_ID, &HB, t)
+        l.receive(Some(HEARTBEAT_ID), &HB, t)
     }
 
     /// The start of the transmit tests' timelines: the end of the power-up hold.
@@ -461,7 +448,7 @@ mod tests {
         assert_eq!(hb(&mut l, T0 + 600), Event::None); // 400 ms gap
         assert!(l.hub_present() && l.transmitting(true, T0 + 600));
         // bad frames break the streak silently too
-        l.receive(HEARTBEAT_ID, &HB[..7], T0 + 700);
+        l.receive(Some(HEARTBEAT_ID), &HB[..7], T0 + 700);
         assert!(l.hub_present());
         // but the 1 s rule still applies, from the last valid heartbeat
         assert_eq!(l.tick(T0 + 1_600), Event::HubLost);
@@ -472,10 +459,10 @@ mod tests {
         let mut l = DisplayLink::new();
         let v2 = [0x52, 0x47, 0x02, 0, 0, 0, 0, 0];
         for t in [0, 100, 200] { hb(&mut l, t); }
-        assert_eq!(l.receive(HEARTBEAT_ID, &v2, 300), Event::WrongVersion(2));
+        assert_eq!(l.receive(Some(HEARTBEAT_ID), &v2, 300), Event::WrongVersion(2));
         for t in [400, 500, 600] { hb(&mut l, t); }
         assert!(l.hub_present());
-        assert_eq!(l.receive(HEARTBEAT_ID, &v2, 700), Event::HubLost);
+        assert_eq!(l.receive(Some(HEARTBEAT_ID), &v2, 700), Event::HubLost);
         assert!(!l.hub_present());
     }
 
@@ -510,9 +497,9 @@ mod tests {
     fn bad_heartbeats_dont_count() {
         let mut l = DisplayLink::new();
         for t in [0, 100, 200] {
-            l.receive(HEARTBEAT_ID, &[0x52, 0x48, 1, 0, 0, 0, 0, 0], t);
-            l.receive(HEARTBEAT_ID, &HB[..7], t);
-            l.receive(ENGINE_ID, &HB, t);
+            l.receive(Some(HEARTBEAT_ID), &[0x52, 0x48, 1, 0, 0, 0, 0, 0], t);
+            l.receive(Some(HEARTBEAT_ID), &HB[..7], t);
+            l.receive(Some(ENGINE_ID), &HB, t);
         }
         assert!(!l.hub_present());
     }
@@ -522,16 +509,16 @@ mod tests {
         let mut l = DisplayLink::new();
         for t in [0, 100, 200] { hb(&mut l, t); }
         let v2 = [0x52, 0x47, 0x02, 0, 0, 0, 0, 0];
-        assert_eq!(l.receive(HEARTBEAT_ID, &v2, 300), Event::WrongVersion(2));
+        assert_eq!(l.receive(Some(HEARTBEAT_ID), &v2, 300), Event::WrongVersion(2));
         assert!(!l.hub_present());
-        assert_eq!(l.receive(HEARTBEAT_ID, &v2, 400), Event::None);
+        assert_eq!(l.receive(Some(HEARTBEAT_ID), &v2, 400), Event::None);
     }
 
     #[test]
     fn counter_wrap_and_status_bits_dont_matter() {
         let mut l = DisplayLink::new();
         for (t, counter, status) in [(0, 254, 0x00), (100, 255, 0x03), (200, 0, 0xFF)] {
-            l.receive(HEARTBEAT_ID, &Heartbeat { counter, status }.encode(), t);
+            l.receive(Some(HEARTBEAT_ID), &Heartbeat { counter, status }.encode(), t);
         }
         assert!(l.hub_present());
     }
@@ -540,28 +527,31 @@ mod tests {
     fn a_foreign_id_locks_out_transmitting_for_good() {
         let mut l = DisplayLink::new();
         for t in [0, 100, 200] { hb(&mut l, T0 + t); }
-        assert_eq!(l.receive(0x200, &[0; 8], T0 + 250), Event::CarFramesSeen(0x200));
-        assert_eq!(l.receive(0x4FE, &[0; 8], T0 + 260), Event::None); // reported once
+        assert_eq!(l.receive(Some(0x200), &[0; 8], T0 + 250), Event::CarFramesSeen);
+        assert_eq!(l.receive(Some(0x4FE), &[0; 8], T0 + 260), Event::None); // reported once
         for t in [300, 400, 500] { hb(&mut l, T0 + t); }
-        assert!(l.car_locked() && !l.transmitting(true, T0 + 500));
+        assert!(l.locked && !l.transmitting(true, T0 + 500));
     }
 
     #[test]
     fn a_foreign_id_stops_requests_already_going_out() {
-        let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
-        assert!(l.transmitting(true, T0 + 200) && l.request_due(T0 + 200));
-        l.receive(0x340, &[0; 8], T0 + 210);
-        assert!(!l.request_due(T0 + 400));
+        // `None` is an extended or remote frame.
+        for id in [Some(0x340), None] {
+            let mut l = DisplayLink::new();
+            for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+            assert!(l.transmitting(true, T0 + 200) && l.request_due(T0 + 200));
+            assert_eq!(l.receive(id, &[0; 8], T0 + 210), Event::CarFramesSeen);
+            assert!(!l.request_due(T0 + 400));
+        }
     }
 
     #[test]
     fn the_display_bus_ids_dont_lock() {
         let mut l = DisplayLink::new();
         for id in FORWARDED_IDS.into_iter().chain([HEARTBEAT_ID, ENGINE_ID, 0x604, 0x606, REQUEST_ID]) {
-            assert_eq!(l.receive(id, &[0; 8], 0), Event::None);
+            assert_eq!(l.receive(Some(id), &[0; 8], 0), Event::None);
         }
-        assert!(!l.car_locked());
+        assert!(!l.locked);
     }
 
     #[test]
@@ -578,7 +568,7 @@ mod tests {
     fn no_heartbeat_no_transmit_even_with_mixture_shown() {
         let mut l = DisplayLink::new();
         for (t, id) in [(0, can::RPM_ID), (10, can::MAP_ID), (20, can::COOLANT_ID)] {
-            l.receive(id, &[0; 8], T0 + t);
+            l.receive(Some(id), &[0; 8], T0 + t);
         }
         assert!(!l.transmitting(true, T0 + 30));
         assert!(!l.request_due(T0 + 30));
@@ -656,7 +646,7 @@ mod tests {
         for t in [0, 100, 200] { hb(&mut l, T0 + t); }
         assert!(l.transmitting(true, T0 + 200));
         l.transmit_failed();
-        assert_eq!(l.receive(HEARTBEAT_ID, &v2, T0 + 900), Event::WrongVersion(2));
+        assert_eq!(l.receive(Some(HEARTBEAT_ID), &v2, T0 + 900), Event::WrongVersion(2));
         assert!(!l.transmitting(true, T0 + 900) && !l.request_due(T0 + 900)); // no hub, no requests
         for t in [1_000, 1_100, 1_200] { hb(&mut l, T0 + t); }
         assert!(l.transmitting(true, T0 + 1_200));
@@ -669,9 +659,9 @@ mod tests {
         assert!(l.transmitting(true, T0 + 200));
         l.transmit_failed();
         assert_eq!(l.tick(T0 + 1_200), Event::HubLost);
-        assert_eq!(l.receive(0x4FE, &[0; 8], T0 + 1_300), Event::CarFramesSeen(0x4FE));
+        assert_eq!(l.receive(Some(0x4FE), &[0; 8], T0 + 1_300), Event::CarFramesSeen);
         for t in [1_400, 1_500, 1_600] { hb(&mut l, T0 + t); }
-        assert!(l.hub_present() && l.car_locked());
+        assert!(l.hub_present() && l.locked);
         assert!(!l.transmitting(true, T0 + 1_600) && !l.request_due(T0 + 1_600));
     }
 

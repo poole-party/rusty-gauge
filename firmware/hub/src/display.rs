@@ -49,20 +49,20 @@ use embassy_futures::select::{Either3, select3};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::{
     Async,
-    gpio::{Flex, Input, InputConfig, NoPin, Pull},
+    gpio::AnyPin,
     peripherals::{GPIO16, GPIO17, TWAI1},
-    twai::{self, BaudRate, EspTwaiError, EspTwaiFrame, StandardId, Twai, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
+    twai::{self, EspTwaiError, EspTwaiFrame, StandardId, Twai, TwaiMode},
 };
 use gauge_core::{
-    can,
     hub::{self, DisplayPort, PollState, PortState},
     link::{self, EngineFrame, Heartbeat},
 };
 use log::{info, warn};
 
-use crate::shared::{self, FORWARD};
-
-const _: () = assert!(can::BITRATE == 500_000, "BaudRate below must match can::BITRATE");
+use crate::{
+    controller::{release, start},
+    shared::{self, FORWARD},
+};
 
 /// The longest the task sleeps between looks at the port.
 const TICK: Duration = Duration::from_millis(10);
@@ -70,65 +70,18 @@ const TICK: Duration = Duration::from_millis(10);
 const SEND_TIMEOUT: Duration = Duration::from_millis(10);
 /// How often to check whether bus-off recovery has finished.
 const BUS_OFF_POLL: Duration = Duration::from_millis(50);
-/// The ID the port is given for an extended or remote frame: not an 11-bit ID,
-/// so not one the display bus carries.
-const FOREIGN: u16 = u16::MAX;
-
-/// Starts the controller on reborrowed pins: in self-test mode on `tx`, or
-/// listen-only with its transmit output on no pin. Either way it passes
-/// [`hub::DISPLAY_FILTER_GROUPS`] (the request and the RPM frame, one ID each),
-/// data frames only.
-fn start<'a>(twai: TWAI1<'a>, rx: GPIO17<'a>, tx: Option<GPIO16<'a>>) -> Twai<'a, Async> {
-    let config = match tx {
-        Some(tx) => TwaiConfiguration::new(twai, rx, tx, BaudRate::B500K, TwaiMode::SelfTest),
-        // `new_no_transceiver` only differs from `new` in the pin setup: it puts a
-        // pull-up on RX and makes TX open-drain, which doesn't matter with no TX pin.
-        None => TwaiConfiguration::new_no_transceiver(twai, rx, NoPin, BaudRate::B500K, TwaiMode::ListenOnly),
-    };
-    let mut config = config.into_async();
-    let id = |raw| StandardId::new(raw).expect("11-bit id");
-    let [g1, g2] = hub::DISPLAY_FILTER_GROUPS;
-    let (code1, mask1) = can::group_filter(g1);
-    let (code2, mask2) = can::group_filter(g2);
-    config.set_filter(DualStandardFilter::new_from_code_mask(
-        id(code1),
-        id(mask1),
-        false,
-        true,
-        0,
-        0,
-        id(code2),
-        id(mask2),
-        false,
-        true,
-    ));
-    config.start()
-}
-
-/// Takes GPIO16 off whatever drives it (UART0 from the boot ROM, or a self-test
-/// controller): a plain input with its output off and the chip's pull-up on, so
-/// D reads recessive. esp-hal's TWAI driver never lets go of the pin, not even
-/// when dropped, so this follows every self-test controller.
-///
-/// It also sets the pin's output latch high (recessive): starting a self-test
-/// controller turns the pin's output on just before connecting the controller
-/// to it, and in between the pin drives that latch, which starts low.
-fn release(tx: &mut GPIO16<'_>) {
-    // `Flex::new` turns the output off before anything else.
-    Flex::new(tx.reborrow()).set_high();
-    let _ = Input::new(tx.reborrow(), InputConfig::default().with_pull(Pull::Up));
-}
 
 /// Checks that the display port isn't on the car's bus, then feeds the
 /// displays (see the module doc).
 #[embassy_executor::task]
-pub async fn display_task(mut twai: TWAI1<'static>, mut rx: GPIO17<'static>, mut tx: GPIO16<'static>) -> ! {
+pub async fn display_task(mut twai: TWAI1<'static>, rx: GPIO17<'static>, tx: GPIO16<'static>) -> ! {
+    let (mut rx, mut tx): (AnyPin, AnyPin) = (rx.into(), tx.into());
     // GPIO16 is UART0's TX from the boot ROM: off it before TWAI1 is touched.
     release(&mut tx);
 
     let id = |raw| StandardId::new(raw).expect("11-bit id");
     let (heartbeat_id, engine_id) = (id(link::HEARTBEAT_ID), id(link::ENGINE_ID));
-    let mut bus = start(twai.reborrow(), rx.reborrow(), None);
+    let mut bus = start(twai.reborrow(), rx.reborrow(), None, hub::DISPLAY_FILTER_GROUPS);
     let mut port = DisplayPort::new();
     // The port's state as of the last wake.
     let mut state = PortState::WaitingForCar;
@@ -178,7 +131,7 @@ pub async fn display_task(mut twai: TWAI1<'static>, mut rx: GPIO17<'static>, mut
         if up != sending {
             if up {
                 drop(bus);
-                bus = start(twai.reborrow(), rx.reborrow(), Some(tx.reborrow()));
+                bus = start(twai.reborrow(), rx.reborrow(), Some((tx.reborrow(), TwaiMode::SelfTest)), hub::DISPLAY_FILTER_GROUPS);
                 info!("hub: display bus up");
                 (next_heartbeat, next_engine) = (now, now);
             } else {
@@ -186,7 +139,7 @@ pub async fn display_task(mut twai: TWAI1<'static>, mut rx: GPIO17<'static>, mut
                 // clock stops; then the pin comes off it.
                 drop(bus.stop());
                 release(&mut tx);
-                bus = start(twai.reborrow(), rx.reborrow(), None);
+                bus = start(twai.reborrow(), rx.reborrow(), None, hub::DISPLAY_FILTER_GROUPS);
             }
             sending = up;
         }
@@ -211,11 +164,9 @@ pub async fn display_task(mut twai: TWAI1<'static>, mut rx: GPIO17<'static>, mut
                 let readings = shared::with(|s| EngineFrame { oil_temp_f: s.oil_temp_f, afr: s.poller.afr(now) });
                 EspTwaiFrame::new(engine_id, &readings.encode()).expect("8 bytes")
             });
-            // As it came from the car: ID, length and data.
-            let forward = forwarded.and_then(|f| EspTwaiFrame::new(StandardId::new(f.id)?, f.data.get(..usize::from(f.len))?));
             // Each send is awaited before the next. The first to fail ends this
             // wake's sending.
-            for (frame, is_forward) in [(heartbeat, false), (engine, false), (forward, true)] {
+            for (frame, is_forward) in [(heartbeat, false), (engine, false), (forwarded, true)] {
                 let Some(frame) = frame else { continue };
                 match send(&mut bus, &frame).await {
                     Ok(()) => {
@@ -257,13 +208,11 @@ pub async fn display_task(mut twai: TWAI1<'static>, mut rx: GPIO17<'static>, mut
 /// refuses it for any but a request, and a request heard while the port is
 /// `up` goes to the poller.
 fn receive(port: &mut DisplayPort, frame: &EspTwaiFrame, up: bool, now: u64) {
-    // The display bus carries no extended or remote frames, so either one is
-    // foreign.
     let id = match frame.identifier() {
         twai::Id::Standard(id) if !frame.is_remote_request() => Some(id.as_raw()),
         _ => None,
     };
-    if port.frame(id.unwrap_or(FOREIGN)) {
+    if port.frame(id) {
         report_refusal(frame);
     }
     if up && id == Some(link::REQUEST_ID) && *frame.data() == link::REQUEST {

@@ -40,6 +40,7 @@
 )]
 
 mod car;
+mod controller;
 mod display;
 mod oil;
 mod shared;

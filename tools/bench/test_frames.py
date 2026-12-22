@@ -21,11 +21,11 @@ class Frames(unittest.TestCase):
     def test_car_frames(self):
         self.assertEqual(frames.rpm(875)[:2], bytes([0x0D, 0xAC]))
         self.assertEqual(frames.rpm(7000)[:2], bytes([0x6D, 0x60]))
-        self.assertEqual(frames.coolant(194.0)[0], 130)
+        self.assertEqual(frames.coolant(90.0)[0], 130)
         self.assertEqual(frames.map_kpa(99.0)[6], 0x61)
         self.assertEqual(frames.baro(101.5)[4:6], bytes([0x0E, 0x65]))
-        self.assertEqual(frames.intake(95.0)[4], 75)
-        for f in (frames.rpm(875), frames.coolant(194.0), frames.map_kpa(99.0), frames.baro(101.5), frames.intake(95.0)):
+        self.assertEqual(frames.intake(35.0)[4], 75)
+        for f in (frames.rpm(875), frames.coolant(90.0), frames.map_kpa(99.0), frames.baro(101.5), frames.intake(35.0)):
             self.assertEqual(len(f), 8)
 
 

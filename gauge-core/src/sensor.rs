@@ -1,8 +1,7 @@
-//! Sensor conversions, expressed in volts at the ADC input so any ADC backend
-//! can feed them.
+//! Sensor conversions, expressed in volts at the ADC input.
 
-/// The thermistor's supply, assumed when the rail isn't measured.
-pub const NOMINAL_RAIL_V: f32 = 3.3;
+/// The thermistor's supply. It isn't measured, so this is assumed.
+const NOMINAL_RAIL_V: f32 = 3.3;
 
 /// The fixed resistor from the sensor input to ground, in ohms. Set it to the
 /// resistor you use.
@@ -41,14 +40,11 @@ pub fn c_to_f(c: f32) -> f32 {
     c * 9.0 / 5.0 + 32.0
 }
 
-/// Oil temperature in °F from the sensor voltage and the rail it is divided from.
+/// Oil temperature in °F from the sensor voltage.
 /// A shorted sensor puts the whole rail on the input, which reads as the hottest
 /// valid temperature rather than a fault: it fails toward red.
-pub fn oil_temp_f(sensor_v: f32, rail_v: f32) -> Option<f32> {
-    if rail_v.is_nan() || rail_v <= 1.0 {
-        return None;
-    }
-    thermistor_c((sensor_v / rail_v).min(RATIO_SHORT)).map(c_to_f)
+pub fn oil_temp_f(sensor_v: f32) -> Option<f32> {
+    thermistor_c((sensor_v / NOMINAL_RAIL_V).min(RATIO_SHORT)).map(c_to_f)
 }
 
 /// Exponential moving average with a time constant, tolerant of uneven sample spacing.
@@ -76,10 +72,6 @@ impl Ema {
                 Some(prev + k * (x - prev))
             }
         };
-        self.value
-    }
-
-    pub fn value(&self) -> Option<f32> {
         self.value
     }
 }
@@ -136,14 +128,14 @@ mod tests {
     #[test]
     fn oil_temp_in_volts_matches_ratio() {
         // 91 °C in the table, as a 4.7 kΩ divider gives it: 1.674 V of 3.3 V ≈ 196 °F.
-        let f = oil_temp_f(1.674, 3.3).unwrap();
+        let f = oil_temp_f(1.674).unwrap();
         assert!((f - 196.0).abs() < 2.0, "{f}");
     }
 
     #[test]
     fn readings_match_the_4k7_wiring_table() {
         for (volts, want_f) in [(2.76, 300.0), (2.65, 285.0), (0.66, 120.0), (0.07, 32.0)] {
-            let f = oil_temp_f(volts, 3.3).unwrap();
+            let f = oil_temp_f(volts).unwrap();
             assert!((f - want_f).abs() < 2.0, "{volts} V: {f} °F, want {want_f}");
         }
     }
@@ -152,7 +144,7 @@ mod tests {
     fn a_shorted_sensor_reads_hot_not_fault() {
         // The whole rail on the input, or a little over the assumed 3.3 V: very hot, not "- -".
         for volts in [3.1, 3.3, 3.4] {
-            assert!(oil_temp_f(volts, 3.3).is_some_and(|f| f > 320.0), "{volts} V");
+            assert!(oil_temp_f(volts).is_some_and(|f| f > 320.0), "{volts} V");
         }
     }
 
@@ -162,7 +154,6 @@ mod tests {
         assert_eq!(thermistor_c(0.001), None);
         assert_eq!(thermistor_c(1.0), None);
         assert_eq!(thermistor_c(f32::NAN), None);
-        assert_eq!(oil_temp_f(1.0, 0.0), None);
     }
 
     #[test]
@@ -172,7 +163,7 @@ mod tests {
         for _ in 0..200 {
             e.update(Some(20.0), 10.0);
         }
-        assert!((e.value().unwrap() - 20.0).abs() < 1e-3);
+        assert!((e.value.unwrap() - 20.0).abs() < 1e-3);
         assert_eq!(e.update(None, 10.0), None);
         assert_eq!(e.update(Some(5.0), 10.0), Some(5.0));
     }

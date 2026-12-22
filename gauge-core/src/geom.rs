@@ -117,12 +117,7 @@ impl Rects {
             self.len -= 1;
             self.rects[i] = self.rects[self.len];
         }
-        if self.len == Self::CAP {
-            r = r.union(&self.bounds());
-            self.len = 0;
-        }
-        self.rects[self.len] = r;
-        self.len += 1;
+        self.push(r);
     }
 
     /// Adds `r` as a rectangle of its own, even where it overlaps others; past

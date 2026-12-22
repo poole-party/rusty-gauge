@@ -96,12 +96,12 @@ impl Poller {
         if age(now_ms, self.request_ms).is_none_or(|a| a > REQUEST_HOLD_MS) {
             self.failed = false;
         }
-        self.request_ms = Some(self.request_ms.map_or(now_ms, |t| t.max(now_ms)));
+        self.request_ms = self.request_ms.max(Some(now_ms));
     }
 
     /// The car's RPM frame arrived.
     pub fn rpm_seen(&mut self, now_ms: u64) {
-        self.rpm_ms = Some(self.rpm_ms.map_or(now_ms, |t| t.max(now_ms)));
+        self.rpm_ms = self.rpm_ms.max(Some(now_ms));
     }
 
     pub fn rpm_live(&self, now_ms: u64) -> bool {
@@ -114,7 +114,7 @@ impl Poller {
         let reply = obd::classify(data);
         match reply {
             obd::Reply::Mixture { afr } => self.afr = Some((afr, now_ms)),
-            obd::Reply::Other => self.tester_ms = Some(self.tester_ms.map_or(now_ms, |t| t.max(now_ms))),
+            obd::Reply::Other => self.tester_ms = self.tester_ms.max(Some(now_ms)),
         }
         reply
     }
@@ -181,22 +181,21 @@ pub enum PortState {
 /// The display port's listen-first check.
 pub struct DisplayPort {
     state: PortState,
-    refusal_reported: bool,
 }
 
 impl DisplayPort {
     pub const fn new() -> Self {
-        DisplayPort { state: PortState::WaitingForCar, refusal_reported: false }
+        DisplayPort { state: PortState::WaitingForCar }
     }
 
-    /// A frame with `id` arrived on the display port. Returns true when this newly refuses the
-    /// port (the caller logs it once).
-    pub fn frame(&mut self, id: u16) -> bool {
-        if id == link::REQUEST_ID {
+    /// A frame arrived on the display port: `id` is its ID, or `None` for an extended or remote
+    /// frame, which the display bus never carries. Returns true when this newly refuses the port
+    /// (the caller logs it once).
+    pub fn frame(&mut self, id: Option<u16>) -> bool {
+        if id == Some(link::REQUEST_ID) {
             return false;
         }
-        self.state = PortState::Refused;
-        !core::mem::replace(&mut self.refusal_reported, true)
+        core::mem::replace(&mut self.state, PortState::Refused) != PortState::Refused
     }
 
     /// Advances the port. `car_rpm_live` is whether the car port hears the RPM frame.
@@ -351,18 +350,21 @@ mod tests {
             if !listening {
                 d.tick(true, 1_000);
             }
-            assert!(!d.frame(link::REQUEST_ID));
-            assert!(d.frame(can::RPM_ID));
-            assert!(!d.frame(can::RPM_ID)); // reported once
+            assert!(!d.frame(Some(link::REQUEST_ID)));
+            assert!(d.frame(Some(can::RPM_ID)));
+            assert!(!d.frame(Some(can::RPM_ID))); // reported once
             assert_eq!(d.tick(true, 5_000), PortState::Refused);
         }
     }
 
     #[test]
     fn a_car_frame_before_the_car_is_heard_refuses_too() {
-        let mut d = DisplayPort::new();
-        assert!(d.frame(can::COOLANT_ID));
-        assert_eq!(d.tick(true, 0), PortState::Refused);
+        // `None` is an extended or remote frame.
+        for id in [Some(can::COOLANT_ID), None] {
+            let mut d = DisplayPort::new();
+            assert!(d.frame(id));
+            assert_eq!(d.tick(true, 0), PortState::Refused);
+        }
     }
 
     #[test]

@@ -62,18 +62,14 @@ def engine(oil_temp_f, afr):
     return oil + a + bytes([0xFF] * 4)
 
 
-def f_to_c(f):
-    return (f - 32.0) * 5.0 / 9.0
-
-
 def rpm(rpm_value):
     """0x202 bytes 0-1: 0.25 rpm per count."""
     return _clamp(round(rpm_value * 4), 0, 0xFFFE).to_bytes(2, "big") + bytes(6)
 
 
-def coolant(f):
+def coolant(c):
     """0x420 byte 0: whole C + 40."""
-    return bytes([_clamp(round(f_to_c(f)) + 40, 0, 0xFE)]) + bytes(7)
+    return bytes([_clamp(round(c) + 40, 0, 0xFE)]) + bytes(7)
 
 
 def map_kpa(kpa):
@@ -87,6 +83,6 @@ def baro(kpa):
     return bytes(4) + bytes([raw >> 8, raw & 0xFF]) + bytes(2)
 
 
-def intake(f):
+def intake(c):
     """0x4FA byte 4: whole C + 40."""
-    return bytes(4) + bytes([_clamp(round(f_to_c(f)) + 40, 0, 0xFE)]) + bytes(3)
+    return bytes(4) + bytes([_clamp(round(c) + 40, 0, 0xFE)]) + bytes(3)

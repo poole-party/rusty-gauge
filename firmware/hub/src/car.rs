@@ -65,10 +65,10 @@
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::{
     Async,
-    gpio::{DriveMode, Flex, Input, InputConfig, Level, NoPin, Output, OutputConfig, Pin, Pull},
+    gpio::{AnyPin, DriveMode, Level, Output, OutputConfig, Pin},
     peripherals::{GPIO, GPIO3, GPIO21, GPIO22, TIMG1, TWAI0},
     timer::timg::{MwdtStage, Wdt},
-    twai::{self, BaudRate, EspTwaiError, EspTwaiFrame, StandardId, Twai, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
+    twai::{self, EspTwaiError, EspTwaiFrame, StandardId, Twai, TwaiMode},
 };
 use gauge_core::{
     can,
@@ -77,9 +77,10 @@ use gauge_core::{
 };
 use log::{info, warn};
 
-use crate::shared::{self, Forward};
-
-const _: () = assert!(can::BITRATE == 500_000, "BaudRate below must match can::BITRATE");
+use crate::{
+    controller::{release, start},
+    shared,
+};
 
 /// The longest the task sleeps between looks at the poller, which wants one at
 /// least every 10 ms.
@@ -119,57 +120,11 @@ fn custom_pre_backtrace() {
     GPIO::regs().enable_w1tc().write(|w| unsafe { w.bits(1 << RS_GPIO) });
 }
 
-/// Starts the controller on reborrowed pins: in normal mode on `tx`, or
-/// listen-only with its transmit output on no pin. Either way it passes
-/// [`hub::CAR_FILTER_GROUPS`], data frames only. The masks also pass other IDs
-/// that differ from a group only where the group differs (128 per group);
-/// [`receive`] ignores them.
-fn start<'a>(twai: TWAI0<'a>, rx: GPIO22<'a>, tx: Option<GPIO21<'a>>) -> Twai<'a, Async> {
-    let config = match tx {
-        Some(tx) => TwaiConfiguration::new(twai, rx, tx, BaudRate::B500K, TwaiMode::Normal),
-        // `new_no_transceiver` only differs from `new` in the pin setup: it puts a
-        // pull-up on RX and makes TX open-drain, which doesn't matter with no TX pin.
-        None => TwaiConfiguration::new_no_transceiver(twai, rx, NoPin, BaudRate::B500K, TwaiMode::ListenOnly),
-    };
-    let mut config = config.into_async();
-    let id = |raw| StandardId::new(raw).expect("11-bit id");
-    let [g1, g2] = hub::CAR_FILTER_GROUPS;
-    let (code1, mask1) = can::group_filter(g1);
-    let (code2, mask2) = can::group_filter(g2);
-    config.set_filter(DualStandardFilter::new_from_code_mask(
-        id(code1),
-        id(mask1),
-        false,
-        true,
-        0,
-        0,
-        id(code2),
-        id(mask2),
-        false,
-        true,
-    ));
-    config.start()
-}
-
-/// Takes GPIO21 off the controller: a plain input with its output off, so the
-/// 4.7 kΩ pull-up holds D recessive. The chip's own pull-up goes on too, a
-/// second one that still holds D recessive if the resistor is missing.
-/// esp-hal's TWAI driver never lets go of the pin, not even when dropped, so
-/// this follows every normal-mode controller.
-///
-/// It also sets the pin's output latch high (recessive): starting a normal-mode
-/// controller turns the pin's output on just before connecting the controller
-/// to it, and in between the pin drives that latch, which starts low.
-fn release(tx: &mut GPIO21<'_>) {
-    // `Flex::new` turns the output off before anything else.
-    Flex::new(tx.reborrow()).set_high();
-    let _ = Input::new(tx.reborrow(), InputConfig::default().with_pull(Pull::Up));
-}
-
 /// Listens to the car's bus, forwards the gauges' frames, and polls the
 /// mixture while the poller allows it (see the module doc).
 #[embassy_executor::task]
-pub async fn car_task(mut twai: TWAI0<'static>, mut rx: GPIO22<'static>, mut tx: GPIO21<'static>, rs: GPIO3<'static>, mut watchdog: Wdt<TIMG1<'static>>) -> ! {
+pub async fn car_task(mut twai: TWAI0<'static>, rx: GPIO22<'static>, tx: GPIO21<'static>, rs: GPIO3<'static>, mut watchdog: Wdt<TIMG1<'static>>) -> ! {
+    let (mut rx, mut tx): (AnyPin, AnyPin) = (rx.into(), tx.into());
     // The panic hook releases Rs by its number.
     assert_eq!(rs.number(), RS_GPIO, "RS_GPIO must name the Rs pin");
     // Before TWAI0 is touched: Rs released to its pull-up (standby), and D
@@ -184,7 +139,7 @@ pub async fn car_task(mut twai: TWAI0<'static>, mut rx: GPIO22<'static>, mut tx:
     watchdog.feed();
 
     let request = EspTwaiFrame::new(StandardId::new(obd::REQUEST_ID).expect("11-bit id"), &obd::MIXTURE_REQUEST).expect("8 bytes");
-    let mut bus = start(twai.reborrow(), rx.reborrow(), None);
+    let mut bus = start(twai.reborrow(), rx.reborrow(), None, hub::CAR_FILTER_GROUPS);
     // Whether `bus` is in normal mode, with Rs low.
     let mut normal = false;
     // The poller's state as last logged.
@@ -232,14 +187,14 @@ pub async fn car_task(mut twai: TWAI0<'static>, mut rx: GPIO22<'static>, mut tx:
                     rs.set_low();
                     Timer::after(RS_SETTLE).await;
                     drop(bus);
-                    bus = start(twai.reborrow(), rx.reborrow(), Some(tx.reborrow()));
+                    bus = start(twai.reborrow(), rx.reborrow(), Some((tx.reborrow(), TwaiMode::Normal)), hub::CAR_FILTER_GROUPS);
                 } else {
                     // Stopped first, so its transmit output is recessive when its
                     // clock stops; then the pin comes off it. Rs goes high only
                     // once the controller is listen-only.
                     drop(bus.stop());
                     release(&mut tx);
-                    bus = start(twai.reborrow(), rx.reborrow(), None);
+                    bus = start(twai.reborrow(), rx.reborrow(), None, hub::CAR_FILTER_GROUPS);
                     rs.set_high();
                 }
                 normal = polling;
@@ -270,11 +225,11 @@ pub async fn car_task(mut twai: TWAI0<'static>, mut rx: GPIO22<'static>, mut tx:
 
 /// Uses a frame from the car (see the module doc).
 fn receive(frame: &EspTwaiFrame, now: u64) {
-    let twai::Id::Standard(id) = frame.identifier() else { return };
+    let twai::Id::Standard(std_id) = frame.identifier() else { return };
     if frame.is_remote_request() {
         return;
     }
-    let (id, data) = (id.as_raw(), frame.data());
+    let (id, data) = (std_id.as_raw(), frame.data());
     if can::decode_rpm(id, data).is_some() {
         shared::with(|s| s.poller.rpm_seen(now));
     }
@@ -284,10 +239,12 @@ fn receive(frame: &EspTwaiFrame, now: u64) {
             obd::Reply::Other => s.stats.tester_replies += 1,
         });
     }
-    if link::FORWARDED_IDS.contains(&id) {
-        let mut padded = [0; 8];
-        padded[..data.len()].copy_from_slice(data);
-        shared::forward(Forward { id, len: data.len() as u8, data: padded });
+    // A new frame, not the received one: `new` always makes a plain transmission
+    // request, never self-reception.
+    if link::FORWARDED_IDS.contains(&id)
+        && let Some(copy) = EspTwaiFrame::new(std_id, data)
+    {
+        shared::forward(copy);
     }
 }
 

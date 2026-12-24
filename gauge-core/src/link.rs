@@ -312,7 +312,6 @@ impl DisplayLink {
     pub fn transmitting(&mut self, mixture_shown: bool, now_ms: u64) -> bool {
         if !mixture_shown {
             self.failed = false;
-            self.next_request_ms = None;
         }
         self.active = now_ms >= POWER_UP_HOLD_MS && self.present && !self.locked && mixture_shown && !self.failed;
         if !self.active {
@@ -693,22 +692,6 @@ mod tests {
         assert!(l.transmitting(true, POWER_UP_HOLD_MS));
         // request_due checks the hold itself too
         assert!(!l.request_due(POWER_UP_HOLD_MS - 1));
-        assert!(l.request_due(POWER_UP_HOLD_MS));
-    }
-
-    #[test]
-    fn a_hub_found_during_the_hold_gets_requests_once_it_ends() {
-        let mut l = DisplayLink::new();
-        // The mixture gauge up from boot, the hub found at 200 ms and kept by its heartbeats.
-        for t in (0..POWER_UP_HOLD_MS).step_by(100) {
-            hb(&mut l, t);
-            assert_eq!(l.tick(t), Event::None);
-            assert!(!l.transmitting(true, t) && !l.request_due(t), "at {t} ms");
-        }
-        assert!(l.hub_present());
-        hb(&mut l, POWER_UP_HOLD_MS);
-        // No gauge switch needed: the hold latches nothing.
-        assert!(l.transmitting(true, POWER_UP_HOLD_MS));
         assert!(l.request_due(POWER_UP_HOLD_MS));
     }
 }

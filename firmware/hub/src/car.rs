@@ -36,11 +36,10 @@
 //! A hang without a panic would leave Rs low and TWAI0 in normal mode too. So
 //! this task runs TIMG1's watchdog (MWDT1), enabled before its loop with a
 //! [`WATCHDOG_TIMEOUT`] of 1 s and fed only here: once per pass of the loop,
-//! which wakes at least every 10 ms even on a silent bus, and on each bus-off
-//! poll. A request in flight (up to 51 ms with Rs's settling) and a first
-//! bus-off poll (50 ms) stretch the gap between feeds to about 110 ms at most.
-//! A task that runs without yielding, a starved executor or a car task stuck
-//! anywhere stops the feed. After 1 s the watchdog resets everything outside
+//! which wakes at least every 10 ms even on a silent bus. A request in flight
+//! (up to 51 ms with Rs's settling) stretches the gap between feeds to about
+//! 61 ms at most. A task that runs without yielding, a starved executor or a
+//! car task stuck anywhere stops the feed. After 1 s the watchdog resets everything outside
 //! the LP system (a core reset): the CPU, TWAI0, the GPIO matrix and the IO
 //! MUX. GPIO3 is an LP pad, but it is the IO MUX's, not the LP IO MUX's
 //! (esp-hal hands it back and releases any pad hold when `Output::new` takes
@@ -64,11 +63,10 @@
 
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::{
-    Async,
     gpio::{AnyPin, DriveMode, Level, Output, OutputConfig, Pin},
     peripherals::{GPIO, GPIO3, GPIO21, GPIO22, TIMG1, TWAI0},
     timer::timg::{MwdtStage, Wdt},
-    twai::{self, EspTwaiError, EspTwaiFrame, StandardId, Twai, TwaiMode},
+    twai::{self, EspTwaiError, EspTwaiFrame, StandardId, TwaiMode},
 };
 use gauge_core::{
     can,
@@ -87,8 +85,6 @@ use crate::{
 const TICK: Duration = Duration::from_millis(10);
 /// How long a request may take to go out before it counts as failed.
 const SEND_TIMEOUT: Duration = Duration::from_millis(50);
-/// How often to check whether bus-off recovery has finished.
-const BUS_OFF_POLL: Duration = Duration::from_millis(50);
 /// The wait between driving Rs low and building the normal-mode controller,
 /// for the transceiver to leave standby. The design gives no wake time, so
 /// this is margin.
@@ -100,7 +96,7 @@ const RS_GPIO: u8 = 3;
 /// the hub.
 const WATCHDOG_TIMEOUT: esp_hal::time::Duration = esp_hal::time::Duration::from_millis(1_000);
 const _: () = assert!(
-    4 * (TICK.as_millis() + RS_SETTLE.as_millis() + SEND_TIMEOUT.as_millis() + BUS_OFF_POLL.as_millis()) < WATCHDOG_TIMEOUT.as_millis(),
+    4 * (TICK.as_millis() + RS_SETTLE.as_millis() + SEND_TIMEOUT.as_millis()) < WATCHDOG_TIMEOUT.as_millis(),
     "the car task's longest wait between feeds must stay well under the watchdog's timeout"
 );
 
@@ -152,21 +148,17 @@ pub async fn car_task(mut twai: TWAI0<'static>, rx: GPIO22<'static>, tx: GPIO21<
         // One time for every poller call in this wake.
         let now = Instant::now().as_millis();
 
-        let mut bus_off = false;
         match received {
             Ok(Ok(frame)) => receive(&frame, now),
             // Bus-off, reported by the driver or found once the wait timed out.
-            // A report this controller doesn't bear out is stale: the driver's
-            // receive queue outlives a dropped controller.
-            Ok(Err(EspTwaiError::BusOff)) | Err(_) if bus.is_bus_off() => bus_off = true,
+            // Only a transmitter's errors count towards it, so the requests are
+            // failing. The poller now says to stop, and the listen-only rebuild
+            // below resets the controller. A report this controller doesn't bear
+            // out is stale: the driver's receive queue outlives a dropped
+            // controller.
+            Ok(Err(EspTwaiError::BusOff)) | Err(_) if bus.is_bus_off() => transmit_failed("bus-off"),
             // A garbled or overrun frame, a stale bus-off, or the wait timed out.
             Ok(Err(_)) | Err(_) => {}
-        }
-
-        if bus_off && normal {
-            // Only a transmitter's errors count towards bus-off, so in normal
-            // mode it means the requests are failing.
-            transmit_failed("bus-off");
         }
 
         // Settle the mode for this wake, then send the request if one is due.
@@ -178,8 +170,7 @@ pub async fn car_task(mut twai: TWAI0<'static>, rx: GPIO22<'static>, tx: GPIO21<
                 report(state);
                 logged = state;
             }
-            // A bus-off controller is rebuilt listen-only before it recovers.
-            let polling = !bus_off && state == PollState::Polling;
+            let polling = state == PollState::Polling;
             if polling != normal {
                 if polling {
                     // Rs low first, then the controller that can drive D. The
@@ -215,10 +206,6 @@ pub async fn car_task(mut twai: TWAI0<'static>, rx: GPIO22<'static>, tx: GPIO21<
                 Err(_) => "not sent within 50 ms",
             };
             transmit_failed(reason);
-        }
-
-        if bus_off {
-            recover_from_bus_off(&mut bus, &mut watchdog).await;
         }
     }
 }
@@ -265,20 +252,4 @@ fn report(state: PollState) {
         PollState::Idle => info!("hub: not polling (no request)"),
         PollState::Blocked(why) => info!("hub: not polling ({why:?})"),
     }
-}
-
-/// Starts bus-off recovery once and waits for it to finish, yielding to the
-/// other tasks meanwhile and feeding the watchdog at each look. `receive_async`
-/// fails immediately for as long as it lasts. Only a transmitter goes bus-off,
-/// and a controller found bus-off in normal mode has already been rebuilt
-/// listen-only, a fresh start, so this rarely waits, and never runs in normal
-/// mode.
-async fn recover_from_bus_off(bus: &mut Twai<'_, Async>, watchdog: &mut Wdt<TIMG1<'static>>) {
-    warn!("hub: car CAN bus-off; recovering");
-    bus.initiate_recovery();
-    while bus.is_bus_off() {
-        Timer::after(BUS_OFF_POLL).await;
-        watchdog.feed();
-    }
-    info!("hub: car CAN bus-off recovery complete");
 }

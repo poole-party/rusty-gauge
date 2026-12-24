@@ -65,7 +65,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use embassy_time::{Duration, Instant, Timer, with_deadline, with_timeout};
+use embassy_time::{Duration, Instant, with_deadline, with_timeout};
 use esp_hal::{
     Async,
     gpio::{AnyPin, Flex, Input, InputConfig, NoPin, Pull},
@@ -248,9 +248,6 @@ impl Signal {
     }
 }
 
-/// How often to check whether bus-off recovery has finished.
-const BUS_OFF_POLL: Duration = Duration::from_millis(50);
-
 /// Reads the car's frames and the hub's, and asks the hub for the mixture
 /// while the link allows it (see the module doc).
 #[embassy_executor::task]
@@ -370,9 +367,10 @@ pub async fn can_task(mut pins: CanPins) {
             signal.expire(now);
         }
 
-        if bus_off && normal {
-            // Only a transmitter's errors count towards bus-off, so in normal
-            // mode it means this display's requests are failing.
+        if bus_off {
+            // Only a transmitter's errors count towards bus-off, so this
+            // display's requests are failing. The link now says to stop, and
+            // the listen-only rebuild below resets the controller.
             link.transmit_failed();
             warn!("CAN: transmit failed; is the transceiver's D wired to {}?", pins.tx_name);
         }
@@ -382,7 +380,7 @@ pub async fn can_task(mut pins: CanPins) {
         // frame in flight.
         let shown = MIXTURE_SHOWN.load(Ordering::Relaxed);
         loop {
-            let transmit = !bus_off && link.transmitting(shown, now_ms) && has_tx;
+            let transmit = link.transmitting(shown, now_ms) && has_tx;
             if transmit != normal {
                 // The old controller goes first: the new one needs TWAI0.
                 if normal {
@@ -416,10 +414,6 @@ pub async fn can_task(mut pins: CanPins) {
                 }
             }
         }
-
-        if bus_off {
-            recover_from_bus_off(&mut can, car.iter_mut().chain(&mut hub)).await;
-        }
     }
 }
 
@@ -440,21 +434,4 @@ fn report_car_frame(frame: &EspTwaiFrame) {
         twai::Id::Standard(id) => warn!("CAN: car frames seen (0x{:03x}{remote}); not transmitting", id.as_raw()),
         twai::Id::Extended(id) => warn!("CAN: car frames seen (0x{:08x}, extended); not transmitting", id.as_raw()),
     }
-}
-
-/// Clears the readings, starts bus-off recovery once and waits for it to
-/// finish, yielding to the other tasks meanwhile. `receive_async` fails
-/// immediately for as long as it lasts. Only a transmitter goes bus-off, and
-/// a controller found bus-off in normal mode has already been rebuilt
-/// listen-only, a fresh start, so this rarely waits.
-async fn recover_from_bus_off<'s>(twai: &mut Twai<'_, Async>, signals: impl Iterator<Item = &'s mut Signal>) {
-    warn!("CAN bus-off; recovering");
-    for signal in signals {
-        signal.clear();
-    }
-    twai.initiate_recovery();
-    while twai.is_bus_off() {
-        Timer::after(BUS_OFF_POLL).await;
-    }
-    info!("CAN bus-off recovery complete");
 }

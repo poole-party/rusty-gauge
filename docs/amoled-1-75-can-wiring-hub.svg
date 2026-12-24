@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 551" width="1060" height="551" font-family="Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 572" width="1060" height="572" font-family="Helvetica, Arial, sans-serif">
   <title>SN65HVD230 CAN transceiver wired to the ESP32-S3-Touch-AMOLED-1.75's 8-pin header, behind the hub on its display bus</title>
   <style>
     .box { fill: #f8fafc; stroke: #1f2937; stroke-width: 2; }
@@ -21,7 +21,7 @@
     .end { text-anchor: end; }
     .note { font-size: 12.5px; fill: #1f2937; }
   </style>
-  <rect width="1060" height="551" rx="8" fill="#ffffff"/>
+  <rect width="1060" height="572" rx="8" fill="#ffffff"/>
 
   <!-- The bus: the hub's display bus -->
   <text class="title" x="125" y="62">To the hub's display bus</text>
@@ -142,8 +142,9 @@
   <g class="note">
     <text x="40" y="432">• D (TXD) goes to the board's transmit pin (GPIO17), with a 4.7 kΩ pull-up to 3V3 that holds the transceiver recessive.</text>
     <text x="40" y="453">• Rs stays as built: the module's 10 kΩ holds it low (high-speed mode). No Rs wire and no TPS3840: the hub is the only thing on the car's bus.</text>
-    <text x="40" y="474">• Remove the module's 120 Ω resistor: the display bus is terminated at the hub and at its far end.</text>
-    <text x="40" y="495">• Vref (pin 5) is not connected. Modules often label R and D as CRX and CTX. With a bare chip, add 0.1 µF from VCC to GND.</text>
-    <text x="40" y="516">• Leave the header's GPIO43 (TXD) unconnected: the boot ROM prints on it. Use GPIO17, not GPIO18 (the GPS version's module drives that).</text>
+    <text x="40" y="474">• Never plug a display wired this way into the car: with no TPS3840, its boot output would reach the car's bus at every key-on.</text>
+    <text x="40" y="495">• Remove the module's 120 Ω resistor: the display bus is terminated at the hub and at its far end.</text>
+    <text x="40" y="516">• Vref (pin 5) is not connected. Modules often label R and D as CRX and CTX. With a bare chip, add 0.1 µF from VCC to GND.</text>
+    <text x="40" y="537">• Leave the header's GPIO43 (TXD) unconnected: the boot ROM prints on it. Use GPIO17, not GPIO18 (the GPS version's module drives that).</text>
   </g>
 </svg>

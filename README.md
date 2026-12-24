@@ -15,8 +15,9 @@ pins, power-up order and panel size.
 A small ESP32-C6 board, the **hub**, sits between the car and the displays. It forwards the
 car's frames the gauges use onto a CAN bus of its own, reads the oil temperature probe, and asks
 the engine computer for the mixture while a display shows that gauge (see [System](#system)). A
-display wired for it also works plugged straight into the car, without the oil temperature and
-the mixture.
+display wired for the car's bus, with the [power-up hold](#transceivers), also works plugged
+straight into the car, without the oil temperature and the mixture. One wired for the hub must
+never be plugged into the car.
 
 ![Simulator screens: the oil, coolant, intake air, boost, tach and mixture gauges near the top of their scales (the mixture's marker at 14.7), then the menu's main, active gauge and hot swap pages](docs/screens.png)
 
@@ -749,7 +750,8 @@ on its own USB-C port.
 8. **A display plugged straight into the car** (one wired with the
    [power-up hold](#transceivers)), with the mixture gauge up: its log shows
    `CAN: car frames seen (0x…); not transmitting` and never `CAN: hub found`, the oil
-   temperature and the mixture show `- -`, and a scope on D never sees it go dominant.
+   temperature and the mixture show `- -`, and a scope on D never sees it go dominant after
+   GPIO17's 60 µs low at power-up, which the hold keeps off the bus.
 
 **Checks on the car (mixture):**
 

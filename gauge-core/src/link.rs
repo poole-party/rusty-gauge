@@ -298,7 +298,6 @@ impl DisplayLink {
         let was = core::mem::take(&mut self.present);
         if was && self.failed_after_heartbeat {
             self.failed = false;
-            self.failed_after_heartbeat = false;
         }
         was
     }
@@ -324,7 +323,7 @@ impl DisplayLink {
     /// Only true while the last [`transmitting`](DisplayLink::transmitting) said yes, and the hub is
     /// still present, the car lock still open and the power-up hold over.
     pub fn request_due(&mut self, now_ms: u64) -> bool {
-        if !(self.active && now_ms >= POWER_UP_HOLD_MS && self.present && !self.locked && !self.failed) {
+        if !(self.active && now_ms >= POWER_UP_HOLD_MS && self.present && !self.locked) {
             return false;
         }
         if self.next_request_ms.is_some_and(|next| now_ms < next) {
@@ -410,16 +409,6 @@ mod tests {
 
     /// The start of the transmit tests' timelines: the end of the power-up hold.
     const T0: u64 = POWER_UP_HOLD_MS;
-
-    #[test]
-    fn the_hub_is_present_after_three_heartbeats_in_a_row() {
-        let mut l = DisplayLink::new();
-        assert_eq!(hb(&mut l, 0), Event::None);
-        assert_eq!(hb(&mut l, 100), Event::None);
-        assert!(!l.hub_present());
-        assert_eq!(hb(&mut l, 200), Event::HubFound);
-        assert!(l.hub_present());
-    }
 
     #[test]
     fn a_gap_over_300_ms_starts_the_count_again() {

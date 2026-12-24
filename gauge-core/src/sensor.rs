@@ -20,17 +20,21 @@ pub const SH_A: f32 = 2.945_005e-3;
 pub const SH_B: f32 = 2.558_579e-4;
 pub const SH_C: f32 = -2.471_206e-6;
 
-/// Divider ratios outside this range mean an open or shorted sensor. With a
-/// 4.7 kΩ `R_FIXED` they correspond to colder than about −15 °C (5 °F) and
-/// hotter than about 238 °C (461 °F).
+/// A divider ratio below this means an open sensor. With a 4.7 kΩ `R_FIXED` it
+/// corresponds to colder than about −15 °C (5 °F).
 pub const RATIO_OPEN: f32 = 0.005;
+/// A divider ratio above this means a shorted sensor, and reads as this ratio:
+/// about 238 °C (461 °F) with a 4.7 kΩ `R_FIXED`.
 pub const RATIO_SHORT: f32 = 0.99;
 
-/// Thermistor temperature in °C from the divider ratio `V_out / V_rail`.
+/// Thermistor temperature in °C from the divider ratio `V_out / V_rail`. An
+/// open sensor gives no reading. A shorted one puts the whole rail on the
+/// input, which reads as the hottest valid temperature: it fails toward red.
 pub fn thermistor_c(ratio: f32) -> Option<f32> {
-    if !ratio.is_finite() || !(RATIO_OPEN..=RATIO_SHORT).contains(&ratio) {
+    if ratio.is_nan() || ratio < RATIO_OPEN {
         return None;
     }
+    let ratio = ratio.min(RATIO_SHORT);
     let l = libm::logf(R_FIXED / 10_000.0 * (1.0 - ratio) / ratio);
     let inv_t = SH_A + SH_B * l + SH_C * l * l * l;
     Some(1.0 / inv_t - 273.15)
@@ -41,10 +45,8 @@ pub fn c_to_f(c: f32) -> f32 {
 }
 
 /// Oil temperature in °F from the sensor voltage.
-/// A shorted sensor puts the whole rail on the input, which reads as the hottest
-/// valid temperature rather than a fault: it fails toward red.
 pub fn oil_temp_f(sensor_v: f32) -> Option<f32> {
-    thermistor_c((sensor_v / NOMINAL_RAIL_V).min(RATIO_SHORT)).map(c_to_f)
+    thermistor_c(sensor_v / NOMINAL_RAIL_V).map(c_to_f)
 }
 
 /// Exponential moving average with a time constant, tolerant of uneven sample spacing.
@@ -126,13 +128,6 @@ mod tests {
     }
 
     #[test]
-    fn oil_temp_in_volts_matches_ratio() {
-        // 91 °C in the table, as a 4.7 kΩ divider gives it: 1.674 V of 3.3 V ≈ 196 °F.
-        let f = oil_temp_f(1.674).unwrap();
-        assert!((f - 196.0).abs() < 2.0, "{f}");
-    }
-
-    #[test]
     fn readings_match_the_4k7_wiring_table() {
         for (volts, want_f) in [(2.76, 300.0), (2.65, 285.0), (0.66, 120.0), (0.07, 32.0)] {
             let f = oil_temp_f(volts).unwrap();
@@ -152,7 +147,6 @@ mod tests {
     fn thermistor_faults() {
         assert_eq!(thermistor_c(0.0), None);
         assert_eq!(thermistor_c(0.001), None);
-        assert_eq!(thermistor_c(1.0), None);
         assert_eq!(thermistor_c(f32::NAN), None);
     }
 

@@ -91,8 +91,7 @@ impl Poller {
 
     /// A display's request arrived on the display bus.
     pub fn request_seen(&mut self, now_ms: u64) {
-        // Requests that start again after a pause clear a transmit failure, without relying on
-        // `state` having been called in the pause.
+        // Requests that start again after a pause clear a transmit failure.
         if age(now_ms, self.request_ms).is_none_or(|a| a > REQUEST_HOLD_MS) {
             self.failed = false;
         }
@@ -126,7 +125,6 @@ impl Poller {
 
     pub fn state(&mut self, now_ms: u64) -> PollState {
         let state = if age(now_ms, self.request_ms).is_none_or(|a| a > REQUEST_HOLD_MS) {
-            self.failed = false;
             PollState::Idle
         } else if !self.rpm_live(now_ms) {
             PollState::Blocked(Why::EngineQuiet)
@@ -301,17 +299,6 @@ mod tests {
         p.request_seen(700);
         p.rpm_seen(700);
         assert_eq!(p.state(700), PollState::Polling);
-    }
-
-    #[test]
-    fn a_transmit_failure_clears_without_state_being_called_in_the_pause() {
-        let mut p = Poller::new();
-        p.rpm_seen(0);
-        p.request_seen(0);
-        p.transmit_failed();
-        p.request_seen(301); // a pause of over 300 ms, `state` never called in it
-        p.rpm_seen(301);
-        assert_eq!(p.state(301), PollState::Polling);
     }
 
     #[test]

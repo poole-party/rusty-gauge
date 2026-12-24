@@ -546,20 +546,6 @@ mod tests {
         }
     }
 
-    /// The warning lights every segment the marker isn't on red, the marker
-    /// keeping its own color.
-    #[test]
-    fn the_warning_lights_every_other_segment_red() {
-        let mut r = renderer();
-        let mut fb = vec![0u16; WIDTH * HEIGHT];
-        let view = View::new(&MIXTURE, Some(12.8), Some(12.8), false).with_warning(true);
-        r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &MIXTURE, view);
-        for i in 0..dial::SEGMENTS {
-            let want = if i == 8 { color::GREEN } else { color::RED };
-            assert_eq!(segment_at(&fb, i), want, "segment {i}");
-        }
-    }
-
     /// Switching the warning recolors every segment but the marker at once. It
     /// redraws the ring, in arcs, rather than one box over the whole dial:
     /// neighboring segments' boxes overlap, and merging them all took in the

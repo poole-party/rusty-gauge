@@ -657,9 +657,10 @@ during the hold.
   which resets the system directly), at the chip's default threshold, **2.7 V** (ESP32-S3
   Technical Reference Manual v1.8, section 10.3.4.4; ESP-IDF's own apps lower it to about
   2.44 V, which esp-hal doesn't). The TPS3840's 2.9 V sits above that, so a dip deep enough to
-  reset the S3 trips the hold too, and the reboot's ROM text stays off the bus. A dip below
-  2.9 V that doesn't reset the S3 also starts a new hold: a request during it fails, and the
-  mixture shows `- -` until the gauge leaves the screen and comes back.
+  reset the S3 trips the hold too, and the reboot's ROM text stays off the bus. A very short dip
+  is the exception: TI warns that if CT hasn't had time to discharge, the hold is shorter. A dip
+  below 2.9 V that doesn't reset the S3 also starts a new hold: a request during it fails, and
+  the mixture shows `- -` until the gauge leaves the screen and comes back.
 - **Power-on and brown-out resets only.** A reset with the power held doesn't restart the
   hold: on the 2.1" the ROM text then goes out on D with Rs already low, and on the 1.75"
   GPIO17's 60 µs glitch may too (the datasheet lists it for power-up). The car build's
@@ -731,9 +732,9 @@ on its own USB-C port.
    [setup 3](#bench-testing) tries it on the bench).
 2. **The display finds the hub.** The 1.75"'s log shows `CAN: hub found (protocol 1)` and
    `CAN: receiving oil temp (hub) (0x602)`, and never `CAN: car frames seen`.
-3. **Forwarding.** The tach, boost, coolant and intake air read as they do with the display
-   plugged into the car. In the hub's 10 s line, `forwarded` and `sent` climb together and
-   `dropped` stays at 0.
+3. **Forwarding.** The tach, boost, coolant and intake air read as they do on a display plugged
+   straight into the car (one wired with the [power-up hold](#transceivers)). In the hub's
+   10 s line, `forwarded` and `sent` climb together and `dropped` stays at 0.
 4. **Oil temperature** shows on every display and in the hub's 10 s line. After a cold soak it
    reads close to the outside air, like intake air.
 5. **Polling follows the mixture gauge.** With the mixture gauge up, the display logs
@@ -766,7 +767,6 @@ on its own USB-C port.
    comes on (`gauge-core/src/mixture.rs`).
 5. **Power-up with the mixture gauge saved.** It shows `- -` for about 8 s, then the reading,
    with no gauge switch needed.
-6. **Without the hub** (a display plugged straight into the car) it shows `- -`.
 
 ## Sensors
 

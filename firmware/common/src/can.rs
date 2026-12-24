@@ -40,8 +40,8 @@
 //! `uart-log`, bench only) hands that pin over as [`CanPins::log_tx`]. The
 //! first frame received means the transceiver is on a bus, and the pin comes
 //! off UART0 at once, a plain input like the transmit pin out of normal mode.
-//! A bus that only wakes after the transceiver's power-up hold still gets the
-//! log text until its first frame.
+//! Without the transceiver's power-up hold (below), or on a bus that only wakes
+//! after it, the bus still gets the log text until its first frame.
 //!
 //! Wiring (the pins are the board's choice; see its `main.rs`):
 //! - the board's CAN receive pin: transceiver R (RXD).

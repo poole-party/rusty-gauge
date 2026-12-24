@@ -15,9 +15,11 @@
 //!   the transceiver's R, pin 2 (UART_TXD, GPIO43) to its D with a 4.7 kΩ
 //!   pull-up from D to 3V3, pin 3 3V3, pin 4 GND. GPIO44 is an input at boot,
 //!   so the boot ROM never drives it. GPIO43 is UART0's transmit pin, and the
-//!   boot ROM prints on it after every reset. The transceiver's power-up hold
-//!   on Rs (see `can.rs`) keeps that off the bus after a power-on or brown-out
-//!   reset only: a reset with the power held prints while Rs is already low.
+//!   boot ROM prints on it after every reset. On a display wired for the car's
+//!   bus, the transceiver's power-up hold on Rs (see `can.rs`) keeps that off
+//!   the bus after a power-on or brown-out reset only: a reset with the power
+//!   held prints while Rs is already low. A display wired for the hub has no
+//!   hold, so its boot text reaches the display bus.
 //!   This build's watchdogs are off and a panic halts, which leaves the EN
 //!   button and, rarely, the S3's clock-glitch reset (the bootloader turns it
 //!   on; esp-hal leaves it on). Right after start-up GPIO43 comes off UART0,
@@ -37,10 +39,10 @@
 //!   log text itself goes out on GPIO43, the transceiver's D, whenever J10 is
 //!   connected, which is whenever the board runs on J9 power. A guard stops
 //!   it: the CAN task takes GPIO43 off UART0 at the first frame it receives
-//!   (the log then goes nowhere). The transceiver's power-up hold keeps the
-//!   text before that off a bus that is already talking, but a bus that wakes
-//!   after the hold (about 6 s) gets the log until its first frame: never
-//!   install it in the car. On USB-C power the log reaches the CH343P and J10
+//!   (the log then goes nowhere). The transceiver's power-up hold, on a display
+//!   that has one, keeps the text before that off a bus that is already talking,
+//!   but a bus that wakes after the hold (about 6 s) gets the log until its
+//!   first frame: never install it in the car. On USB-C power the log reaches the CH343P and J10
 //!   is cut off, CAN receive included, so the guard never trips.
 //! - `scroll-bench`: open the menu and scroll it up and down by itself, so the
 //!   frame stats in the log show what scrolling costs. It turns on `uart-log`.

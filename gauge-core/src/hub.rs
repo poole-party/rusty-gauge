@@ -95,12 +95,12 @@ impl Poller {
         if age(now_ms, self.request_ms).is_none_or(|a| a > REQUEST_HOLD_MS) {
             self.failed = false;
         }
-        self.request_ms = self.request_ms.max(Some(now_ms));
+        self.request_ms = Some(now_ms);
     }
 
     /// The car's RPM frame arrived.
     pub fn rpm_seen(&mut self, now_ms: u64) {
-        self.rpm_ms = self.rpm_ms.max(Some(now_ms));
+        self.rpm_ms = Some(now_ms);
     }
 
     pub fn rpm_live(&self, now_ms: u64) -> bool {
@@ -113,7 +113,7 @@ impl Poller {
         let reply = obd::classify(data);
         match reply {
             obd::Reply::Mixture { afr } => self.afr = Some((afr, now_ms)),
-            obd::Reply::Other => self.tester_ms = self.tester_ms.max(Some(now_ms)),
+            obd::Reply::Other => self.tester_ms = Some(now_ms),
         }
         reply
     }

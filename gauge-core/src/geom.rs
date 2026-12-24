@@ -107,11 +107,7 @@ impl Rects {
     pub const EMPTY: Rects = Rects { rects: [Rect::EMPTY; Rects::CAP], len: 0 };
 
     /// Adds `r`, merging it with any rectangle it overlaps.
-    pub fn add(&mut self, r: Rect) {
-        if r.is_empty() {
-            return;
-        }
-        let mut r = r;
+    pub fn add(&mut self, mut r: Rect) {
         while let Some(i) = self.as_slice().iter().position(|o| o.intersects(&r)) {
             r = r.union(&self.rects[i]);
             self.len -= 1;
@@ -125,11 +121,10 @@ impl Rects {
     /// far more than both, like arcs of the dial's ring: drawing and sending
     /// their overlap twice costs less. Push after any [`Rects::add`]: a later
     /// `add` that overlaps one would merge the whole overlapping chain.
-    pub fn push(&mut self, r: Rect) {
+    pub fn push(&mut self, mut r: Rect) {
         if r.is_empty() {
             return;
         }
-        let mut r = r;
         if self.len == Self::CAP {
             r = r.union(&self.bounds());
             self.len = 0;

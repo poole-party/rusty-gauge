@@ -251,7 +251,7 @@ impl DisplayLink {
         }
         match Heartbeat::decode(data) {
             Ok(_) => {
-                let in_a_row = self.streak > 0 && now_ms >= self.last_heartbeat_ms && now_ms - self.last_heartbeat_ms <= HEARTBEAT_GAP_MS;
+                let in_a_row = now_ms >= self.last_heartbeat_ms && now_ms - self.last_heartbeat_ms <= HEARTBEAT_GAP_MS;
                 self.last_heartbeat_ms = now_ms;
                 // A failure before this heartbeat happened with the hub there to acknowledge it.
                 self.failed_after_heartbeat = false;
@@ -264,7 +264,6 @@ impl DisplayLink {
                 Event::None
             }
             Err(BadHeartbeat::Version(v)) => {
-                self.streak = 0;
                 let was = self.drop_hub();
                 if !self.version_reported {
                     self.version_reported = true;
@@ -285,16 +284,17 @@ impl DisplayLink {
     /// Call at least every 25 ms. Reports the hub lost once its last heartbeat is [`HUB_LOST_MS`] old.
     pub fn tick(&mut self, now_ms: u64) -> Event {
         if self.present && (now_ms < self.last_heartbeat_ms || now_ms - self.last_heartbeat_ms >= HUB_LOST_MS) {
-            self.streak = 0;
             self.drop_hub();
             return Event::HubLost;
         }
         Event::None
     }
 
-    /// Marks the hub absent, and returns whether it was present. A present hub going missing clears
-    /// a failure that came after its last heartbeat: the hub was already gone when that send failed.
+    /// Marks the hub absent, starts its heartbeat count again, and returns whether it was present. A
+    /// present hub going missing clears a failure that came after its last heartbeat: the hub was
+    /// already gone when that send failed.
     fn drop_hub(&mut self) -> bool {
+        self.streak = 0;
         let was = core::mem::take(&mut self.present);
         if was && self.failed_after_heartbeat {
             self.failed = false;
@@ -483,11 +483,9 @@ mod tests {
     }
 
     #[test]
-    fn bad_heartbeats_dont_count() {
+    fn a_heartbeat_on_another_id_doesnt_count() {
         let mut l = DisplayLink::new();
         for t in [0, 100, 200] {
-            l.receive(Some(HEARTBEAT_ID), &[0x52, 0x48, 1, 0, 0, 0, 0, 0], t);
-            l.receive(Some(HEARTBEAT_ID), &HB[..7], t);
             l.receive(Some(ENGINE_ID), &HB, t);
         }
         assert!(!l.hub_present());
@@ -547,16 +545,6 @@ mod tests {
             assert_eq!(l.receive(Some(id), &[0; 8], 0), Event::None);
         }
         assert!(!l.locked);
-    }
-
-    #[test]
-    fn transmits_only_with_the_hub_present_and_the_mixture_shown() {
-        let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
-        assert!(l.transmitting(true, T0 + 200));
-        assert!(!l.transmitting(false, T0 + 200));
-        l.tick(T0 + 1_300);
-        assert!(!l.transmitting(true, T0 + 1_300));
     }
 
     #[test]

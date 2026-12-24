@@ -11,7 +11,7 @@ use esp_hal::twai::EspTwaiFrame;
 use gauge_core::hub::{Poller, PortState};
 
 /// Counts for the stats line.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Stats {
     /// Car frames put on the forward queue.
     pub forwarded: u32,

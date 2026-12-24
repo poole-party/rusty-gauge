@@ -170,15 +170,15 @@ fn dots(rpm: Option<f32>) -> [Color; DOTS] {
 }
 
 /// The README's picture (`docs/screens.png`), three to a row: each gauge near
-/// the top of its scale, the mixture under its lean warning (the only time
-/// most of its ring is lit), then the menu's main, active and hot swap pages.
+/// the top of its scale (the mixture's single marker at 14.7, cruising), then
+/// the menu's main, active and hot swap pages.
 const README_SHOTS: [&str; 9] = [
     "oil_300",
     "coolant_246",
     "intake_156",
     "boost_10",
     "tach_7000",
-    "mixture_12.8_warning",
+    "mixture_14.7",
     "menu",
     "menu_active",
     "menu_hot_swap_coolant",

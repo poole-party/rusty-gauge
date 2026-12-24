@@ -17,7 +17,7 @@ car's frames the gauges use onto a CAN bus of its own, reads the oil temperature
 the engine computer for the mixture while a display shows that gauge (see [System](#system)). A
 display also works plugged straight into the car, without the oil temperature and the mixture.
 
-![Simulator screens: the oil, coolant, intake air, boost, tach and mixture gauges near the top of their scales (the mixture under its lean warning), then the menu's main, active gauge and hot swap pages](docs/screens.png)
+![Simulator screens: the oil, coolant, intake air, boost, tach and mixture gauges near the top of their scales (the mixture's marker at 14.7), then the menu's main, active gauge and hot swap pages](docs/screens.png)
 
 ## What it does
 

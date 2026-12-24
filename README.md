@@ -187,7 +187,7 @@ never be plugged into the car.
 
 **Straight on the car's bus** (no hub, so no oil temperature or mixture), the transceiver also
 needs its [power-up hold](#transceivers): a TPS3840 with its VDD and MR on J10's 3V3, its GND
-and its 10 µF CT capacitor on J10's GND, and its output on the module's Rs wire.
+and its 6.8 µF CT capacitor on J10's GND, and its output on the module's Rs wire.
 
 ![SN65HVD230 CAN transceiver and TPS3840 power-up hold wired to the 2.1" board's J10, straight on the car's bus](docs/can-wiring.svg)
 
@@ -211,7 +211,7 @@ and its 10 µF CT capacitor on J10's GND, and its output on the module's Rs wire
   task takes GPIO43 off UART0 at once, a plain input with D held recessive; the log goes
   nowhere after that. With the transceiver's power-up hold, a bus already talking at power-up
   delivers its first frame during the hold, so no log text reaches it; a bus that wakes only
-  after the hold (about 6 s) gets the log until its first frame, which the guard can't prevent.
+  after the hold (about 4 s) gets the log until its first frame, which the guard can't prevent.
   Without the hold (wired for the hub), the boot text and the log reach the display bus until
   the hub's first frame, which comes only once the engine computer talks. On USB-C
   power the log goes to the CH343P instead and J10 is cut off, so the display receives no CAN
@@ -262,7 +262,7 @@ and its 10 µF CT capacitor on J10's GND, and its output on the module's Rs wire
 
 **Straight on the car's bus** (no hub, so no oil temperature or mixture), the transceiver also
 needs its [power-up hold](#transceivers): a TPS3840 with its VDD and MR on the header's 3V3,
-its GND and its 10 µF CT capacitor on the header's GND, and its output on the module's Rs wire.
+its GND and its 6.8 µF CT capacitor on the header's GND, and its output on the module's Rs wire.
 
 ![SN65HVD230 CAN transceiver and TPS3840 power-up hold wired to the 1.75" board's 8-pin header, straight on the car's bus](docs/amoled-1-75-can-wiring.svg)
 
@@ -640,18 +640,19 @@ firmware runs: the 2.1"'s boot ROM and bootloader print on GPIO43, and the 1.75"
 drops low for about 60 µs. Plugged straight into the car, a display therefore keeps its
 transceiver's driver off while it boots: a **TPS3840PH29** supervisor
 (push-pull, active-high, 2.9 V threshold) on the display's 3V3, with VDD and MR to 3V3,
-**10 µF from CT to GND**, and its output to the module's Rs wire. Its push-pull output
-overrides the module's 10 kΩ: high is standby, low is high-speed mode. TI gives about 0.62 s
-per µF on CT, so it holds Rs high for about 6.2 s after 3V3 comes up, through the 2.1"'s boot
-ROM and bootloader text on GPIO43 and the 1.75"'s GPIO17 glitch, so a display plugged into the
-car puts nothing on its bus at power-up. The receiver works in standby, so the readings appear
-during the hold.
+**6.8 µF (±20 % or better) from CT to GND**, and its output to the module's Rs wire. Its
+push-pull output overrides the module's 10 kΩ: high is standby, low is high-speed mode. TI gives
+about 0.62 s per µF on CT, so it holds Rs high for about 4.2 s after 3V3 comes up (1.9 to 7.1 s
+across the chip's and the capacitor's tolerances). That covers the 2.1"'s boot ROM and bootloader
+text on GPIO43 and the 1.75"'s GPIO17 glitch, so a display plugged into the car puts nothing on
+its bus at power-up. The receiver works in standby, so the readings appear during the hold.
 
 - **`POWER_UP_HOLD_MS` follows the CT capacitor.** A display doesn't transmit until 8 s after it
-  boots (`POWER_UP_HOLD_MS` in `gauge-core/src/link.rs`): the 6.2 s hold, about 20 % capacitor
-  tolerance, and the bootloader's head start on the app's clock. A request sent during the hold
-  would fail, and the failure would keep the mixture at `- -` until the gauge left the screen.
-  **A different CT capacitor needs a matching change to `POWER_UP_HOLD_MS`.**
+  boots (`POWER_UP_HOLD_MS` in `gauge-core/src/link.rs`), which covers the longest hold with
+  6.8 µF, about 7.1 s. A request sent during the hold would fail, and the failure would keep the
+  mixture at `- -` until the gauge left the screen. **Don't fit 10 µF:** its hold can last 8.8 s,
+  or 10.5 s with the capacitor 20 % high. For any other value, check the longest hold against
+  `POWER_UP_HOLD_MS` with TI's equations (datasheet SNVSB03E, section 7.3.2).
 - **Brown-out.** esp-hal 1.2 doesn't configure the ESP32-S3's brown-out detector, so it stays
   as the ESP-IDF second-stage bootloader that espflash flashes leaves it: its reset on (mode 1,
   which resets the system directly), at the chip's default threshold, **2.7 V** (ESP32-S3
@@ -986,8 +987,8 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
 
 **Bench checks for a display** (setup 1, the 1.75"'s log):
 
-- **The power-up hold** (a display wired with one). Measure Rs at power-up: it must fall well
-  before 8 s. Then power up with the mixture gauge as the saved gauge: the first request must
+- **The power-up hold** (a display wired with one). Measure Rs at power-up: it must fall
+  after the 2.1"'s boot text on D has ended, and before 8 s. Then power up with the mixture gauge as the saved gauge: the first request must
   succeed, with no gauge switch.
 - **Requests stop cleanly.** After the mixture gauge leaves the screen, `candump -e` (with
   `berr-reporting on`) shows no more requests. With nothing acknowledging `hub.py` any more,

@@ -173,11 +173,12 @@ pub const HEARTBEAT_GAP_MS: u64 = 300;
 /// The hub is lost once its last valid heartbeat is this old.
 pub const HUB_LOST_MS: u64 = 1_000;
 /// No transmitting this soon after the display boots. A TPS3840 holds the transceiver's Rs high
-/// (standby: its driver off, its receiver on) for about 6.2 s after power-up, with a 10 µF CT
+/// (standby: its driver off, its receiver on) for about 4.2 s after power-up, with a 6.8 µF CT
 /// capacitor. Any request in that window fails, and the failure would latch until the gauge leaves
-/// the screen. 8 s covers the hold, about 20 % capacitor tolerance and the bootloader's head start
-/// on the app's clock. A change to the CT capacitor needs a change here. A display wired for the
-/// car's bus has the TPS3840; one wired for the hub may not, but can't tell, so it waits too.
+/// the screen. 8 s covers the longest hold TI's datasheet allows with the capacitor 20 % high,
+/// about 7.1 s. A change to the CT capacitor needs a change here: with 10 µF that is 10.5 s. A
+/// display wired for the car's bus has the TPS3840; one wired for the hub may not, but can't tell,
+/// so it waits too.
 pub const POWER_UP_HOLD_MS: u64 = 8_000;
 
 /// What a frame or a tick changed, for the display's log and its gauge.

@@ -41,9 +41,10 @@
 //!   it: the CAN task takes GPIO43 off UART0 at the first frame it receives
 //!   (the log then goes nowhere). The transceiver's power-up hold, on a display
 //!   that has one, keeps the text before that off a bus that is already talking,
-//!   but a bus that wakes after the hold (about 6 s) gets the log until its
-//!   first frame: never install it in the car. On USB-C power the log reaches the CH343P and J10
-//!   is cut off, CAN receive included, so the guard never trips.
+//!   but a bus that wakes after the hold (about 4 s) gets the log until its
+//!   first frame: never install it in the car. On USB-C power the log reaches
+//!   the CH343P and J10 is cut off, CAN receive included, so the guard never
+//!   trips.
 //! - `scroll-bench`: open the menu and scroll it up and down by itself, so the
 //!   frame stats in the log show what scrolling costs. It turns on `uart-log`.
 

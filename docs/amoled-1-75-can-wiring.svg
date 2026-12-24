@@ -106,7 +106,7 @@
     <line x1="658" y1="360" x2="682" y2="360"/>
     <line x1="670" y1="360" x2="670" y2="380"/>
   </g>
-  <text class="label end" x="652" y="360">10 µF</text>
+  <text class="label end" x="652" y="360">6.8 µF</text>
 
   <!-- Board -->
   <text class="title" x="930" y="62">ESP32-S3-Touch-AMOLED-1.75</text>
@@ -176,7 +176,7 @@
   <!-- Notes -->
   <g class="note">
     <text x="40" y="432">• D (TXD) goes to the board's transmit pin (GPIO17), with a 4.7 kΩ pull-up to 3V3 that holds the transceiver recessive.</text>
-    <text x="40" y="453">• The TPS3840PH29 holds Rs high (standby, driver off) for about 6.2 s after 3V3 comes up (about 0.62 s per µF on CT), then Rs goes low: high-speed mode.</text>
+    <text x="40" y="453">• The TPS3840PH29 holds Rs high (standby, driver off) for about 4 s after 3V3 comes up (1.9 to 7.1 s with tolerances), then Rs goes low: high-speed mode.</text>
     <text x="40" y="474">• The Rs wire is soldered to the end of the module's 10 kΩ resistor that goes to the chip's Rs pin (the resistor stays). The TPS3840's push-pull output overrides it.</text>
     <text x="40" y="495">• Remove the module's 120 Ω resistor: the car's bus is already terminated. Behind the hub, leave out U2 and the Rs wire (the other diagram).</text>
     <text x="40" y="516">• Vref (pin 5) is not connected. Modules often label R and D as CRX and CTX. With a bare chip, add 0.1 µF from VCC to GND.</text>

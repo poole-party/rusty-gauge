@@ -52,8 +52,8 @@
 //!   hub alone is on the car's bus, so the boot ROM's output and any pin glitch
 //!   reach only the display bus. Straight on the car's bus, a wire added to the
 //!   module, driven by a TPS3840PH29 supervisor on 3V3 (push-pull, active high;
-//!   MR to 3V3, 10 µF on CT). It holds the transceiver in standby, its driver
-//!   off, for about 6 s after power-up, through the boot ROM's output and any
+//!   MR to 3V3, 6.8 µF on CT). It holds the transceiver in standby, its driver
+//!   off, for about 4 s after power-up, through the boot ROM's output and any
 //!   pin glitch. The receiver still works in standby.
 //! - 3V3 / GND: transceiver supply.
 //! - transceiver CAN-H / CAN-L: OBD-II pins 6 / 14, or the display bus. Never a

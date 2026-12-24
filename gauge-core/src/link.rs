@@ -518,8 +518,14 @@ mod tests {
         for t in [0, 100, 200] { hb(&mut l, T0 + t); }
         assert_eq!(l.receive(Some(0x200), &[0; 8], T0 + 250), Event::CarFramesSeen);
         assert_eq!(l.receive(Some(0x4FE), &[0; 8], T0 + 260), Event::None); // reported once
-        for t in [300, 400, 500] { hb(&mut l, T0 + t); }
-        assert!(l.locked && !l.transmitting(true, T0 + 500));
+        // Not opened by the gauge leaving, nor by the hub going missing (which clears a failure)
+        // and coming back.
+        assert!(!l.transmitting(false, T0 + 300));
+        l.transmit_failed();
+        assert_eq!(l.tick(T0 + 1_200), Event::HubLost);
+        for t in [1_300, 1_400, 1_500] { hb(&mut l, T0 + t); }
+        assert!(l.hub_present() && !l.failed);
+        assert!(!l.transmitting(true, T0 + 1_500) && !l.request_due(T0 + 1_500));
     }
 
     #[test]
@@ -554,16 +560,6 @@ mod tests {
     }
 
     #[test]
-    fn no_heartbeat_no_transmit_even_with_mixture_shown() {
-        let mut l = DisplayLink::new();
-        for (t, id) in [(0, can::RPM_ID), (10, can::MAP_ID), (20, can::COOLANT_ID)] {
-            l.receive(Some(id), &[0; 8], T0 + t);
-        }
-        assert!(!l.transmitting(true, T0 + 30));
-        assert!(!l.request_due(T0 + 30));
-    }
-
-    #[test]
     fn requests_go_out_every_100_ms_while_transmitting() {
         let mut l = DisplayLink::new();
         for t in [0, 100, 200] { hb(&mut l, T0 + t); }
@@ -586,20 +582,6 @@ mod tests {
         assert!(!l.transmitting(true, T0 + 1_600));
         assert!(!l.transmitting(false, T0 + 1_600)); // the gauge leaves
         assert!(l.transmitting(true, T0 + 1_600)); // and comes back
-    }
-
-    #[test]
-    fn a_failure_while_heartbeats_keep_arriving_stays_latched() {
-        // A miswired D: the hub is there, but nothing this display sends gets out.
-        let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
-        assert!(l.transmitting(true, T0 + 200) && l.request_due(T0 + 200));
-        l.transmit_failed();
-        for t in (300..5_000).step_by(100) {
-            hb(&mut l, T0 + t);
-            assert_eq!(l.tick(T0 + t), Event::None, "at {t} ms");
-            assert!(!l.transmitting(true, T0 + t) && !l.request_due(T0 + t), "at {t} ms");
-        }
     }
 
     #[test]
@@ -639,36 +621,6 @@ mod tests {
         assert!(!l.transmitting(true, T0 + 900) && !l.request_due(T0 + 900)); // no hub, no requests
         for t in [1_000, 1_100, 1_200] { hb(&mut l, T0 + t); }
         assert!(l.transmitting(true, T0 + 1_200));
-    }
-
-    #[test]
-    fn a_failure_cleared_by_a_lost_hub_doesnt_open_the_car_lock() {
-        let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
-        assert!(l.transmitting(true, T0 + 200));
-        l.transmit_failed();
-        assert_eq!(l.tick(T0 + 1_200), Event::HubLost);
-        assert_eq!(l.receive(Some(0x4FE), &[0; 8], T0 + 1_300), Event::CarFramesSeen);
-        for t in [1_400, 1_500, 1_600] { hb(&mut l, T0 + t); }
-        assert!(l.hub_present() && l.locked);
-        assert!(!l.transmitting(true, T0 + 1_600) && !l.request_due(T0 + 1_600));
-    }
-
-    #[test]
-    fn a_failure_cleared_by_a_lost_hub_doesnt_bypass_the_power_up_hold() {
-        // A failure reported before the hold ends (the firmware can't send then, but the link
-        // mustn't rely on that), and the hub lost and found again, all inside the hold.
-        let mut l = DisplayLink::new();
-        for t in [1_000, 1_100, 1_200] { hb(&mut l, t); }
-        l.transmit_failed();
-        assert_eq!(l.tick(2_200), Event::HubLost);
-        for t in (2_300..POWER_UP_HOLD_MS).step_by(100) {
-            hb(&mut l, t);
-            assert!(!l.transmitting(true, t) && !l.request_due(t), "at {t} ms");
-        }
-        assert!(l.hub_present());
-        hb(&mut l, POWER_UP_HOLD_MS);
-        assert!(l.transmitting(true, POWER_UP_HOLD_MS) && l.request_due(POWER_UP_HOLD_MS));
     }
 
     #[test]

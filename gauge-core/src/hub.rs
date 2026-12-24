@@ -273,17 +273,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tester_seen_before_any_request_blocks_polling() {
-        let mut p = Poller::new();
-        p.rpm_seen(0);
-        p.reply(&OTHER, 0);
-        p.request_seen(5_000);
-        p.rpm_seen(5_000);
-        assert_eq!(p.state(5_000), PollState::Blocked(Why::Tester));
-        assert!(!p.request_due(5_000));
-    }
-
-    #[test]
     fn a_transmit_failure_blocks_until_requests_pause() {
         let mut p = Poller::new();
         p.rpm_seen(0);

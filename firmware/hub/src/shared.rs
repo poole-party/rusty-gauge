@@ -30,7 +30,7 @@ pub struct Stats {
 
 pub struct Shared {
     pub poller: Poller,
-    /// The display port's latest state, for the stats line.
+    /// The display port's latest state, for [`forward`] and the stats line.
     pub port: PortState,
     pub oil_temp_f: Option<f32>,
     pub stats: Stats,
@@ -50,9 +50,13 @@ pub fn with<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
 /// Car frames waiting for the display bus.
 pub static FORWARD: Channel<CriticalSectionRawMutex, EspTwaiFrame, 32> = Channel::new();
 
-/// Queues `frame`. When the queue is full the oldest frame goes instead, and
-/// `stats.dropped` counts it.
+/// Queues `frame` if the display port is up: until then nothing goes out. When
+/// the queue is full the oldest frame goes instead, and `stats.dropped` counts
+/// it.
 pub fn forward(frame: EspTwaiFrame) {
+    if with(|s| s.port) != PortState::Transmitting {
+        return;
+    }
     let full = FORWARD.try_send(frame).is_err();
     if full {
         // Only the car task sends, so the room this makes is still there.

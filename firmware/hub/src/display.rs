@@ -146,10 +146,7 @@ pub async fn display_task(mut twai: TWAI1<'static>, rx: GPIO17<'static>, tx: GPI
 
         let mut failure = None;
         let mut sent = false;
-        if !sending {
-            // Nothing goes out, so the car's frames aren't kept.
-            while FORWARD.try_receive().is_ok() {}
-        } else if !bus.is_bus_off() {
+        if sending && !bus.is_bus_off() {
             let heartbeat = due(&mut next_heartbeat, link::HEARTBEAT_PERIOD_MS, now).then(|| {
                 let status = shared::with(|s| {
                     let rpm = if s.poller.rpm_live(now) { link::STATUS_RPM_LIVE } else { 0 };

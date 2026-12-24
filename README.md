@@ -17,7 +17,7 @@ car's frames the gauges use onto a CAN bus of its own, reads the oil temperature
 the engine computer for the mixture while a display shows that gauge (see [System](#system)). A
 display also works plugged straight into the car, without the oil temperature and the mixture.
 
-![Simulator screens](docs/screens.png)
+![Simulator screens: the oil, coolant, intake air, boost, tach and mixture gauges near the top of their scales (the mixture under its lean warning), then the menu's main, active gauge and hot swap pages](docs/screens.png)
 
 ## What it does
 
@@ -840,7 +840,7 @@ espup install --targets esp32s3   # Xtensa Rust toolchain ("esp" channel)
 
 ```sh
 cargo test -p gauge-core          # sensor math, CAN decoding, the link's rules, scales, zones, menu, renderer, ...
-cargo run -p sim                  # writes sim/out/480x480/*.png and a contact sheet
+cargo run -p sim                  # writes sim/out/480x480/*.png, a contact sheet and screens.png (the README's, for docs/)
 cargo run -p sim -- sweep         # also writes one frame per second of a 30 s demo sweep
 GAUGE_PANEL_SIZE=466x466 cargo test -p gauge-core   # tests at another panel size
 GAUGE_PANEL_SIZE=466x466 cargo run -p sim          # screens at another panel size

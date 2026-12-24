@@ -29,7 +29,7 @@ Host (from the repo root):
 cargo test -p gauge-core                                  # all core tests
 cargo test -p gauge-core app::tests::tap_opens_menu       # one test (name filter)
 GAUGE_PANEL_SIZE=466x466 cargo test -p gauge-core         # tests at the 1.75" panel size
-cargo run -p sim                                          # PNGs into sim/out/<w>x<h>/
+cargo run -p sim                                          # PNGs into sim/out/<w>x<h>/; its 480x480 screens.png is docs/screens.png
 cargo run -p sim -- sweep                                 # plus every frame of a demo sweep
 python3 -m unittest discover -s tools/bench               # bench scripts' frame layouts (no python-can needed)
 ```

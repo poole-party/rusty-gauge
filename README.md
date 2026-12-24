@@ -15,7 +15,8 @@ pins, power-up order and panel size.
 A small ESP32-C6 board, the **hub**, sits between the car and the displays. It forwards the
 car's frames the gauges use onto a CAN bus of its own, reads the oil temperature probe, and asks
 the engine computer for the mixture while a display shows that gauge (see [System](#system)). A
-display also works plugged straight into the car, without the oil temperature and the mixture.
+display wired for it also works plugged straight into the car, without the oil temperature and
+the mixture.
 
 ![Simulator screens: the oil, coolant, intake air, boost, tach and mixture gauges near the top of their scales (the mixture's marker at 14.7), then the menu's main, active gauge and hot swap pages](docs/screens.png)
 
@@ -135,17 +136,20 @@ display also works plugged straight into the car, without the oil temperature an
   ([its frames](#the-display-bus)).
   - It is a daisy chain with short stubs, **terminated at both ends**: at the hub, whose
     display-side transceiver module keeps its 120 Ω, and at the far end, with a 120 Ω across
-    CAN-H and CAN-L in the last connector or a plug. Never inside a display, so any display
-    works on either bus unchanged: the car's bus is already terminated.
+    CAN-H and CAN-L in the last connector or a plug. Never inside a display: the car's bus is
+    already terminated too.
   - The cable carries CAN-H and CAN-L (twisted together) and GND, and can carry the displays'
     5 V from their own converter. The hub has no 5 V output.
   - Use different connectors for the hub's car and display ports, so they can't be swapped.
     The hub also checks: its display port transmits nothing until it has listened and heard
     none of the car's frames.
-- **A display works on either bus** with the same firmware and wiring. On the display bus it
-  shows all six gauges. Plugged straight into the car's OBD-II port, it shows the tach, boost,
-  coolant and intake air; the oil temperature and the mixture show `- -`, and it never
-  transmits, since it waits for the hub's heartbeat, which the car never sends.
+- **A display works on either bus with the same firmware, but not the same wiring.** The car's
+  bus needs the [power-up hold](#transceivers) on the display's transceiver. **Never plug a
+  display wired for the hub, which has no hold, into the car:** its boot output would reach the
+  car's bus at every key-on, before the firmware runs. On the display bus a display shows all
+  six gauges. Plugged straight into the car's OBD-II port, it shows the tach, boost, coolant and
+  intake air; the oil temperature and the mixture show `- -`, and its firmware never transmits,
+  since it waits for the hub's heartbeat, which the car never sends.
 - Any number of displays can share the display bus, each showing any gauge. Two showing the
   mixture at once both ask for it with the same bytes, so their requests can't collide.
 
@@ -742,7 +746,8 @@ on its own USB-C port.
 7. **What reaches the car's bus.** With the adapter logging listen-only at the OBD-II port
    ([setup 4](#bench-testing)), the only frames from the hub are `7E0 02 01 34 00 00 00 00
    00`, about every 50 ms, starting and stopping with the mixture gauge.
-8. **A display plugged straight into the car,** with the mixture gauge up: its log shows
+8. **A display plugged straight into the car** (one wired with the
+   [power-up hold](#transceivers)), with the mixture gauge up: its log shows
    `CAN: car frames seen (0x…); not transmitting` and never `CAN: hub found`, the oil
    temperature and the mixture show `- -`, and a scope on D never sees it go dominant.
 

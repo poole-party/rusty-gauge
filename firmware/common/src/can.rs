@@ -3,9 +3,11 @@
 //! temperature and the air-fuel ratio from the hub's, through the ESP32-S3's
 //! built-in CAN controller (TWAI) and an external 3.3 V CAN transceiver.
 //!
-//! A display works on either bus with the same firmware and wiring: the car's
-//! own, or the hub's display bus, which carries the car's frames the gauges
-//! use and the hub's own ([`gauge_core::link`]).
+//! A display works on either bus with the same firmware: the car's own, or the
+//! hub's display bus, which carries the car's frames the gauges use and the
+//! hub's own ([`gauge_core::link`]). The wiring differs: on the car's bus the
+//! transceiver's Rs needs the power-up hold (below), and a display without it
+//! must never be plugged into the car.
 //!
 //! The controller runs in listen-only mode: it never transmits, not even the
 //! acknowledge bit, so it can't disturb the car's bus. It leaves listen-only

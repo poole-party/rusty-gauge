@@ -168,24 +168,31 @@ display also works plugged straight into the car, without the oil temperature an
 
 ### Waveshare ESP32-S3-Touch-LCD-2.1
 
-**CAN, all on J10** (the 4-pin UART connector). The transceiver module, its Rs wire and the
-TPS3840 that holds it quiet at power-up are described under [Transceivers](#transceivers).
+**CAN, all on J10** (the 4-pin UART connector). The transceiver module is described under
+[Transceivers](#transceivers). **Behind the hub**, on its display bus:
 
 | J10 pin | Connect to |
 |---|---|
 | 1 (UART_RXD, GPIO44) | transceiver R (RXD) |
 | 2 (UART_TXD, GPIO43) | transceiver D (TXD), with a 4.7 kΩ pull-up from D to 3V3 |
-| 3 (3V3) | transceiver VCC, the pull-up, and the TPS3840's VDD and MR |
-| 4 (GND) | transceiver GND, the TPS3840's GND and its 10 µF CT capacitor |
+| 3 (3V3) | transceiver VCC and the pull-up |
+| 4 (GND) | transceiver GND |
 
-![SN65HVD230 CAN transceiver and TPS3840 power-up hold wired to the 2.1" board's J10, to the hub's display bus or the car](docs/can-wiring.svg)
+![SN65HVD230 CAN transceiver wired to the 2.1" board's J10, behind the hub on its display bus](docs/can-wiring-hub.svg)
+
+**Straight on the car's bus** (no hub, so no oil temperature or mixture), the transceiver also
+needs its [power-up hold](#transceivers): a TPS3840 with its VDD and MR on J10's 3V3, its GND
+and its 10 µF CT capacitor on J10's GND, and its output on the module's Rs wire.
+
+![SN65HVD230 CAN transceiver and TPS3840 power-up hold wired to the 2.1" board's J10, straight on the car's bus](docs/can-wiring.svg)
 
 - **In the car, power the board through J9 pin 2 (USB_5V), not its USB-C port.** The board's
   FSUSB42 switch connects GPIO43 and GPIO44 to J10 only while the CH343P USB-C port (J2) has
   no power: on USB-C power the gauge hears no CAN at all.
-- GPIO43 is UART0's transmit pin, and the boot ROM prints on it after every reset. The
-  transceiver's power-up hold keeps that text off the bus after a power-on or brown-out reset
-  only: a reset with the power held prints it while Rs is already low. The car build's
+- GPIO43 is UART0's transmit pin, and the boot ROM prints on it after every reset. Behind the
+  hub that text reaches only the display bus (see [the power-up hold](#transceivers) for what
+  it costs there). On the car's bus the power-up hold keeps it off after a power-on or
+  brown-out reset only: a reset with the power held prints it while Rs is already low. The car build's
   watchdogs are off and a panic halts, which leaves the EN button (don't press it with the
   display on the car's bus) and, rarely, the chip's clock-glitch reset, which the bootloader
   turns on and esp-hal leaves on. Right after start-up GPIO43 comes off UART0 and stays a
@@ -197,9 +204,11 @@ TPS3840 that holds it quiet at power-up are described under [Transceivers](#tran
   D, onto the bus, whenever J10 is connected, which is whenever the board runs on J9 power. A
   guard limits that: the first CAN frame the board receives means J10 is on a bus, and the CAN
   task takes GPIO43 off UART0 at once, a plain input with D held recessive; the log goes
-  nowhere after that. On a bus already talking at power-up, the first frame arrives during the
-  transceiver's power-up hold, so no log text reaches the bus. A bus that wakes only after the
-  hold (about 6 s) gets the log until its first frame, which the guard can't prevent. On USB-C
+  nowhere after that. With the transceiver's power-up hold, a bus already talking at power-up
+  delivers its first frame during the hold, so no log text reaches it; a bus that wakes only
+  after the hold (about 6 s) gets the log until its first frame, which the guard can't prevent.
+  Without the hold (wired for the hub), the boot text and the log reach the display bus until
+  the hub's first frame, which comes only once the engine computer talks. On USB-C
   power the log goes to the CH343P instead and J10 is cut off, so the display receives no CAN
   either and the guard never trips. `uart-log` is for bench work with no CAN, such as
   `scroll-bench`; for log checks that involve the hub or the car, use the 1.75", whose log stays
@@ -234,20 +243,27 @@ TPS3840 that holds it quiet at power-up are described under [Transceivers](#tran
 
 ### Waveshare ESP32-S3-Touch-AMOLED-1.75
 
-**CAN, on the 8-pin header.** The transceiver module, its Rs wire and the TPS3840 that holds it
-quiet at power-up are described under [Transceivers](#transceivers).
+**CAN, on the 8-pin header.** The transceiver module is described under
+[Transceivers](#transceivers). **Behind the hub**, on its display bus:
 
 | Header pin | Connect to |
 |---|---|
 | 5 (U0RXD, GPIO44, marked RXD) | transceiver R (RXD) |
 | 7 (GPIO17) | transceiver D (TXD), with a 4.7 kΩ pull-up from D to 3V3 |
-| 3V3 | transceiver VCC, the pull-up, and the TPS3840's VDD and MR |
-| GND | transceiver GND, the TPS3840's GND and its 10 µF CT capacitor |
+| 3V3 | transceiver VCC and the pull-up |
+| GND | transceiver GND |
 
-![SN65HVD230 CAN transceiver and TPS3840 power-up hold wired to the 1.75" board's 8-pin header, to the hub's display bus or the car](docs/amoled-1-75-can-wiring.svg)
+![SN65HVD230 CAN transceiver wired to the 1.75" board's 8-pin header, behind the hub on its display bus](docs/amoled-1-75-can-wiring-hub.svg)
 
-- GPIO17 drives low for about 60 µs at power-up (ESP32-S3 datasheet, Table 2-2); the
-  transceiver's power-up hold keeps that off the bus. After that it stays a plain input, the
+**Straight on the car's bus** (no hub, so no oil temperature or mixture), the transceiver also
+needs its [power-up hold](#transceivers): a TPS3840 with its VDD and MR on the header's 3V3,
+its GND and its 10 µF CT capacitor on the header's GND, and its output on the module's Rs wire.
+
+![SN65HVD230 CAN transceiver and TPS3840 power-up hold wired to the 1.75" board's 8-pin header, straight on the car's bus](docs/amoled-1-75-can-wiring.svg)
+
+- GPIO17 drives low for about 60 µs at power-up (ESP32-S3 datasheet, Table 2-2). On the car's
+  bus the power-up hold keeps that off it; behind the hub it can spoil a frame on the display
+  bus (see [the power-up hold](#transceivers)). After that it stays a plain input, the
   pull-up holding D recessive, until the CAN task asks the hub for the mixture. Not GPIO18:
   the GPS version's GPS module drives it. Leave the header's GPIO43 (TXD) unconnected: the boot
   ROM prints on it.
@@ -522,7 +538,7 @@ these hold (`link::DisplayLink`):
 2. No car lock: nothing the display bus never carries has arrived since power-up.
 3. The mixture gauge is on screen, menu open or not, and demo mode is off.
 4. 8 s have passed since the display booted (`link::POWER_UP_HOLD_MS`), so the transceiver's
-   [power-up hold](#transceivers) is over. So even with the mixture gauge up from power-up, the
+   [power-up hold](#transceivers), on a display wired with one, is over. So even with the mixture gauge up from power-up, the
    mixture shows `- -` for about the first 8 s.
 5. No request has failed since the gauge came up, or since the hub last came back after going
    missing. A request that is aborted (no acknowledgment), ends in bus-off or isn't out within
@@ -597,7 +613,7 @@ modules' header has only 3V3, GND, CTX and CRX, so the ones that need Rs get a w
 | VCC / GND | the board's 3V3 / GND | 3V3 / GND | 3V3 / GND |
 | R (RXD) | GPIO44 | GPIO22 | GPIO17 |
 | D (TXD) | the board's transmit pin, with a 4.7 kΩ pull-up to 3V3 | GPIO21, with a 4.7 kΩ pull-up to 3V3 | GPIO16 |
-| Rs (pin 8) | the Rs wire, to the TPS3840's output | the Rs wire, to GPIO3 with a 1 kΩ pull-up to 3V3 | as built: the module's 10 kΩ to GND |
+| Rs (pin 8) | behind the hub: as built, the module's 10 kΩ to GND; on the car's bus: the Rs wire, to the TPS3840's output | the Rs wire, to GPIO3 with a 1 kΩ pull-up to 3V3 | as built: the module's 10 kΩ to GND |
 | CAN-H / CAN-L | the display bus, or OBD-II pins 6 / 14 | OBD-II pins 6 / 14 | the display bus |
 | 120 Ω termination | remove | remove | keep |
 
@@ -606,16 +622,18 @@ pin 16, or they will drain the battery. Their grounds and the hub's go to the ca
 display plugged into the OBD-II port also grounds to its pins 4 and 5 (chassis and signal
 ground).
 
-**The Rs wire** (a module modification, for the hub's car side and every display, not the hub's
-display side). The module's 10 kΩ is believed to pull Rs to ground (slope control). Power off,
+**The Rs wire** (a module modification, for the hub's car side and a display on the car's bus;
+not for the hub's display side or a display behind the hub). The module's 10 kΩ is believed to pull Rs to ground (slope control). Power off,
 confirm it with a multimeter first: about 10 kΩ from the chip's pin 8 (Rs) to GND, and 0 Ω from
 pin 8 to one end of the resistor. Solder a thin wire to **that end of the resistor** (easier
 than the chip's pin) and leave the resistor in place. If the 10 kΩ turns out to go somewhere
 else, stop: the values here assume it pulls Rs to ground. The SN65HVD230 is in standby (driver
 off, receiver on) with Rs above 0.75 × VCC, and in high-speed mode with Rs low.
 
-**The power-up hold (displays).** A display might be plugged straight into the car, so its
-transceiver's driver stays off while the display boots: a **TPS3840PH29** supervisor
+**The power-up hold (a display on the car's bus).** A display's transmit pin is busy before its
+firmware runs: the 2.1"'s boot ROM and bootloader print on GPIO43, and the 1.75"'s GPIO17
+drops low for about 60 µs. Plugged straight into the car, a display therefore keeps its
+transceiver's driver off while it boots: a **TPS3840PH29** supervisor
 (push-pull, active-high, 2.9 V threshold) on the display's 3V3, with VDD and MR to 3V3,
 **10 µF from CT to GND**, and its output to the module's Rs wire. Its push-pull output
 overrides the module's 10 kΩ: high is standby, low is high-speed mode. TI gives about 0.62 s
@@ -644,6 +662,25 @@ during the hold.
   with the display on the car's bus) and the S3's clock-glitch reset. That one is rare, but
   the ESP-IDF bootloader turns it on and esp-hal leaves it on; turning it off would be a
   firmware change.
+
+**A display behind the hub needs no hold**, and no Rs wire: the module's 10 kΩ keeps its
+transceiver in high-speed mode. The hub is the only thing on the car's bus, so the boot text
+and the glitch reach only the display bus, where they cost little:
+
+- **At key-on, nothing.** The hub and the displays power up together, and the hub's display
+  side stays silent until the engine computer talks, then listens 1 s more
+  (`hub::LISTEN_FIRST_MS`). The displays' boot text is done by then.
+- **A display that restarts alone costs a moment.** If one display restarts while the rest run
+  (a dip on its own supply, plugging it in live, its EN button, the S3's clock-glitch reset),
+  its boot text or glitch collides with the hub's frames: the other displays miss a few frames,
+  and the hub's display side may go bus-off and recover by itself. The 2.1"'s text lasts long
+  enough that a mixture request another display has in flight may fail, and that display's
+  mixture then shows `- -` until its gauge leaves the screen and comes back. The 1.75"'s
+  glitch only forces a resend.
+- **It still waits 8 s** (`POWER_UP_HOLD_MS`) before its first request, as it can't tell
+  whether it has a hold, so the mixture shows `- -` for the first 8 s either way.
+- **Never put it on the car's bus**, where its boot text or glitch would reach the car's
+  modules at every key-on. Mark it as wired for the hub.
 
 Each board's section has its wiring diagram: [the 2.1"](#waveshare-esp32-s3-touch-lcd-21),
 [the 1.75"](#waveshare-esp32-s3-touch-amoled-175) and [the hub](#the-hub-esp32-c6-zero-b).
@@ -942,9 +979,9 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
 
 **Bench checks for a display** (setup 1, the 1.75"'s log):
 
-- **The power-up hold.** Measure Rs at power-up: it must fall well before 8 s. Then power up
-  with the mixture gauge as the saved gauge: the first request must succeed, with no gauge
-  switch.
+- **The power-up hold** (a display wired with one). Measure Rs at power-up: it must fall well
+  before 8 s. Then power up with the mixture gauge as the saved gauge: the first request must
+  succeed, with no gauge switch.
 - **Requests stop cleanly.** After the mixture gauge leaves the screen, `candump -e` (with
   `berr-reporting on`) shows no more requests. With nothing acknowledging `hub.py` any more,
   the adapter's own errors follow and are expected: `no-acknowledgement-on-tx` on its frames,
@@ -1048,8 +1085,8 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
    frame, brightness, then the touch and CAN tasks and the shared frame loop
    (`gauge_firmware::gauge_loop::run`, given the settings as loaded). The CAN task takes
    `can::CanPins`: the receive pin, the transmit pin and its name for the log. Wire them as
-   under [Transceivers](#transceivers), with the pull-up on D and the power-up hold on Rs, so
-   no boot text or pin glitch reaches a bus the display might share with the car. A build whose
+   under [Transceivers](#transceivers), with the pull-up on D and, for the car's bus, the
+   power-up hold on Rs, so no boot text or pin glitch reaches the car's bus. A build whose
    transmit pin carries its log (the 2.1"'s `uart-log`) passes none, and passes that pin as
    `log_tx` instead, which the CAN task takes off UART0 at the first frame it receives; every
    other build passes `log_tx: None`.

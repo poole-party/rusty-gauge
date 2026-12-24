@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 551" width="1060" height="551" font-family="Helvetica, Arial, sans-serif">
+  <title>SN65HVD230 CAN transceiver wired to the ESP32-S3-Touch-AMOLED-1.75's 8-pin header, behind the hub on its display bus</title>
+  <style>
+    .box { fill: #f8fafc; stroke: #1f2937; stroke-width: 2; }
+    .stub { stroke: #1f2937; stroke-width: 2; }
+    .wire { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
+    .can { stroke: #b45309; }
+    .rxd { stroke: #1d4ed8; }
+    .txd { stroke: #0f766e; }
+    .rs { stroke: #7e22ce; }
+    .v12 { stroke: #be185d; }
+    .v33 { stroke: #b91c1c; }
+    .gnd { stroke: #374151; }
+    .part { fill: #ffffff; stroke: #1f2937; stroke-width: 2; }
+    .title { font-size: 15px; font-weight: bold; fill: #111827; text-anchor: middle; }
+    .sub { font-size: 12px; fill: #4b5563; text-anchor: middle; }
+    .pin { font-size: 13px; fill: #111827; }
+    .num { font-size: 10px; fill: #6b7280; }
+    .label { font-size: 11px; fill: #4b5563; text-anchor: middle; }
+    .start { text-anchor: start; }
+    .end { text-anchor: end; }
+    .note { font-size: 12.5px; fill: #1f2937; }
+  </style>
+  <rect width="1060" height="551" rx="8" fill="#ffffff"/>
+
+  <!-- The bus: the hub's display bus -->
+  <text class="title" x="125" y="62">To the hub's display bus</text>
+  <rect class="box" x="40" y="90" width="170" height="200" rx="4"/>
+  <g class="pin" text-anchor="end">
+    <text x="200" y="124">CAN-H</text>
+    <text x="200" y="164">CAN-L</text>
+    <text x="200" y="264">GND</text>
+  </g>
+  <g class="stub">
+    <line x1="210" y1="120" x2="230" y2="120"/>
+    <line x1="210" y1="160" x2="230" y2="160"/>
+    <line x1="210" y1="260" x2="230" y2="260"/>
+  </g>
+
+  <!-- SN65HVD230 -->
+  <text class="title" x="470" y="62">U1 SN65HVD230</text>
+  <text class="sub" x="470" y="80">3.3 V CAN transceiver module</text>
+  <rect class="box" x="400" y="90" width="140" height="180" rx="4"/>
+  <g class="pin">
+    <text x="408" y="124">CANH</text>
+    <text x="408" y="164">CANL</text>
+    <text x="408" y="234">Vref</text>
+    <text x="470" y="262" text-anchor="middle">GND</text>
+  </g>
+  <g class="pin" text-anchor="end">
+    <text x="532" y="124">R</text>
+    <text x="532" y="164">D</text>
+    <text x="532" y="204">VCC</text>
+    <text x="532" y="244">Rs</text>
+  </g>
+  <g class="stub">
+    <line x1="380" y1="120" x2="400" y2="120"/>
+    <line x1="380" y1="160" x2="400" y2="160"/>
+    <line x1="380" y1="230" x2="400" y2="230"/>
+    <line x1="540" y1="120" x2="560" y2="120"/>
+    <line x1="540" y1="160" x2="560" y2="160"/>
+    <line x1="540" y1="200" x2="560" y2="200"/>
+    <line x1="540" y1="240" x2="560" y2="240"/>
+    <line x1="470" y1="270" x2="470" y2="290"/>
+    <!-- Vref: not connected -->
+    <line x1="375" y1="225" x2="385" y2="235"/>
+    <line x1="375" y1="235" x2="385" y2="225"/>
+  </g>
+  <text class="label" x="358" y="234">NC</text>
+  <g class="num" text-anchor="middle">
+    <text x="390" y="114">7</text>
+    <text x="390" y="154">6</text>
+    <text x="390" y="224">5</text>
+    <text x="550" y="114">4</text>
+    <text x="550" y="154">1</text>
+    <text x="550" y="194">3</text>
+    <text x="550" y="234">8</text>
+    <text x="478" y="285" text-anchor="start">2</text>
+  </g>
+
+  <!-- Board -->
+  <text class="title" x="930" y="62">ESP32-S3-Touch-AMOLED-1.75</text>
+  <text class="sub" x="930" y="80">8-pin header</text>
+  <rect class="box" x="840" y="90" width="180" height="250" rx="4"/>
+  <g class="pin">
+    <text x="848" y="124">GPIO44 (U0RXD, RXD)</text>
+    <text x="848" y="164">GPIO17</text>
+    <text x="848" y="204">3V3</text>
+    <text x="848" y="324">GND</text>
+  </g>
+  <g class="num">
+    <text x="848" y="137">header pin 5</text>
+    <text x="848" y="177">header pin 7</text>
+    <text x="848" y="217">header 3V3</text>
+    <text x="848" y="337">header GND</text>
+  </g>
+  <g class="stub">
+    <line x1="820" y1="120" x2="840" y2="120"/>
+    <line x1="820" y1="160" x2="840" y2="160"/>
+    <line x1="820" y1="200" x2="840" y2="200"/>
+    <line x1="820" y1="320" x2="840" y2="320"/>
+  </g>
+
+  <!-- CAN bus -->
+  <path class="wire can" d="M230 120 H380"/>
+  <path class="wire can" d="M230 160 H380"/>
+  <text class="label" x="305" y="110">twisted pair</text>
+  <text class="label" x="305" y="180">no 120 Ω termination</text>
+
+  <!-- Receive line -->
+  <path class="wire rxd" d="M560 120 H820"/>
+  <text class="label" x="720" y="112">RXD</text>
+
+  <!-- Transmit line, held recessive by its pull-up -->
+  <path class="wire txd" d="M560 160 H820"/>
+  <text class="label" x="770" y="152">TXD</text>
+  <path class="wire v33" d="M600 160 V170 M600 190 V200"/>
+  <rect class="part" x="592" y="170" width="16" height="20"/>
+  <text class="label start" x="616" y="184">4.7 kΩ</text>
+  <circle cx="600" cy="160" r="4" fill="#0f766e"/>
+
+  <!-- 3V3: transceiver supply and the pull-up -->
+  <path class="wire v33" d="M560 200 H820"/>
+  <circle cx="600" cy="200" r="4" fill="#b91c1c"/>
+  <text class="label" x="790" y="192">3V3</text>
+
+  <!-- Rs: as built, the module's 10 kΩ to GND -->
+  <text class="label start" x="568" y="244">as built: no wire</text>
+
+  <!-- Ground -->
+  <path class="wire gnd" d="M230 260 H290 V380 H790 V320 H820"/>
+  <path class="wire gnd" d="M470 290 V380"/>
+  <circle cx="470" cy="380" r="4" fill="#374151"/>
+  <circle cx="380" cy="380" r="4" fill="#374151"/>
+  <g class="wire gnd">
+    <path d="M380 380 V396"/>
+    <path d="M368 396 H392 M372 401 H388 M376 406 H384"/>
+  </g>
+  <text class="label" x="560" y="372">GND</text>
+
+  <!-- Notes -->
+  <g class="note">
+    <text x="40" y="432">• D (TXD) goes to the board's transmit pin (GPIO17), with a 4.7 kΩ pull-up to 3V3 that holds the transceiver recessive.</text>
+    <text x="40" y="453">• Rs stays as built: the module's 10 kΩ holds it low (high-speed mode). No Rs wire and no TPS3840: the hub is the only thing on the car's bus.</text>
+    <text x="40" y="474">• Remove the module's 120 Ω resistor: the display bus is terminated at the hub and at its far end.</text>
+    <text x="40" y="495">• Vref (pin 5) is not connected. Modules often label R and D as CRX and CTX. With a bare chip, add 0.1 µF from VCC to GND.</text>
+    <text x="40" y="516">• Leave the header's GPIO43 (TXD) unconnected: the boot ROM prints on it. Use GPIO17, not GPIO18 (the GPS version's module drives that).</text>
+  </g>
+</svg>

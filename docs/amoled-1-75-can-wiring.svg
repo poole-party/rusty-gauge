@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 572" width="1060" height="572" font-family="Helvetica, Arial, sans-serif">
-  <title>SN65HVD230 CAN transceiver and TPS3840 power-up hold wired to the ESP32-S3-Touch-AMOLED-1.75's 8-pin header, to the hub's display bus or the car</title>
+  <title>SN65HVD230 CAN transceiver and TPS3840 power-up hold wired to the ESP32-S3-Touch-AMOLED-1.75's 8-pin header, straight on the car's bus (no hub)</title>
   <style>
     .box { fill: #f8fafc; stroke: #1f2937; stroke-width: 2; }
     .stub { stroke: #1f2937; stroke-width: 2; }
@@ -23,9 +23,8 @@
   </style>
   <rect width="1060" height="572" rx="8" fill="#ffffff"/>
 
-  <!-- The bus: the hub's display bus, or the car -->
-  <text class="title" x="125" y="44">To the hub's display bus,</text>
-  <text class="title" x="125" y="62">or the car</text>
+  <!-- The bus: the car's, at the OBD-II port -->
+  <text class="title" x="125" y="62">To the car's bus</text>
   <text class="sub" x="125" y="80">(OBD-II pin numbers shown)</text>
   <rect class="box" x="40" y="90" width="170" height="200" rx="4"/>
   <g class="pin" text-anchor="end">
@@ -179,7 +178,7 @@
     <text x="40" y="432">• D (TXD) goes to the board's transmit pin (GPIO17), with a 4.7 kΩ pull-up to 3V3 that holds the transceiver recessive.</text>
     <text x="40" y="453">• The TPS3840PH29 holds Rs high (standby, driver off) for about 6.2 s after 3V3 comes up (about 0.62 s per µF on CT), then Rs goes low: high-speed mode.</text>
     <text x="40" y="474">• The Rs wire is soldered to the end of the module's 10 kΩ resistor that goes to the chip's Rs pin (the resistor stays). The TPS3840's push-pull output overrides it.</text>
-    <text x="40" y="495">• Remove the module's 120 Ω resistor: the display bus is terminated at the hub and at its far end, and the car's bus is already terminated.</text>
+    <text x="40" y="495">• Remove the module's 120 Ω resistor: the car's bus is already terminated. Behind the hub, leave out U2 and the Rs wire (the other diagram).</text>
     <text x="40" y="516">• Vref (pin 5) is not connected. Modules often label R and D as CRX and CTX. With a bare chip, add 0.1 µF from VCC to GND.</text>
     <text x="40" y="537">• Leave the header's GPIO43 (TXD) unconnected: the boot ROM prints on it. Use GPIO17, not GPIO18 (the GPS version's module drives that).</text>
   </g>

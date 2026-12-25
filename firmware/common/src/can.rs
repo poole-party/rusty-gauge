@@ -323,7 +323,6 @@ pub async fn can_task(mut pins: CanPins) {
         let now = Instant::now();
         let now_ms = now.as_millis();
 
-        let mut bus_off = false;
         match received {
             Ok(Ok(frame)) => {
                 // The link sees every frame first.
@@ -347,9 +346,13 @@ pub async fn can_task(mut pins: CanPins) {
                 }
             }
             // Bus-off, reported by the driver or found once the deadline
-            // passed. A report this controller doesn't bear out is stale: the
-            // driver's receive queue outlives a dropped controller.
-            Ok(Err(twai::EspTwaiError::BusOff)) | Err(_) if can.is_bus_off() => bus_off = true,
+            // passed. Only a transmitter's errors count towards it, so this
+            // display's requests are failing. The link now says to stop, and
+            // the listen-only rebuild below resets the controller. This comes
+            // before the tick, so the link clears the failure if the tick finds
+            // the hub gone. A report this controller doesn't bear out is stale:
+            // the driver's receive queue outlives a dropped controller.
+            Ok(Err(twai::EspTwaiError::BusOff)) | Err(_) if can.is_bus_off() => transmit_failed(&mut link, pins.tx_name),
             // A garbled or overrun frame, a stale bus-off, or the deadline passed.
             Ok(Err(_)) | Err(_) => {}
         }
@@ -363,13 +366,6 @@ pub async fn can_task(mut pins: CanPins) {
         }
         for signal in car.iter_mut().chain(&mut hub) {
             signal.expire(now);
-        }
-
-        if bus_off {
-            // Only a transmitter's errors count towards bus-off, so this
-            // display's requests are failing. The link now says to stop, and
-            // the listen-only rebuild below resets the controller.
-            transmit_failed(&mut link, pins.tx_name);
         }
 
         // Settle the mode for this wake, then send the request if one is due.

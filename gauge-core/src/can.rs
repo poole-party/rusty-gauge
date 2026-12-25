@@ -219,6 +219,19 @@ pub const fn group_filter(ids: &[u16]) -> (u16, u16) {
     (ids[0] & mask, mask)
 }
 
+/// Whether the dual filter made of `groups` lets `id` through.
+#[cfg(test)]
+pub(crate) fn filter_passes(groups: [&[u16]; 2], id: u16) -> bool {
+    groups.map(group_filter).iter().any(|&(code, mask)| id & mask == code)
+}
+
+/// How many of the 2048 IDs each of `groups` lets through: 2 to the power of
+/// the bits its mask leaves free.
+#[cfg(test)]
+pub(crate) fn filter_counts(groups: [&[u16]; 2]) -> [u32; 2] {
+    groups.map(|ids| 1 << (11 - group_filter(ids).1.count_ones()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,16 +353,14 @@ mod tests {
 
     #[test]
     fn hardware_filter_passes_every_decoded_frame() {
-        for id in [RPM_ID, COOLANT_ID, MAP_ID, BARO_ID, INTAKE_ID, link::HEARTBEAT_ID, link::ENGINE_ID] {
-            let passes = FILTER_GROUPS.iter().any(|&ids| {
-                let (code, mask) = group_filter(ids);
-                id & mask == code
-            });
-            assert!(passes, "0x{id:03x} is filtered out");
+        for id in link::FORWARDED_IDS.into_iter().chain([link::HEARTBEAT_ID, link::ENGINE_ID]) {
+            assert!(filter_passes(FILTER_GROUPS, id), "0x{id:03x} is filtered out");
         }
-        // A half passes every ID matching its code under its mask: 2 to the
-        // power of the bits the mask leaves free. 128 + 16 of the 2048.
-        let passed = |ids: &[u16]| 1u32 << (11 - group_filter(ids).1.count_ones());
-        assert_eq!(FILTER_GROUPS.iter().map(|&ids| passed(ids)).collect::<Vec<_>>(), [128, 16]);
+        // And the hub forwards or sends every frame the filter names: a car ID missing from
+        // `link::FORWARDED_IDS` would show no reading behind the hub.
+        for id in FILTER_GROUPS.concat() {
+            assert!(link::allowed_on_display_bus(id), "0x{id:03x} isn't on the display bus");
+        }
+        assert_eq!(filter_counts(FILTER_GROUPS), [128, 16]);
     }
 }

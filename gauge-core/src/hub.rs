@@ -92,14 +92,27 @@ impl Poller {
     /// A display's request arrived on the display bus.
     pub fn request_seen(&mut self, now_ms: u64) {
         // Requests that start again after a pause clear a transmit failure.
-        if age(now_ms, self.request_ms).is_none_or(|a| a > REQUEST_HOLD_MS) {
+        if !self.asking(now_ms) {
             self.failed = false;
         }
         self.request_ms = Some(now_ms);
     }
 
-    /// The car's RPM frame arrived.
-    pub fn rpm_seen(&mut self, now_ms: u64) {
+    /// Whether a display asked within the last [`REQUEST_HOLD_MS`].
+    fn asking(&self, now_ms: u64) -> bool {
+        age(now_ms, self.request_ms).is_some_and(|a| a <= REQUEST_HOLD_MS)
+    }
+
+    /// Feeds every data frame the car port hears. The RPM frame counts only with a valid value. A frame
+    /// on [`obd::REPLY_ID`] is also returned, classified, for the stats.
+    pub fn car_frame(&mut self, id: u16, data: &[u8], now_ms: u64) -> Option<obd::Reply> {
+        if can::decode_rpm(id, data).is_some() {
+            self.rpm_seen(now_ms);
+        }
+        (id == obd::REPLY_ID).then(|| self.reply(data, now_ms))
+    }
+
+    fn rpm_seen(&mut self, now_ms: u64) {
         self.rpm_ms = Some(now_ms);
     }
 
@@ -107,9 +120,8 @@ impl Poller {
         age(now_ms, self.rpm_ms).is_some_and(|a| a < can::RPM_TIMEOUT_MS)
     }
 
-    /// A frame on [`obd::REPLY_ID`] arrived. A mixture reply counts even if another tool asked for
-    /// it; anything else marks another tester.
-    pub fn reply(&mut self, data: &[u8], now_ms: u64) -> obd::Reply {
+    /// A mixture reply counts even if another tool asked for it; anything else marks another tester.
+    fn reply(&mut self, data: &[u8], now_ms: u64) -> obd::Reply {
         let reply = obd::classify(data);
         match reply {
             obd::Reply::Mixture { afr } => self.afr = Some((afr, now_ms)),
@@ -124,7 +136,7 @@ impl Poller {
     }
 
     pub fn state(&mut self, now_ms: u64) -> PollState {
-        let state = if age(now_ms, self.request_ms).is_none_or(|a| a > REQUEST_HOLD_MS) {
+        let state = if !self.asking(now_ms) {
             PollState::Idle
         } else if !self.rpm_live(now_ms) {
             PollState::Blocked(Why::EngineQuiet)
@@ -158,8 +170,7 @@ impl Poller {
     pub fn afr(&self, now_ms: u64) -> Option<f32> {
         let (afr, at_ms) = self.afr?;
         let fresh = now_ms.saturating_sub(at_ms) < AFR_TIMEOUT_MS;
-        let asking = age(now_ms, self.request_ms).is_some_and(|a| a <= REQUEST_HOLD_MS);
-        (fresh && asking).then_some(afr)
+        (fresh && self.asking(now_ms)).then_some(afr)
     }
 }
 
@@ -176,6 +187,18 @@ pub enum PortState {
     Refused,
 }
 
+/// What a frame on the display port means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heard {
+    /// A display's mixture request, for [`Poller::request_seen`]: exactly [`link::REQUEST`], with the
+    /// port up. Before that, or once it's refused, no reading could reach a display.
+    Request,
+    /// The first frame only the car's bus carries: the port is now refused.
+    CarFrame,
+    /// Nothing to act on.
+    Nothing,
+}
+
 /// The display port's listen-first check.
 pub struct DisplayPort {
     state: PortState,
@@ -187,13 +210,15 @@ impl DisplayPort {
     }
 
     /// A frame arrived on the display port: `id` is its ID, or `None` for an extended or remote
-    /// frame, which the display bus never carries. Returns true when this newly refuses the port
-    /// (the caller logs it once).
-    pub fn frame(&mut self, id: Option<u16>) -> bool {
+    /// frame, which the display bus never carries.
+    pub fn frame(&mut self, id: Option<u16>, data: &[u8]) -> Heard {
         if id == Some(link::REQUEST_ID) {
-            return false;
+            return if self.state == PortState::Transmitting && data == link::REQUEST { Heard::Request } else { Heard::Nothing };
         }
-        core::mem::replace(&mut self.state, PortState::Refused) != PortState::Refused
+        match core::mem::replace(&mut self.state, PortState::Refused) {
+            PortState::Refused => Heard::Nothing,
+            _ => Heard::CarFrame,
+        }
     }
 
     /// Advances the port. `car_rpm_live` is whether the car port hears the RPM frame.
@@ -291,6 +316,33 @@ mod tests {
     }
 
     #[test]
+    fn only_an_rpm_frame_with_a_valid_value_makes_the_rpm_live() {
+        const RPM_3500: [u8; 8] = [0x0D, 0xAC, 0, 0, 0, 0, 0, 0];
+        let mut p = Poller::new();
+        assert_eq!(p.car_frame(can::RPM_ID, &[0xFF; 8], 0), None); // no valid value
+        assert_eq!(p.car_frame(can::COOLANT_ID, &RPM_3500, 0), None);
+        assert!(!p.rpm_live(0));
+        assert_eq!(p.car_frame(can::RPM_ID, &RPM_3500, 0), None);
+        assert!(p.rpm_live(0));
+        assert_eq!(p.car_frame(obd::REPLY_ID, &OTHER, 0), Some(obd::Reply::Other));
+    }
+
+    #[test]
+    fn only_the_exact_request_on_a_port_thats_up_counts() {
+        let mut d = DisplayPort::new();
+        let heard = |d: &mut DisplayPort, data: &[u8]| d.frame(Some(link::REQUEST_ID), data);
+        assert_eq!(heard(&mut d, &link::REQUEST), Heard::Nothing); // waiting for the car
+        d.tick(true, 0);
+        assert_eq!(heard(&mut d, &link::REQUEST), Heard::Nothing); // listening
+        d.tick(true, 1_000);
+        assert_eq!(heard(&mut d, &link::REQUEST), Heard::Request);
+        assert_eq!(heard(&mut d, &link::REQUEST[..7]), Heard::Nothing);
+        assert_eq!(heard(&mut d, &[0x52, 0x47, 0x02, 0x01, 0, 0, 0, 0]), Heard::Nothing); // another version
+        assert_eq!(d.frame(Some(can::RPM_ID), &[0; 8]), Heard::CarFrame);
+        assert_eq!(heard(&mut d, &link::REQUEST), Heard::Nothing); // refused
+    }
+
+    #[test]
     fn time_going_backwards_does_not_panic() {
         let mut p = Poller::new();
         p.rpm_seen(1_000);
@@ -326,9 +378,9 @@ mod tests {
             if !listening {
                 d.tick(true, 1_000);
             }
-            assert!(!d.frame(Some(link::REQUEST_ID)));
-            assert!(d.frame(Some(can::RPM_ID)));
-            assert!(!d.frame(Some(can::RPM_ID))); // reported once
+            assert_ne!(d.frame(Some(link::REQUEST_ID), &link::REQUEST), Heard::CarFrame);
+            assert_eq!(d.frame(Some(can::RPM_ID), &[0; 8]), Heard::CarFrame);
+            assert_eq!(d.frame(Some(can::RPM_ID), &[0; 8]), Heard::Nothing); // reported once
             assert_eq!(d.tick(true, 5_000), PortState::Refused);
         }
     }
@@ -338,24 +390,17 @@ mod tests {
         // `None` is an extended or remote frame.
         for id in [Some(can::COOLANT_ID), None] {
             let mut d = DisplayPort::new();
-            assert!(d.frame(id));
+            assert_eq!(d.frame(id, &[0; 8]), Heard::CarFrame);
             assert_eq!(d.tick(true, 0), PortState::Refused);
         }
     }
 
     #[test]
     fn the_hubs_filters_pass_what_each_port_needs() {
-        let passes = |groups: [&[u16]; 2], id: u16| {
-            groups.iter().any(|&g| {
-                let (c, m) = can::group_filter(g);
-                id & m == c
-            })
-        };
         for id in link::FORWARDED_IDS.into_iter().chain([obd::REPLY_ID]) {
-            assert!(passes(CAR_FILTER_GROUPS, id));
+            assert!(can::filter_passes(CAR_FILTER_GROUPS, id), "0x{id:03x} is filtered out");
         }
-        let count = |g: &[u16]| 1u32 << (11 - can::group_filter(g).1.count_ones());
-        assert_eq!(CAR_FILTER_GROUPS.map(count), [128, 128]);
-        assert_eq!(DISPLAY_FILTER_GROUPS.map(count), [1, 1]);
+        assert_eq!(can::filter_counts(CAR_FILTER_GROUPS), [128, 128]);
+        assert_eq!(can::filter_counts(DISPLAY_FILTER_GROUPS), [1, 1]);
     }
 }

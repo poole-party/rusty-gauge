@@ -144,9 +144,9 @@ builds at that board's size and for that crate's target.
   track cut out, lit blocks, dots, readout, badge). A test requires that incremental updates
   produce exactly the same pixels as a full redraw. Keep that true, and call
   `Renderer::invalidate()` whenever something else draws over the screen (the menu does).
-  Changed segments go in last, in arcs of up to `render::ARC` added with `Rects::push`, which
-  keeps overlapping rects apart: neighboring segments' boxes overlap, so merging them (as
-  `Rects::add` does) would redraw the whole dial whenever many change at once.
+  Changed segments go in as arcs of up to `render::ARC`. Every region is added with
+  `Rects::push`, which keeps overlapping rects apart: neighboring segments' boxes overlap, so
+  merging them (as `Rects::add` does) would redraw the whole dial whenever many change at once.
 - With the face, `prepare` also draws the `warning_face` (a second PSRAM buffer): the whole
   track cut and every block red. Under the warning, `compose` copies from it and rebuilds from
   the plain face only the boxes of segments showing another color. Both incremental and full

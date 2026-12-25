@@ -46,21 +46,21 @@
 use core::future::pending;
 
 use embassy_futures::select::{Either3, select3};
-use embassy_time::{Duration, Instant, Timer, with_timeout};
+use embassy_time::{Duration, Instant, Timer};
 use esp_hal::{
     Async,
     gpio::AnyPin,
     peripherals::{GPIO16, GPIO17, TWAI1},
-    twai::{self, EspTwaiError, EspTwaiFrame, StandardId, Twai, TwaiMode},
+    twai::{self, EspTwaiFrame, StandardId, Twai, TwaiMode},
 };
 use gauge_core::{
-    hub::{self, DisplayPort, PollState, PortState},
-    link::{self, EngineFrame, Heartbeat},
+    hub::{self, DisplayPort, Heard, PollState, PortState},
+    link::{self, EngineFrame},
 };
 use log::{info, warn};
 
 use crate::{
-    controller::{release, start},
+    controller::{release, send, start},
     shared::{self, FORWARD},
 };
 
@@ -85,8 +85,6 @@ pub async fn display_task(mut twai: TWAI1<'static>, rx: GPIO17<'static>, tx: GPI
     let mut port = DisplayPort::new();
     // The port's state as of the last wake.
     let mut state = PortState::WaitingForCar;
-    // Whether `bus` is in self-test mode, on GPIO16.
-    let mut sending = false;
     // Whether the last send failed: logged once, until one goes out again.
     let mut failing = false;
     let mut counter = 0u8;
@@ -94,6 +92,8 @@ pub async fn display_task(mut twai: TWAI1<'static>, rx: GPIO17<'static>, tx: GPI
     let (mut next_heartbeat, mut next_engine) = (0, 0);
 
     loop {
+        // Whether `bus` is in self-test mode, on GPIO16.
+        let sending = state == PortState::Transmitting;
         let mut deadline = Instant::now() + TICK;
         if sending {
             deadline = deadline.min(Instant::from_millis(next_heartbeat.min(next_engine)));
@@ -109,7 +109,7 @@ pub async fn display_task(mut twai: TWAI1<'static>, rx: GPIO17<'static>, tx: GPI
 
         let mut forwarded = None;
         match woke {
-            Either3::First(Ok(frame)) => receive(&mut port, &frame, state == PortState::Transmitting, now),
+            Either3::First(Ok(frame)) => receive(&mut port, &frame, now),
             Either3::Second(frame) => forwarded = Some(frame),
             // A garbled or overrun frame, a bus-off (checked below), or the deadline.
             Either3::First(Err(_)) | Either3::Third(()) => {}
@@ -122,38 +122,33 @@ pub async fn display_task(mut twai: TWAI1<'static>, rx: GPIO17<'static>, tx: GPI
         });
         if ticked != state {
             report(ticked);
-            state = ticked;
-        }
-
-        // Up once the port is `Transmitting`; back to listen-only only when it's
-        // refused, which is for good.
-        let up = state == PortState::Transmitting;
-        if up != sending {
-            if up {
+            // Up once the port is `Transmitting`; back to listen-only only when it's
+            // refused, which is for good.
+            if ticked == PortState::Transmitting {
                 drop(bus);
                 bus = start(twai.reborrow(), rx.reborrow(), Some((tx.reborrow(), TwaiMode::SelfTest)), hub::DISPLAY_FILTER_GROUPS);
                 info!("hub: display bus up");
                 (next_heartbeat, next_engine) = (now, now);
-            } else {
+            } else if sending {
                 // Stopped first, so its transmit output is recessive when its
                 // clock stops; then the pin comes off it.
                 drop(bus.stop());
                 release(&mut tx);
                 bus = start(twai.reborrow(), rx.reborrow(), None, hub::DISPLAY_FILTER_GROUPS);
             }
-            sending = up;
+            state = ticked;
         }
 
         let mut failure = None;
         let mut sent = false;
-        if sending && !bus.is_bus_off() {
+        if state == PortState::Transmitting && !bus.is_bus_off() {
             let heartbeat = due(&mut next_heartbeat, link::HEARTBEAT_PERIOD_MS, now).then(|| {
                 let status = shared::with(|s| {
                     let rpm = if s.poller.rpm_live(now) { link::STATUS_RPM_LIVE } else { 0 };
                     let polling = if s.poller.state(now) == PollState::Polling { link::STATUS_POLLING } else { 0 };
                     rpm | polling
                 });
-                let data = Heartbeat { counter, status }.encode();
+                let data = link::heartbeat(counter, status);
                 counter = counter.wrapping_add(1);
                 EspTwaiFrame::new(heartbeat_id, &data).expect("8 bytes")
             });
@@ -165,7 +160,7 @@ pub async fn display_task(mut twai: TWAI1<'static>, rx: GPIO17<'static>, tx: GPI
             // wake's sending.
             for (frame, is_forward) in [(heartbeat, false), (engine, false), (forwarded, true)] {
                 let Some(frame) = frame else { continue };
-                match send(&mut bus, &frame).await {
+                match send(&mut bus, &frame, SEND_TIMEOUT).await {
                     Ok(()) => {
                         sent = true;
                         if is_forward {
@@ -202,18 +197,17 @@ pub async fn display_task(mut twai: TWAI1<'static>, rx: GPIO17<'static>, tx: GPI
 }
 
 /// Uses a frame heard on the display port: every one goes to the port, which
-/// refuses it for any but a request, and a request heard while the port is
-/// `up` goes to the poller.
-fn receive(port: &mut DisplayPort, frame: &EspTwaiFrame, up: bool, now: u64) {
+/// refuses it for any but a request, and a request heard while the port is up
+/// goes to the poller.
+fn receive(port: &mut DisplayPort, frame: &EspTwaiFrame, now: u64) {
     let id = match frame.identifier() {
         twai::Id::Standard(id) if !frame.is_remote_request() => Some(id.as_raw()),
         _ => None,
     };
-    if port.frame(id) {
-        report_refusal(frame);
-    }
-    if up && id == Some(link::REQUEST_ID) && *frame.data() == link::REQUEST {
-        shared::with(|s| s.poller.request_seen(now));
+    match port.frame(id, frame.data()) {
+        Heard::Request => shared::with(|s| s.poller.request_seen(now)),
+        Heard::CarFrame => report_refusal(frame),
+        Heard::Nothing => {}
     }
 }
 
@@ -226,17 +220,6 @@ fn due(next: &mut u64, period_ms: u64, now: u64) -> bool {
     }
     *next = if *next + period_ms > now { *next + period_ms } else { now + period_ms };
     true
-}
-
-/// Sends `frame` and waits until it's out, for up to [`SEND_TIMEOUT`].
-async fn send(bus: &mut Twai<'_, Async>, frame: &EspTwaiFrame) -> Result<(), &'static str> {
-    match with_timeout(SEND_TIMEOUT, bus.transmit_async(frame)).await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(EspTwaiError::TransmissionAborted)) => Err("aborted after bus errors"),
-        Ok(Err(EspTwaiError::BusOff)) => Err("bus-off"),
-        Ok(Err(_)) => Err("transmit error"),
-        Err(_) => Err("not sent within 10 ms"),
-    }
 }
 
 /// Logs the port's progress towards sending. Its coming up and its refusal are

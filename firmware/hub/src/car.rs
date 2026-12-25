@@ -69,14 +69,13 @@ use esp_hal::{
     twai::{self, EspTwaiError, EspTwaiFrame, StandardId, TwaiMode},
 };
 use gauge_core::{
-    can,
     hub::{self, PollState},
     link, obd,
 };
 use log::{info, warn};
 
 use crate::{
-    controller::{release, start},
+    controller::{release, send, start},
     shared,
 };
 
@@ -195,17 +194,13 @@ pub async fn car_task(mut twai: TWAI0<'static>, rx: GPIO22<'static>, tx: GPIO21<
             }
             // The poller stops polling after a failure, so the next pass goes
             // back to listen-only.
-            let reason = match with_timeout(SEND_TIMEOUT, bus.transmit_async(&request)).await {
-                Ok(Ok(())) => {
+            match send(&mut bus, &request, SEND_TIMEOUT).await {
+                Ok(()) => {
                     shared::with(|s| s.stats.requests_sent += 1);
                     break;
                 }
-                Ok(Err(EspTwaiError::TransmissionAborted)) => "aborted, no acknowledgment",
-                Ok(Err(EspTwaiError::BusOff)) => "bus-off",
-                Ok(Err(_)) => "transmit error",
-                Err(_) => "not sent within 50 ms",
-            };
-            transmit_failed(reason);
+                Err(why) => transmit_failed(why),
+            }
         }
     }
 }
@@ -217,15 +212,11 @@ fn receive(frame: &EspTwaiFrame, now: u64) {
         return;
     }
     let (id, data) = (std_id.as_raw(), frame.data());
-    if can::decode_rpm(id, data).is_some() {
-        shared::with(|s| s.poller.rpm_seen(now));
-    }
-    if id == obd::REPLY_ID {
-        shared::with(|s| match s.poller.reply(data, now) {
-            obd::Reply::Mixture { .. } => s.stats.mixture_replies += 1,
-            obd::Reply::Other => s.stats.tester_replies += 1,
-        });
-    }
+    shared::with(|s| match s.poller.car_frame(id, data, now) {
+        Some(obd::Reply::Mixture { .. }) => s.stats.mixture_replies += 1,
+        Some(obd::Reply::Other) => s.stats.tester_replies += 1,
+        None => {}
+    });
     // A new frame, not the received one: `new` always makes a plain transmission
     // request, never self-reception.
     if link::FORWARDED_IDS.contains(&id)

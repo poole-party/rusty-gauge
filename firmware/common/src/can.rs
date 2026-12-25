@@ -148,9 +148,7 @@ fn start<'a>(twai: TWAI0<'a>, rx: AnyPin<'a>, tx: Option<AnyPin<'a>>) -> Twai<'a
     // Each part of the dual filter passes one group of frames (data frames
     // only), under a mask that ignores the bits where the group differs.
     let id = |raw| StandardId::new(raw).expect("11-bit id");
-    let [g1, g2] = can::FILTER_GROUPS;
-    let (code1, mask1) = can::group_filter(g1);
-    let (code2, mask2) = can::group_filter(g2);
+    let [(code1, mask1), (code2, mask2)] = can::FILTER_GROUPS.map(can::group_filter);
     config.set_filter(DualStandardFilter::new_from_code_mask(
         id(code1),
         id(mask1),
@@ -371,8 +369,7 @@ pub async fn can_task(mut pins: CanPins) {
             // Only a transmitter's errors count towards bus-off, so this
             // display's requests are failing. The link now says to stop, and
             // the listen-only rebuild below resets the controller.
-            link.transmit_failed();
-            warn!("CAN: transmit failed; is the transceiver's D wired to {}?", pins.tx_name);
+            transmit_failed(&mut link, pins.tx_name);
         }
 
         // Settle the mode for this wake, then send the request if one is due.
@@ -408,13 +405,16 @@ pub async fn can_task(mut pins: CanPins) {
                 // SEND_TIMEOUT. The link now says to stop, so the next pass
                 // goes back to listen-only, which also drops a frame still
                 // waiting to go.
-                Ok(Err(_)) | Err(_) => {
-                    link.transmit_failed();
-                    warn!("CAN: transmit failed; is the transceiver's D wired to {}?", pins.tx_name);
-                }
+                Ok(Err(_)) | Err(_) => transmit_failed(&mut link, pins.tx_name),
             }
         }
     }
+}
+
+/// Tells the link a request failed, which stops requests (see the module doc).
+fn transmit_failed(link: &mut DisplayLink, tx_name: &str) {
+    link.transmit_failed();
+    warn!("CAN: transmit failed; is the transceiver's D wired to {tx_name}?");
 }
 
 /// Logs what the link reports, except the car lock ([`report_car_frame`]).

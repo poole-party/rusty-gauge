@@ -49,7 +49,6 @@ const BADGE_CY: f32 = NAME_BASELINE as f32 + BADGE_GAP + BADGE_R;
 /// The shift dots sit in the gap at the bottom of the dial, on the blocks'
 /// ring, three each side of 6 o'clock: each dot's angle from it, left to right.
 const DOT_DEG: [f32; DOTS] = [36.0, 24.0, 12.0, -12.0, -24.0, -36.0];
-const DOT_RING_R: f32 = 0.5 * (dial::BLOCK_R_IN + dial::BLOCK_R_OUT);
 const DOT_R: f32 = px(10.0);
 /// Changed segments are redrawn in arcs of at most this many, each its own
 /// rectangle. Neighboring segments' boxes overlap, so merging every changed
@@ -155,12 +154,11 @@ impl Renderer {
 
             let mid = rad(dial::boundary_deg(i) + dial::SEG_DEG / 2.0);
             let half = rad(dial::BLOCK_DEG / 2.0);
-            let r_mid = 0.5 * (dial::BLOCK_R_IN + dial::BLOCK_R_OUT);
             let half_h = 0.5 * (dial::BLOCK_R_OUT - dial::BLOCK_R_IN);
             let rect = sector_bounds(dial::BLOCK_R_IN - 1.0, dial::BLOCK_R_OUT + 1.0, mid - half, mid + half);
             blocks.push(Mask::from_sdf(rect, |x, y| {
                 let (rho, th) = polar(x, y, CX, CY);
-                raster::sdf_block(rho, th, r_mid, half_h, mid, half, dial::BLOCK_CORNER)
+                raster::sdf_block(rho, th, dial::BLOCK_R_MID, half_h, mid, half, dial::BLOCK_CORNER)
             }));
         }
         let dots = core::array::from_fn(|i| {
@@ -201,23 +199,22 @@ impl Renderer {
                 let mut regions = Rects::EMPTY;
                 for i in 0..DOTS {
                     if old.dot(i) != view.dot(i) {
-                        regions.add(self.dots[i].rect);
+                        regions.push(self.dots[i].rect);
                     }
                 }
                 if old.readout != view.readout {
-                    regions.add(readout_rect(&old.readout).union(&readout_rect(&view.readout)));
+                    regions.push(readout_rect(&old.readout).union(&readout_rect(&view.readout)));
                 }
                 if old.demo != view.demo {
-                    regions.add(badge_rect());
+                    regions.push(badge_rect());
                 }
-                // The segments last, pushed in arcs of up to `ARC` (see
-                // `Rects::push`): runs of changed segments, split where they
-                // reach that length.
+                // The segments in arcs of up to `ARC`: runs of changed segments,
+                // split where they reach that length.
                 let (mut arc, mut len) = (Rect::EMPTY, 0);
                 for i in 0..dial::SEGMENTS {
                     let changed = old.segment(spec, i) != view.segment(spec, i);
                     if changed {
-                        arc = arc.union(&self.slices[i].rect.union(&self.blocks[i].rect));
+                        arc = arc.union(&self.segment_rect(i));
                         len += 1;
                     }
                     if len > 0 && (!changed || len == ARC || i + 1 == dial::SEGMENTS) {
@@ -225,8 +222,8 @@ impl Renderer {
                         (arc, len) = (Rect::EMPTY, 0);
                     }
                 }
-                // Composed after merging, so overlapping regions are built once;
-                // where the segments' arcs overlap, twice.
+                // Only the arcs overlap, each its neighbor, and those pixels are
+                // built twice.
                 for &r in regions.as_slice() {
                     self.compose(cv, spec, &view, r);
                 }
@@ -235,6 +232,11 @@ impl Renderer {
         };
         self.shown = Some(view);
         dirty
+    }
+
+    /// The box segment `i` draws into, its slice of track and its block.
+    fn segment_rect(&self, i: usize) -> Rect {
+        self.slices[i].rect.union(&self.blocks[i].rect)
     }
 
     /// Rebuilds `clip` from the face plus the dynamic content of `view`.
@@ -251,7 +253,7 @@ impl Renderer {
             // reaches, so the pixels are what lighting them all would give.
             cv.copy_rect_from(self.warning_face, clip);
             for i in (0..dial::SEGMENTS).filter(|&i| color(i) != Some(color::RED)) {
-                let r = self.slices[i].rect.union(&self.blocks[i].rect).intersect(&clip);
+                let r = self.segment_rect(i).intersect(&clip);
                 if !r.is_empty() {
                     cv.copy_rect_from(self.face, r);
                     draw_ring(cv, &self.slices, &self.blocks, 0..dial::SEGMENTS, color, r);
@@ -328,8 +330,13 @@ fn cut_track(cv: &mut Canvas, slices: &[Mask], lit: Range<usize>, clip: Rect) {
 
 /// The center of shift dot `i`.
 fn dot_center(i: usize) -> (f32, f32) {
-    let a = rad(180.0 + DOT_DEG[i]);
-    (CX + DOT_RING_R * libm::sinf(a), CY - DOT_RING_R * libm::cosf(a))
+    block_ring_point(180.0 + DOT_DEG[i])
+}
+
+/// The point on the middle of the blocks' ring at dial angle `deg`.
+fn block_ring_point(deg: f32) -> (f32, f32) {
+    let a = rad(deg);
+    (CX + dial::BLOCK_R_MID * libm::sinf(a), CY - dial::BLOCK_R_MID * libm::cosf(a))
 }
 
 /// What `pixels` shows at each shift dot's center, left to right.
@@ -344,9 +351,8 @@ pub(crate) fn dots_at(pixels: &[Color]) -> [Color; DOTS] {
 /// What `pixels` shows at the center of segment `i`'s block.
 #[cfg(test)]
 pub(crate) fn segment_at(pixels: &[Color], i: usize) -> Color {
-    let a = rad(dial::boundary_deg(i) + dial::SEG_DEG / 2.0);
-    let r = 0.5 * (dial::BLOCK_R_IN + dial::BLOCK_R_OUT);
-    pixels[(CY - r * libm::cosf(a)) as usize * WIDTH + (CX + r * libm::sinf(a)) as usize]
+    let (x, y) = block_ring_point(dial::boundary_deg(i) + dial::SEG_DEG / 2.0);
+    pixels[y as usize * WIDTH + x as usize]
 }
 
 /// The box a disc of radius `r` centered on `(cx, cy)` draws into.

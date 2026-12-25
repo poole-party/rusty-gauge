@@ -30,10 +30,6 @@ pub struct LeanWarning {
 }
 
 impl LeanWarning {
-    pub const fn new() -> Self {
-        Self { last_ms: None }
-    }
-
     /// Whether the warning is on at `now_ms`, given the readings of this frame.
     pub fn update(&mut self, afr: Option<f32>, boost_psi: Option<f32>, now_ms: u64) -> bool {
         if let (Some(afr), Some(boost)) = (afr, boost_psi)
@@ -59,9 +55,9 @@ mod tests {
 
     #[test]
     fn the_warning_needs_a_lean_mixture_and_boost() {
-        let mut w = LeanWarning::new();
+        let mut w = LeanWarning::default();
         assert!(w.update(Some(12.8), Some(5.0), 0));
-        let mut w = LeanWarning::new();
+        let mut w = LeanWarning::default();
         assert!(!w.update(Some(12.0), Some(5.0), 0)); // above 12.0, not at it
         assert!(!w.update(Some(12.8), Some(1.0), 0)); // above 1.0 psi, not at it
         assert!(!w.update(None, Some(5.0), 0));
@@ -70,7 +66,7 @@ mod tests {
 
     #[test]
     fn the_warning_holds_500_ms_after_the_condition_clears() {
-        let mut w = LeanWarning::new();
+        let mut w = LeanWarning::default();
         assert!(w.update(Some(12.8), Some(5.0), 1_000));
         assert!(w.update(Some(11.5), Some(5.0), 1_100));
         assert!(w.update(None, None, 1_499));

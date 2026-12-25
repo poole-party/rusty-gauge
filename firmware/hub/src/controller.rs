@@ -1,10 +1,11 @@
-//! Starting a TWAI controller and taking its transmit pin off it, the same way
-//! on both of the hub's buses.
+//! Starting a TWAI controller, sending on it and taking its transmit pin off it,
+//! the same way on both of the hub's buses.
 
+use embassy_time::{Duration, with_timeout};
 use esp_hal::{
     Async,
     gpio::{AnyPin, Flex, Input, InputConfig, NoPin, Pull},
-    twai::{BaudRate, Instance, StandardId, Twai, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
+    twai::{BaudRate, EspTwaiError, EspTwaiFrame, Instance, StandardId, Twai, TwaiConfiguration, TwaiMode, filter::DualStandardFilter},
 };
 use gauge_core::can;
 
@@ -54,4 +55,16 @@ pub fn release(tx: &mut AnyPin<'_>) {
     // `Flex::new` turns the output off before anything else.
     Flex::new(tx.reborrow()).set_high();
     let _ = Input::new(tx.reborrow(), InputConfig::default().with_pull(Pull::Up));
+}
+
+/// Sends `frame` and waits until it's out, for up to `timeout`. An error says
+/// why it failed, for the log.
+pub async fn send(bus: &mut Twai<'_, Async>, frame: &EspTwaiFrame, timeout: Duration) -> Result<(), &'static str> {
+    match with_timeout(timeout, bus.transmit_async(frame)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(EspTwaiError::TransmissionAborted)) => Err("aborted after a bus error"),
+        Ok(Err(EspTwaiError::BusOff)) => Err("bus-off"),
+        Ok(Err(_)) => Err("transmit error"),
+        Err(_) => Err("not sent in time"),
+    }
 }

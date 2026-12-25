@@ -16,7 +16,7 @@ import sys
 import time
 
 import frames
-from adapter import fmt, listen_first
+from adapter import listen_first, receive, send
 
 REQUEST_WINDOW_S = 0.3
 GAP_EVERY_S = 10.0
@@ -48,32 +48,30 @@ def main():
         while True:
             now = time.monotonic()
             gap = args.gap_ms > 0 and (now - t0) % GAP_EVERY_S < args.gap_ms / 1000.0 and now - t0 >= GAP_EVERY_S
+            asking = last_request is not None and now - last_request <= REQUEST_WINDOW_S
             if gap:
                 next_hb = max(next_hb, now)
                 next_eng = max(next_eng, now)
             else:
                 if now >= next_hb:
-                    polling = last_request is not None and now - last_request <= REQUEST_WINDOW_S
-                    hb = bytearray(frames.heartbeat(counter, 0x01 | (0x02 if polling else 0)))
+                    hb = bytearray(frames.heartbeat(counter, 0x01 | (0x02 if asking else 0)))
                     if args.bad_magic:
                         hb[0:2] = b"XX"
                     hb[2] = args.version & 0xFF
-                    bus.send(can.Message(arbitration_id=frames.HEARTBEAT_ID, data=bytes(hb), is_extended_id=False))
+                    send(bus, frames.HEARTBEAT_ID, bytes(hb))
                     counter = (counter + 1) & 0xFF
                     next_hb = max(next_hb + 0.100, now - 0.100)
                 if now >= next_eng:
-                    afr = 14.7 if last_request is not None and now - last_request <= REQUEST_WINDOW_S else None
-                    bus.send(can.Message(arbitration_id=frames.ENGINE_ID, data=frames.engine(212.0, afr), is_extended_id=False))
+                    send(bus, frames.ENGINE_ID, frames.engine(212.0, 14.7 if asking else None))
                     next_eng = max(next_eng + 0.050, now - 0.050)
                 if car_id_at is not None and now >= car_id_at:
-                    bus.send(can.Message(arbitration_id=frames.CAR_FOREIGN_ID, data=bytes(8), is_extended_id=False))
+                    send(bus, frames.CAR_FOREIGN_ID, bytes(8))
                     print("sent one 0x200 car frame")
                     car_id_at = None
-            due = min(next_hb, next_eng)
-            msg = bus.recv(timeout=max(0.0, min(0.01, due - time.monotonic())))
-            if msg is None or msg.is_error_frame or msg.is_rx is False:
+            due = now + 0.01 if gap else min(next_hb, next_eng)
+            msg = receive(bus, due, t0)
+            if msg is None:
                 continue
-            print(f"{time.monotonic() - t0:8.3f} rx {fmt(msg)}")
             if msg.arbitration_id == frames.REQUEST_ID and bytes(msg.data) == frames.REQUEST:
                 last_request = time.monotonic()
             else:

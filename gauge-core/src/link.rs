@@ -68,40 +68,16 @@ pub fn allowed_on_display_bus(id: u16) -> bool {
 // ---------------------------------------------------------------------------
 // The frames.
 
-/// The hub's heartbeat.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Heartbeat {
-    pub counter: u8,
-    pub status: u8,
+/// The hub's heartbeat. The displays read only its version; the counter and the status are for logs.
+pub const fn heartbeat(counter: u8, status: u8) -> [u8; 8] {
+    [MAGIC[0], MAGIC[1], VERSION, counter, status, 0, 0, 0]
 }
 
-/// Why a frame on [`HEARTBEAT_ID`] isn't a valid heartbeat.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BadHeartbeat {
-    /// Fewer than 8 bytes.
-    Length,
-    /// The first two bytes aren't [`MAGIC`].
-    Magic,
-    /// The hub speaks another protocol version.
-    Version(u8),
-}
-
-impl Heartbeat {
-    pub const fn encode(&self) -> [u8; 8] {
-        [MAGIC[0], MAGIC[1], VERSION, self.counter, self.status, 0, 0, 0]
-    }
-
-    /// Reads the first 8 bytes of `data`.
-    pub fn decode(data: &[u8]) -> Result<Heartbeat, BadHeartbeat> {
-        let &[m0, m1, version, counter, status, _, _, _, ..] = data else { return Err(BadHeartbeat::Length) };
-        if [m0, m1] != MAGIC {
-            return Err(BadHeartbeat::Magic);
-        }
-        if version != VERSION {
-            return Err(BadHeartbeat::Version(version));
-        }
-        Ok(Heartbeat { counter, status })
-    }
+/// The protocol version of a frame on [`HEARTBEAT_ID`], or `None` if it isn't a heartbeat: under
+/// 8 bytes, or not starting with [`MAGIC`].
+fn heartbeat_version(data: &[u8]) -> Option<u8> {
+    let &[m0, m1, version, _, _, _, _, _, ..] = data else { return None };
+    ([m0, m1] == MAGIC).then_some(version)
 }
 
 /// The hub's engine readings, each `None` for no reading.
@@ -132,8 +108,11 @@ impl EngineFrame {
         [o0, o1, a0, a1, 0xFF, 0xFF, 0xFF, 0xFF]
     }
 
-    /// Reads the first 8 bytes of `data`.
-    pub fn decode(data: &[u8]) -> Option<EngineFrame> {
+    /// Reads the first 8 bytes of `data`, if `id` is this frame's.
+    pub fn decode(id: u16, data: &[u8]) -> Option<EngineFrame> {
+        if id != ENGINE_ID {
+            return None;
+        }
         let &[o0, o1, a0, a1, _, _, _, _, ..] = data else { return None };
         let oil = i16::from_be_bytes([o0, o1]);
         let afr = u16::from_be_bytes([a0, a1]);
@@ -149,18 +128,12 @@ impl EngineFrame {
 
 /// Oil temperature in °F from the hub's engine frame, if `id` is that frame and the field has a reading.
 pub fn decode_oil_temp_f(id: u16, data: &[u8]) -> Option<f32> {
-    if id != ENGINE_ID {
-        return None;
-    }
-    EngineFrame::decode(data)?.oil_temp_f
+    EngineFrame::decode(id, data)?.oil_temp_f
 }
 
 /// Air-fuel ratio from the hub's engine frame, if `id` is that frame and the field has a reading.
 pub fn decode_afr(id: u16, data: &[u8]) -> Option<f32> {
-    if id != ENGINE_ID {
-        return None;
-    }
-    EngineFrame::decode(data)?.afr
+    EngineFrame::decode(id, data)?.afr
 }
 
 // ---------------------------------------------------------------------------
@@ -250,8 +223,8 @@ impl DisplayLink {
         if id != HEARTBEAT_ID {
             return Event::None;
         }
-        match Heartbeat::decode(data) {
-            Ok(_) => {
+        match heartbeat_version(data) {
+            Some(VERSION) => {
                 let in_a_row = now_ms >= self.last_heartbeat_ms && now_ms - self.last_heartbeat_ms <= HEARTBEAT_GAP_MS;
                 self.last_heartbeat_ms = now_ms;
                 // A failure before this heartbeat happened with the hub there to acknowledge it.
@@ -264,7 +237,7 @@ impl DisplayLink {
                 }
                 Event::None
             }
-            Err(BadHeartbeat::Version(v)) => {
+            Some(v) => {
                 let was = self.drop_hub();
                 if !self.version_reported {
                     self.version_reported = true;
@@ -275,7 +248,7 @@ impl DisplayLink {
                     Event::None
                 }
             }
-            Err(_) => {
+            None => {
                 self.streak = 0;
                 Event::None
             }
@@ -350,25 +323,25 @@ mod tests {
 
     #[test]
     fn heartbeat_bytes() {
-        assert_eq!(Heartbeat { counter: 5, status: 0x03 }.encode(), [0x52, 0x47, 0x01, 0x05, 0x03, 0, 0, 0]);
-        assert_eq!(Heartbeat::decode(&[0x52, 0x47, 0x01, 0xFF, 0x00, 0, 0, 0]), Ok(Heartbeat { counter: 0xFF, status: 0 }));
-        assert_eq!(Heartbeat::decode(&[0x52, 0x47, 0x01, 0, 0, 0, 0]), Err(BadHeartbeat::Length));
-        assert_eq!(Heartbeat::decode(&[0x52, 0x48, 0x01, 0, 0, 0, 0, 0]), Err(BadHeartbeat::Magic));
-        assert_eq!(Heartbeat::decode(&[0x52, 0x47, 0x02, 0, 0, 0, 0, 0]), Err(BadHeartbeat::Version(2)));
+        assert_eq!(heartbeat(5, 0x03), [0x52, 0x47, 0x01, 0x05, 0x03, 0, 0, 0]);
+        assert_eq!(heartbeat_version(&[0x52, 0x47, 0x01, 0xFF, 0x00, 0, 0, 0]), Some(1));
+        assert_eq!(heartbeat_version(&V2), Some(2));
+        assert_eq!(heartbeat_version(&[0x52, 0x47, 0x01, 0, 0, 0, 0]), None); // 7 bytes
+        assert_eq!(heartbeat_version(&[0x52, 0x48, 0x01, 0, 0, 0, 0, 0]), None); // the wrong magic
     }
 
     #[test]
     fn engine_frame_bytes() {
         let f = EngineFrame { oil_temp_f: Some(212.0), afr: Some(14.7) };
         assert_eq!(f.encode(), [0x08, 0x48, 0x05, 0xBE, 0xFF, 0xFF, 0xFF, 0xFF]);
-        assert_eq!(EngineFrame::decode(&f.encode()), Some(f));
-        assert_eq!(EngineFrame::decode(&[0x08, 0x48, 0x05, 0xBE, 0xFF, 0xFF, 0xFF]), None); // 7 bytes
+        assert_eq!(EngineFrame::decode(ENGINE_ID, &f.encode()), Some(f));
+        assert_eq!(EngineFrame::decode(ENGINE_ID, &[0x08, 0x48, 0x05, 0xBE, 0xFF, 0xFF, 0xFF]), None); // 7 bytes
     }
 
     #[test]
     fn engine_frame_round_trips_negative_and_missing() {
         for (oil, afr) in [(Some(-20.5), None), (None, Some(29.4)), (None, None), (Some(-40.0), Some(10.06))] {
-            let back = EngineFrame::decode(&EngineFrame { oil_temp_f: oil, afr }.encode()).unwrap();
+            let back = EngineFrame::decode(ENGINE_ID, &EngineFrame { oil_temp_f: oil, afr }.encode()).unwrap();
             assert_eq!(back.oil_temp_f.map(|v| (v * 10.0).round()), oil.map(|v| (v * 10.0).round()));
             assert_eq!(back.afr.map(|v| (v * 100.0).round()), afr.map(|v| (v * 100.0).round()));
         }
@@ -402,10 +375,21 @@ mod tests {
         assert_eq!(decode_oil_temp_f(0x604, &frame), None);
     }
 
-    const HB: [u8; 8] = Heartbeat { counter: 0, status: 0 }.encode();
+    const HB: [u8; 8] = heartbeat(0, 0);
+
+    /// A heartbeat of another protocol version.
+    const V2: [u8; 8] = [0x52, 0x47, 0x02, 0, 0, 0, 0, 0];
 
     fn hb(l: &mut DisplayLink, t: u64) -> Event {
         l.receive(Some(HEARTBEAT_ID), &HB, t)
+    }
+
+    /// A link that has just found the hub, from heartbeats at `t0`, `t0` + 100 and `t0` + 200.
+    fn found(t0: u64) -> DisplayLink {
+        let mut l = DisplayLink::new();
+        for t in [0, 100, 200] { hb(&mut l, t0 + t); }
+        assert!(l.hub_present());
+        l
     }
 
     /// The start of the transmit tests' timelines: the end of the power-up hold.
@@ -432,8 +416,7 @@ mod tests {
 
     #[test]
     fn a_gap_over_300_ms_keeps_a_present_hub_present() {
-        let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        let mut l = found(T0);
         assert_eq!(l.tick(T0 + 599), Event::None);
         assert_eq!(hb(&mut l, T0 + 600), Event::None); // 400 ms gap
         assert!(l.hub_present() && l.transmitting(true, T0 + 600));
@@ -445,21 +428,20 @@ mod tests {
     }
 
     #[test]
-    fn a_later_wrong_version_reports_a_present_hub_lost() {
-        let mut l = DisplayLink::new();
-        let v2 = [0x52, 0x47, 0x02, 0, 0, 0, 0, 0];
-        for t in [0, 100, 200] { hb(&mut l, t); }
-        assert_eq!(l.receive(Some(HEARTBEAT_ID), &v2, 300), Event::WrongVersion(2));
+    fn another_protocol_version_counts_as_absent_and_is_reported_once() {
+        let mut l = found(0);
+        assert_eq!(l.receive(Some(HEARTBEAT_ID), &V2, 300), Event::WrongVersion(2));
+        assert!(!l.hub_present());
         for t in [400, 500, 600] { hb(&mut l, t); }
         assert!(l.hub_present());
-        assert_eq!(l.receive(Some(HEARTBEAT_ID), &v2, 700), Event::HubLost);
+        assert_eq!(l.receive(Some(HEARTBEAT_ID), &V2, 700), Event::HubLost); // later, only a present hub's loss
         assert!(!l.hub_present());
+        assert_eq!(l.receive(Some(HEARTBEAT_ID), &V2, 800), Event::None);
     }
 
     #[test]
     fn the_hub_is_lost_after_1_s_without_a_heartbeat() {
-        let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, t); }
+        let mut l = found(0);
         assert_eq!(l.tick(1_199), Event::None);
         assert_eq!(l.tick(1_200), Event::HubLost);
         assert!(!l.hub_present());
@@ -493,28 +475,17 @@ mod tests {
     }
 
     #[test]
-    fn another_protocol_version_counts_as_absent_and_is_reported_once() {
-        let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, t); }
-        let v2 = [0x52, 0x47, 0x02, 0, 0, 0, 0, 0];
-        assert_eq!(l.receive(Some(HEARTBEAT_ID), &v2, 300), Event::WrongVersion(2));
-        assert!(!l.hub_present());
-        assert_eq!(l.receive(Some(HEARTBEAT_ID), &v2, 400), Event::None);
-    }
-
-    #[test]
     fn counter_wrap_and_status_bits_dont_matter() {
         let mut l = DisplayLink::new();
         for (t, counter, status) in [(0, 254, 0x00), (100, 255, 0x03), (200, 0, 0xFF)] {
-            l.receive(Some(HEARTBEAT_ID), &Heartbeat { counter, status }.encode(), t);
+            l.receive(Some(HEARTBEAT_ID), &heartbeat(counter, status), t);
         }
         assert!(l.hub_present());
     }
 
     #[test]
     fn a_foreign_id_locks_out_transmitting_for_good() {
-        let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        let mut l = found(T0);
         assert_eq!(l.receive(Some(0x200), &[0; 8], T0 + 250), Event::CarFramesSeen);
         assert_eq!(l.receive(Some(0x4FE), &[0; 8], T0 + 260), Event::None); // reported once
         // Not opened by the gauge leaving, nor by the hub going missing (which clears a failure)
@@ -531,8 +502,7 @@ mod tests {
     fn a_foreign_id_stops_requests_already_going_out() {
         // `None` is an extended or remote frame.
         for id in [Some(0x340), None] {
-            let mut l = DisplayLink::new();
-            for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+            let mut l = found(T0);
             assert!(l.transmitting(true, T0 + 200) && l.request_due(T0 + 200));
             assert_eq!(l.receive(id, &[0; 8], T0 + 210), Event::CarFramesSeen);
             assert!(!l.request_due(T0 + 400));
@@ -550,8 +520,7 @@ mod tests {
 
     #[test]
     fn requests_go_out_every_100_ms_while_transmitting() {
-        let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        let mut l = found(T0);
         assert!(l.transmitting(true, T0 + 200));
         assert!(l.request_due(T0 + 200));
         assert!(!l.request_due(T0 + 299));
@@ -560,8 +529,7 @@ mod tests {
 
     #[test]
     fn a_failure_with_heartbeats_after_it_clears_only_when_the_gauge_leaves() {
-        let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        let mut l = found(T0);
         assert!(l.transmitting(true, T0 + 200));
         l.transmit_failed();
         assert!(!l.transmitting(true, T0 + 200));
@@ -576,8 +544,7 @@ mod tests {
     #[test]
     fn a_failure_after_the_last_heartbeat_clears_when_the_hub_is_lost() {
         // The hub reboots while this display asks: its next request goes unacknowledged.
-        let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        let mut l = found(T0);
         assert!(l.transmitting(true, T0 + 200) && l.request_due(T0 + 200));
         assert!(l.request_due(T0 + 300));
         l.transmit_failed();
@@ -601,12 +568,10 @@ mod tests {
     #[test]
     fn a_wrong_version_dropping_the_hub_clears_a_failure_after_its_last_heartbeat_too() {
         // A hub reflashed with another protocol version: it went missing, then came back unusable.
-        let v2 = [0x52, 0x47, 0x02, 0, 0, 0, 0, 0];
-        let mut l = DisplayLink::new();
-        for t in [0, 100, 200] { hb(&mut l, T0 + t); }
+        let mut l = found(T0);
         assert!(l.transmitting(true, T0 + 200));
         l.transmit_failed();
-        assert_eq!(l.receive(Some(HEARTBEAT_ID), &v2, T0 + 900), Event::WrongVersion(2));
+        assert_eq!(l.receive(Some(HEARTBEAT_ID), &V2, T0 + 900), Event::WrongVersion(2));
         assert!(!l.transmitting(true, T0 + 900) && !l.request_due(T0 + 900)); // no hub, no requests
         for t in [1_000, 1_100, 1_200] { hb(&mut l, T0 + t); }
         assert!(l.transmitting(true, T0 + 1_200));

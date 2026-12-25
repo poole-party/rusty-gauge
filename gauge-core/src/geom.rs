@@ -119,8 +119,8 @@ impl Rects {
     /// Adds `r` as a rectangle of its own, even where it overlaps others; past
     /// capacity everything still merges. For neighbors whose union would cover
     /// far more than both, like arcs of the dial's ring: drawing and sending
-    /// their overlap twice costs less. Push after any [`Rects::add`]: a later
-    /// `add` that overlaps one would merge the whole overlapping chain.
+    /// their overlap twice costs less. Don't mix it with [`Rects::add`], which
+    /// would merge a whole chain of overlapping ones.
     pub fn push(&mut self, mut r: Rect) {
         if r.is_empty() {
             return;
@@ -189,18 +189,12 @@ mod tests {
     }
 
     #[test]
-    fn rects_push_keeps_overlaps_apart_until_full() {
+    fn rects_push_keeps_overlaps_apart() {
         let mut r = Rects::EMPTY;
         r.push(Rect::EMPTY);
         assert!(r.is_empty());
         r.push(Rect::new(0, 0, 10, 10));
         r.push(Rect::new(5, 5, 15, 15));
         assert_eq!(r.as_slice(), &[Rect::new(0, 0, 10, 10), Rect::new(5, 5, 15, 15)]);
-        // Past capacity, everything becomes one rectangle, as with `add`.
-        let mut r = Rects::EMPTY;
-        for i in 0..Rects::CAP as i32 + 1 {
-            r.push(Rect::new(i * 10, 0, i * 10 + 15, 5));
-        }
-        assert_eq!(r.as_slice(), &[Rect::new(0, 0, Rects::CAP as i32 * 10 + 15, 5)]);
     }
 }

@@ -169,7 +169,7 @@ impl App {
             last_tap_ms: None,
             demo: false,
             demo_start_ms: 0,
-            lean: LeanWarning::new(),
+            lean: LeanWarning::default(),
             screen: Screen::Gauge,
             backdrop,
             labels: menu::Labels::new(),

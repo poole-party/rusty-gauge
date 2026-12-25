@@ -16,7 +16,7 @@ import sys
 import time
 
 import frames
-from adapter import fmt, listen_first
+from adapter import listen_first, receive, send
 
 SWEEP_S = 30.0
 
@@ -64,18 +64,15 @@ def main():
             if not args.engine_silent:
                 for i, (cid, period, build) in enumerate(schedule):
                     if now >= next_at[i]:
-                        bus.send(can.Message(arbitration_id=cid, data=build(now - t0), is_extended_id=False))
+                        send(bus, cid, build(now - t0))
                         next_at[i] = max(next_at[i] + period, now - period)
             due = min(next_at) if not args.engine_silent else now + 0.05
-            msg = bus.recv(timeout=max(0.0, min(0.01, due - time.monotonic())))
-            if msg is None or msg.is_error_frame:
+            msg = receive(bus, due, t0)
+            if msg is None:
                 continue
-            if msg.is_rx is False:
-                continue
-            print(f"{time.monotonic() - t0:8.3f} rx {fmt(msg)}")
             if msg.arbitration_id == frames.OBD_REQUEST_ID and bytes(msg.data) == frames.MIXTURE_REQUEST:
                 if not (args.engine_silent or args.no_mixture):
-                    bus.send(can.Message(arbitration_id=frames.OBD_REPLY_ID, data=frames.OBDB_REPLIES[reply_i], is_extended_id=False))
+                    send(bus, frames.OBD_REPLY_ID, frames.OBDB_REPLIES[reply_i])
                     reply_i = (reply_i + 1) % len(frames.OBDB_REPLIES)
             else:
                 print("          UNEXPECTED: not a mixture request on 0x7E0")

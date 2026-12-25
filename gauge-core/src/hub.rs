@@ -13,7 +13,8 @@
 //!    for over [`REQUEST_HOLD_MS`] and start again, which is the gauge leaving the screen and
 //!    returning.
 //!
-//! While those hold, a request goes out every [`POLL_PERIOD_MS`]. The AFR it yields is valid for
+//! While those hold, a request goes out every [`POLL_PERIOD_MS`], and never sooner after the last,
+//! even when polling stops and starts again in between. The AFR it yields is valid for
 //! [`AFR_TIMEOUT_MS`] after the reply, and only while requests go on.
 //!
 //! **Listening first** ([`DisplayPort`]) guards against the display port being wired to the car's
@@ -135,8 +136,8 @@ impl Poller {
         self.failed = true;
     }
 
-    pub fn state(&mut self, now_ms: u64) -> PollState {
-        let state = if !self.asking(now_ms) {
+    pub fn state(&self, now_ms: u64) -> PollState {
+        if !self.asking(now_ms) {
             PollState::Idle
         } else if !self.rpm_live(now_ms) {
             PollState::Blocked(Why::EngineQuiet)
@@ -146,15 +147,11 @@ impl Poller {
             PollState::Blocked(Why::TransmitFailed)
         } else {
             PollState::Polling
-        };
-        if state != PollState::Polling {
-            self.next_request_ms = None;
         }
-        state
     }
 
-    /// Whether a request should go out now: the first as soon as polling starts, then every
-    /// [`POLL_PERIOD_MS`].
+    /// Whether a request should go out now: every [`POLL_PERIOD_MS`] while polling. The first goes as
+    /// soon as polling starts, unless the last one before the pause was due less than that long ago.
     pub fn request_due(&mut self, now_ms: u64) -> bool {
         if self.state(now_ms) != PollState::Polling {
             return false;
@@ -263,6 +260,24 @@ mod tests {
         assert!(!p.request_due(49));
         assert!(p.request_due(50));
         assert!(!p.request_due(400)); // idle: no request since 0
+    }
+
+    #[test]
+    fn a_quick_restart_keeps_requests_50_ms_apart() {
+        let mut p = Poller::new();
+        p.rpm_seen(0);
+        p.request_seen(0);
+        assert!(p.request_due(295));
+        assert_eq!(p.state(301), PollState::Idle); // the gauge left the screen...
+        p.request_seen(305); // ...and came back
+        assert_eq!(p.state(305), PollState::Polling);
+        assert!(!p.request_due(305) && !p.request_due(344));
+        assert!(p.request_due(345));
+        // After a longer pause the first request goes out at once.
+        p.rpm_seen(700);
+        assert_eq!(p.state(700), PollState::Idle);
+        p.request_seen(700);
+        assert!(p.request_due(700));
     }
 
     #[test]

@@ -1,11 +1,13 @@
 //! The frame loop every board runs once its hardware is up: touch gestures in,
 //! a frame drawn and shown at a steady rate, stats logged every 10 s.
 
+use core::sync::atomic::Ordering;
+
 use embassy_time::{Duration, Instant, Ticker};
 use gauge_core::{HEIGHT, WIDTH, app::App, canvas::Canvas, gauges::GaugeKind, geom::SCREEN, menu::{MenuItem, Page}, render::Renderer, saved::Saved, touch::Gesture};
 use log::{info, warn};
 
-use crate::{panel::Panel, psram::alloc_pixels, sensors, settings::Settings, touch::GESTURES};
+use crate::{can, panel::Panel, psram::alloc_pixels, sensors, settings::Settings, touch::GESTURES};
 
 /// UI frame rate.
 const FPS: u64 = 30;
@@ -28,7 +30,7 @@ pub async fn run(panel: &mut impl Panel, mut settings: Settings, saved: Saved, o
     let start_gauge = saved.active.unwrap_or(GaugeKind::OilTemp);
     let shift_show = saved.shift_show.unwrap_or_default();
     info!("starting on {start_gauge:?}, hot swap {:?}, shift show {shift_show:?}", saved.hot_swap);
-    let mut renderer = Renderer::new(alloc_pixels());
+    let mut renderer = Renderer::new(alloc_pixels(), alloc_pixels());
     let mut app = App::new(start_gauge, saved.hot_swap, shift_show, alloc_pixels());
     if opts.boot_demo {
         app.set_demo(true, Instant::now().as_millis());
@@ -70,6 +72,8 @@ pub async fn run(panel: &mut impl Panel, mut settings: Settings, saved: Saved, o
         let started = Instant::now();
         let dirty = app.frame(now, &readings, &mut renderer, &mut Canvas::new(panel.back_pixels(), WIDTH, HEIGHT));
         let render_time = started.elapsed();
+        // For the CAN task: it asks the hub for the mixture only while this is set.
+        can::MIXTURE_SHOWN.store(app.wants_mixture(), Ordering::Relaxed);
         // On an RGB panel this waits for the next vertical sync (up to one
         // panel frame) to swap buffers; the 1.75" waits for its TE edge.
         panel.present(dirty.as_slice()).await;
@@ -98,11 +102,13 @@ static BENCH: Page = Page {
         MenuItem::PickActive(GaugeKind::OilTemp),
         MenuItem::PickActive(GaugeKind::Coolant),
         MenuItem::PickActive(GaugeKind::IntakeTemp),
+        MenuItem::PickActive(GaugeKind::Mixture),
         MenuItem::PickActive(GaugeKind::Tach),
         MenuItem::PickActive(GaugeKind::Boost),
         MenuItem::PickActive(GaugeKind::OilTemp),
         MenuItem::PickActive(GaugeKind::Coolant),
         MenuItem::PickActive(GaugeKind::IntakeTemp),
+        MenuItem::PickActive(GaugeKind::Mixture),
         MenuItem::PickActive(GaugeKind::Tach),
     ],
 };
@@ -189,7 +195,7 @@ impl FrameStats {
             // log level hides the line: the counters must still reset.
             let panel_stats = panel.stats_since_last();
             info!(
-                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi (MAP {:?}, baro {:?} kPa), {:?} rpm, coolant {:?} °F, intake {:?} °F | render avg {} us, worst {} us | {} full redraws, slowest {} us | {} | loop worst {} us (drawing {} us), {} frames",
+                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi (MAP {:?}, baro {:?} kPa), {:?} rpm, coolant {:?} °F, intake {:?} °F, afr {:?} | render avg {} us, worst {} us | {} full redraws, slowest {} us | {} | loop worst {} us (drawing {} us), {} frames",
                 app.gauge(),
                 value,
                 readings.oil_temp_f,
@@ -199,6 +205,7 @@ impl FrameStats {
                 readings.rpm,
                 readings.coolant_f,
                 readings.intake_f,
+                readings.afr,
                 self.total_us / self.frames.max(1) as u64,
                 self.worst_us,
                 self.full_redraws,

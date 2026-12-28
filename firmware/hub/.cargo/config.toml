@@ -1,0 +1,15 @@
+# The hub: a KLAYERS ESP32-C6-Zero-B. Build and flash from this folder:
+# `cargo run --release`.
+
+[build]
+target = "riscv32imac-unknown-none-elf"
+target-dir = "target"
+
+# GAUGE_PANEL_SIZE is left unset: gauge-core builds its fonts at the default
+# size and the linker drops them, since the hub never draws.
+
+[target.riscv32imac-unknown-none-elf]
+runner = "espflash flash --monitor --chip esp32c6"
+# A target's `rustflags` replaces `build.rustflags` from firmware/.cargo/config.toml,
+# which drops its `-nostartfiles` (an Xtensa link flag).
+rustflags = ["-C", "force-frame-pointers"]

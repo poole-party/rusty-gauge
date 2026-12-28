@@ -90,8 +90,9 @@ impl Rect {
     }
 }
 
-/// A changed area made of a few rectangles that don't overlap. For changes
-/// spread out enough that one bounding rectangle would cover far more.
+/// A changed area made of a few rectangles, merged where they overlap except
+/// those added with [`Rects::push`]. For changes spread out enough that one
+/// bounding rectangle would cover far more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rects {
     rects: [Rect; Rects::CAP],
@@ -99,21 +100,30 @@ pub struct Rects {
 }
 
 impl Rects {
-    /// More rectangles than this merge into their bounding rectangle.
-    pub const CAP: usize = 16;
+    /// More rectangles than this merge into their bounding rectangle. The
+    /// gauge's busiest frame takes 18 (`render::ARC`).
+    pub const CAP: usize = 24;
 
     pub const EMPTY: Rects = Rects { rects: [Rect::EMPTY; Rects::CAP], len: 0 };
 
     /// Adds `r`, merging it with any rectangle it overlaps.
-    pub fn add(&mut self, r: Rect) {
-        if r.is_empty() {
-            return;
-        }
-        let mut r = r;
+    pub fn add(&mut self, mut r: Rect) {
         while let Some(i) = self.as_slice().iter().position(|o| o.intersects(&r)) {
             r = r.union(&self.rects[i]);
             self.len -= 1;
             self.rects[i] = self.rects[self.len];
+        }
+        self.push(r);
+    }
+
+    /// Adds `r` as a rectangle of its own, even where it overlaps others; past
+    /// capacity everything still merges. For neighbors whose union would cover
+    /// far more than both, like arcs of the dial's ring: drawing and sending
+    /// their overlap twice costs less. Don't mix it with [`Rects::add`], which
+    /// would merge a whole chain of overlapping ones.
+    pub fn push(&mut self, mut r: Rect) {
+        if r.is_empty() {
+            return;
         }
         if self.len == Self::CAP {
             r = r.union(&self.bounds());
@@ -176,5 +186,15 @@ mod tests {
             r.add(Rect::new(i * 10, 0, i * 10 + 5, 5));
         }
         assert_eq!(r.as_slice(), &[Rect::new(0, 0, Rects::CAP as i32 * 10 + 5, 5)]);
+    }
+
+    #[test]
+    fn rects_push_keeps_overlaps_apart() {
+        let mut r = Rects::EMPTY;
+        r.push(Rect::EMPTY);
+        assert!(r.is_empty());
+        r.push(Rect::new(0, 0, 10, 10));
+        r.push(Rect::new(5, 5, 15, 15));
+        assert_eq!(r.as_slice(), &[Rect::new(0, 0, 10, 10), Rect::new(5, 5, 15, 15)]);
     }
 }

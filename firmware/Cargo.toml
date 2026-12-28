@@ -1,12 +1,14 @@
-# The ESP32 firmware: a shared library (`common`) and one binary crate per
-# board (`boards/*`). Built separately from the host workspace in the
-# repository root because it targets the ESP32 with the `esp` toolchain.
+# The ESP32 firmware: a shared library (`common`), one binary crate per
+# board (`boards/*`), and the CAN hub (`hub`, an ESP32-C6). Built separately
+# from the host workspace in the repository root because it targets the ESP32
+# with the `esp` toolchain.
 #
 # Build a board from its own folder, e.g. `cd boards/lcd-2-1 && cargo run --release`:
 # its `.cargo/config.toml` sets the target, the flash settings and the panel size.
+# The hub is built the same way, from `hub/`, for the ESP32-C6.
 [workspace]
 resolver = "3"
-members = ["common", "boards/*"]
+members = ["common", "boards/*", "hub"]
 
 [workspace.package]
 edition      = "2024"

@@ -49,8 +49,15 @@ const BADGE_CY: f32 = NAME_BASELINE as f32 + BADGE_GAP + BADGE_R;
 /// The shift dots sit in the gap at the bottom of the dial, on the blocks'
 /// ring, three each side of 6 o'clock: each dot's angle from it, left to right.
 const DOT_DEG: [f32; DOTS] = [36.0, 24.0, 12.0, -12.0, -24.0, -36.0];
-const DOT_RING_R: f32 = 0.5 * (dial::BLOCK_R_IN + dial::BLOCK_R_OUT);
 const DOT_R: f32 = px(10.0);
+/// Changed segments are redrawn in arcs of at most this many, each its own
+/// rectangle. Neighboring segments' boxes overlap, so merging every changed
+/// segment into one (the warning switching recolors all but one) took in the
+/// whole dial, middle included: a frame over budget on the hardware. Shorter
+/// arcs redraw less (82% of the screen as one box; arcs of 4, 3 and 2 take
+/// 32%, 28% and 25%) but need more rectangles: the ten arcs of 3, the six
+/// dots, the readout and the badge fit in `Rects::CAP`.
+const ARC: usize = 3;
 
 /// Everything dynamic on a gauge screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,12 +69,14 @@ pub struct View {
     pub demo: bool,
     /// The shift dots' colors, left to right, where they show.
     pub dots: Option<[Color; DOTS]>,
+    /// Light every segment that isn't lit red.
+    pub warning: bool,
 }
 
 impl View {
     /// A view without the shift dots.
     pub fn new(spec: &GaugeSpec, segment_value: Option<f32>, readout_value: Option<f32>, demo: bool) -> Self {
-        Self { lit: spec.lit(segment_value), readout: spec.format(readout_value), demo, dots: None }
+        Self { lit: spec.lit(segment_value), readout: spec.format(readout_value), demo, dots: None, warning: false }
     }
 
     /// This view with the shift dots in `dots`, or without them.
@@ -75,8 +84,24 @@ impl View {
         Self { dots, ..self }
     }
 
+    /// This view with the warning on or off.
+    pub fn with_warning(self, on: bool) -> Self {
+        Self { warning: on, ..self }
+    }
+
     fn is_lit(&self, i: usize) -> bool {
         (self.lit.0..self.lit.1).contains(&i)
+    }
+
+    /// The color segment `i` shows, or `None` for plain track.
+    fn segment(&self, spec: &GaugeSpec, i: usize) -> Option<Color> {
+        if self.is_lit(i) {
+            Some(spec.segment_color(i))
+        } else if self.warning {
+            Some(color::RED)
+        } else {
+            None
+        }
     }
 
     fn dot(&self, i: usize) -> Option<Color> {
@@ -86,6 +111,11 @@ impl View {
 
 pub struct Renderer {
     face: &'static mut [Color],
+    /// The face under the warning: the whole track cut and every block red,
+    /// drawn with the face. A warning switch copies its ring from here rather
+    /// than cutting and lighting 29 segments: on the 1.75" that frame drew in
+    /// 16.7 ms, and now in about 7.
+    warning_face: &'static mut [Color],
     face_kind: Option<GaugeKind>,
     /// Per segment: the slice of track it covers (to cut the track to black when lit).
     slices: Vec<Mask>,
@@ -98,9 +128,10 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// `face` must hold `WIDTH * HEIGHT` pixels. On the device it lives in PSRAM.
-    pub fn new(face: &'static mut [Color]) -> Self {
-        assert!(face.len() >= WIDTH * HEIGHT);
+    /// `face` and `warning_face` must each hold `WIDTH * HEIGHT` pixels. On the
+    /// device they live in PSRAM.
+    pub fn new(face: &'static mut [Color], warning_face: &'static mut [Color]) -> Self {
+        assert!(face.len() >= WIDTH * HEIGHT && warning_face.len() >= WIDTH * HEIGHT);
         let mut slices = Vec::with_capacity(dial::SEGMENTS);
         let mut blocks = Vec::with_capacity(dial::SEGMENTS);
         for i in 0..dial::SEGMENTS {
@@ -123,25 +154,28 @@ impl Renderer {
 
             let mid = rad(dial::boundary_deg(i) + dial::SEG_DEG / 2.0);
             let half = rad(dial::BLOCK_DEG / 2.0);
-            let r_mid = 0.5 * (dial::BLOCK_R_IN + dial::BLOCK_R_OUT);
             let half_h = 0.5 * (dial::BLOCK_R_OUT - dial::BLOCK_R_IN);
             let rect = sector_bounds(dial::BLOCK_R_IN - 1.0, dial::BLOCK_R_OUT + 1.0, mid - half, mid + half);
             blocks.push(Mask::from_sdf(rect, |x, y| {
                 let (rho, th) = polar(x, y, CX, CY);
-                raster::sdf_block(rho, th, r_mid, half_h, mid, half, dial::BLOCK_CORNER)
+                raster::sdf_block(rho, th, dial::BLOCK_R_MID, half_h, mid, half, dial::BLOCK_CORNER)
             }));
         }
         let dots = core::array::from_fn(|i| {
             let (cx, cy) = dot_center(i);
             Mask::from_sdf(disc_rect(cx, cy, DOT_R), |x, y| raster::sdf_disc(x, y, cx, cy, DOT_R))
         });
-        Self { face, face_kind: None, slices, blocks, dots, shown: None }
+        Self { face, warning_face, face_kind: None, slices, blocks, dots, shown: None }
     }
 
     /// Renders the static face for `spec` unless it is already the current one.
     pub fn prepare(&mut self, spec: &GaugeSpec) {
         if self.face_kind != Some(spec.kind) {
             draw_face(&mut Canvas::new(self.face, WIDTH, HEIGHT), spec);
+            let n = WIDTH * HEIGHT;
+            self.warning_face[..n].copy_from_slice(&self.face[..n]);
+            let all = 0..dial::SEGMENTS;
+            draw_ring(&mut Canvas::new(self.warning_face, WIDTH, HEIGHT), &self.slices, &self.blocks, all, |_| Some(color::RED), SCREEN);
             self.face_kind = Some(spec.kind);
             self.shown = None;
         }
@@ -163,23 +197,33 @@ impl Renderer {
             }
             Some(old) => {
                 let mut regions = Rects::EMPTY;
-                for i in 0..dial::SEGMENTS {
-                    if old.is_lit(i) != view.is_lit(i) {
-                        regions.add(self.slices[i].rect.union(&self.blocks[i].rect));
-                    }
-                }
                 for i in 0..DOTS {
                     if old.dot(i) != view.dot(i) {
-                        regions.add(self.dots[i].rect);
+                        regions.push(self.dots[i].rect);
                     }
                 }
                 if old.readout != view.readout {
-                    regions.add(readout_rect(&old.readout).union(&readout_rect(&view.readout)));
+                    regions.push(readout_rect(&old.readout).union(&readout_rect(&view.readout)));
                 }
                 if old.demo != view.demo {
-                    regions.add(badge_rect());
+                    regions.push(badge_rect());
                 }
-                // Composed after merging, so overlapping regions are built once.
+                // The segments in arcs of up to `ARC`: runs of changed segments,
+                // split where they reach that length.
+                let (mut arc, mut len) = (Rect::EMPTY, 0);
+                for i in 0..dial::SEGMENTS {
+                    let changed = old.segment(spec, i) != view.segment(spec, i);
+                    if changed {
+                        arc = arc.union(&self.segment_rect(i));
+                        len += 1;
+                    }
+                    if len > 0 && (!changed || len == ARC || i + 1 == dial::SEGMENTS) {
+                        regions.push(arc);
+                        (arc, len) = (Rect::EMPTY, 0);
+                    }
+                }
+                // Only the arcs overlap, each its neighbor, and those pixels are
+                // built twice.
                 for &r in regions.as_slice() {
                     self.compose(cv, spec, &view, r);
                 }
@@ -190,20 +234,34 @@ impl Renderer {
         dirty
     }
 
+    /// The box segment `i` draws into, its slice of track and its block.
+    fn segment_rect(&self, i: usize) -> Rect {
+        self.slices[i].rect.union(&self.blocks[i].rect)
+    }
+
     /// Rebuilds `clip` from the face plus the dynamic content of `view`.
     fn compose(&self, cv: &mut Canvas, spec: &GaugeSpec, view: &View, clip: Rect) {
         let clip = clip.intersect(&cv.bounds());
         if clip.is_empty() {
             return;
         }
-        cv.copy_rect_from(self.face, clip);
-        let lit = view.lit.0..view.lit.1;
-        cut_track(cv, &self.slices, lit.clone(), clip);
-        for i in lit {
-            let m = &self.blocks[i];
-            if m.rect.intersects(&clip) {
-                cv.blend_mask(m.rect, &m.data, spec.segment_color(i), clip);
+        let color = |i| view.segment(spec, i);
+        if view.warning {
+            // The warning lights every segment, red unless lit: copy the red
+            // ring, then rebuild from the plain face the box of each segment
+            // showing another color. Outside those boxes no other color
+            // reaches, so the pixels are what lighting them all would give.
+            cv.copy_rect_from(self.warning_face, clip);
+            for i in (0..dial::SEGMENTS).filter(|&i| color(i) != Some(color::RED)) {
+                let r = self.segment_rect(i).intersect(&clip);
+                if !r.is_empty() {
+                    cv.copy_rect_from(self.face, r);
+                    draw_ring(cv, &self.slices, &self.blocks, 0..dial::SEGMENTS, color, r);
+                }
             }
+        } else {
+            cv.copy_rect_from(self.face, clip);
+            draw_ring(cv, &self.slices, &self.blocks, view.lit.0..view.lit.1, color, clip);
         }
         for (m, &c) in self.dots.iter().zip(view.dots.iter().flatten()) {
             if m.rect.intersects(&clip) {
@@ -215,6 +273,20 @@ impl Renderer {
         }
         if view.demo && badge_rect().intersects(&clip) {
             draw_badge(cv, clip);
+        }
+    }
+}
+
+/// Within `clip`, cuts the track under the segments in `shown` and lays their
+/// blocks over it, each in `color(i)` (`None` leaves it off).
+fn draw_ring(cv: &mut Canvas, slices: &[Mask], blocks: &[Mask], shown: Range<usize>, color: impl Fn(usize) -> Option<Color>, clip: Rect) {
+    cut_track(cv, slices, shown.clone(), clip);
+    for i in shown {
+        let m = &blocks[i];
+        if let Some(c) = color(i)
+            && m.rect.intersects(&clip)
+        {
+            cv.blend_mask(m.rect, &m.data, c, clip);
         }
     }
 }
@@ -258,8 +330,13 @@ fn cut_track(cv: &mut Canvas, slices: &[Mask], lit: Range<usize>, clip: Rect) {
 
 /// The center of shift dot `i`.
 fn dot_center(i: usize) -> (f32, f32) {
-    let a = rad(180.0 + DOT_DEG[i]);
-    (CX + DOT_RING_R * libm::sinf(a), CY - DOT_RING_R * libm::cosf(a))
+    block_ring_point(180.0 + DOT_DEG[i])
+}
+
+/// The point on the middle of the blocks' ring at dial angle `deg`.
+fn block_ring_point(deg: f32) -> (f32, f32) {
+    let a = rad(deg);
+    (CX + dial::BLOCK_R_MID * libm::sinf(a), CY - dial::BLOCK_R_MID * libm::cosf(a))
 }
 
 /// What `pixels` shows at each shift dot's center, left to right.
@@ -269,6 +346,13 @@ pub(crate) fn dots_at(pixels: &[Color]) -> [Color; DOTS] {
         let (x, y) = dot_center(i);
         pixels[y as usize * WIDTH + x as usize]
     })
+}
+
+/// What `pixels` shows at the center of segment `i`'s block.
+#[cfg(test)]
+pub(crate) fn segment_at(pixels: &[Color], i: usize) -> Color {
+    let (x, y) = block_ring_point(dial::boundary_deg(i) + dial::SEG_DEG / 2.0);
+    pixels[y as usize * WIDTH + x as usize]
 }
 
 /// The box a disc of radius `r` centered on `(cx, cy)` draws into.
@@ -423,7 +507,7 @@ pub fn draw_face(cv: &mut Canvas, spec: &GaugeSpec) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gauges::{GaugeKind, TACH};
+    use crate::gauges::{GaugeKind, MIXTURE, TACH};
     use crate::shift::DIM;
     use alloc::boxed::Box;
     use alloc::vec;
@@ -433,7 +517,7 @@ mod tests {
     }
 
     fn renderer() -> Renderer {
-        Renderer::new(leak_buf())
+        Renderer::new(leak_buf(), leak_buf())
     }
 
     /// The countdown's first pair lit green.
@@ -456,7 +540,7 @@ mod tests {
                 let t = if k <= steps { k } else { 2 * steps - k } as f32 / steps as f32;
                 let v = (k % 17 != 5).then_some(lo + (hi - lo) * t);
                 let dots = [None, Some([DIM; DOTS]), Some(FIRST_PAIR), Some([color::GOLD; DOTS]), Some([color::RED; DOTS])][k % 5];
-                let view = View::new(spec, v, v, k % 23 < 11).with_dots(dots);
+                let view = View::new(spec, v, v, k % 23 < 11).with_dots(dots).with_warning(k % 13 < 6);
                 inc.draw(&mut Canvas::new(&mut fb_inc, WIDTH, HEIGHT), spec, view.clone());
                 full.invalidate();
                 full.draw(&mut Canvas::new(&mut fb_full, WIDTH, HEIGHT), spec, view);
@@ -466,6 +550,67 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Switching the warning recolors every segment but the marker at once. It
+    /// redraws the ring, in arcs, rather than one box over the whole dial:
+    /// neighboring segments' boxes overlap, and merging them all took in the
+    /// middle of the dial too, past the frame's budget on the hardware.
+    #[test]
+    fn the_warning_redraws_the_ring_not_the_whole_dial() {
+        let mut r = renderer();
+        let mut fb = vec![0u16; WIDTH * HEIGHT];
+        let calm = View::new(&MIXTURE, Some(12.8), Some(12.8), false);
+        r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &MIXTURE, calm.clone());
+        for view in [calm.clone().with_warning(true), calm] {
+            let dirty = r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &MIXTURE, view);
+            let rects = dirty.as_slice();
+            assert!(rects.len() > 1, "one box: {rects:?}");
+            for d in rects {
+                assert!(!d.contains(dial::CX as i32, dial::CY as i32), "{d:?} takes in the dial's middle");
+            }
+            let area: i32 = rects.iter().map(|d| d.width() * d.height()).sum();
+            assert!(area * 3 < SCREEN.width() * SCREEN.height(), "{area} px redrawn, over a third of the screen");
+        }
+    }
+
+    /// Under the warning, the ring shows what cutting the whole track and
+    /// lighting every block (red, or its own color where lit) over the plain
+    /// face would: the marker on the mixture, a bar on the tach.
+    #[test]
+    fn the_warning_ring_matches_lighting_every_segment_over_the_face() {
+        let mut r = renderer();
+        let mut fb = vec![0u16; WIDTH * HEIGHT];
+        let mut want = vec![0u16; WIDTH * HEIGHT];
+        let ring = r.slices.iter().chain(&r.blocks).fold(Rect::EMPTY, |a, m| a.union(&m.rect));
+        for (spec, values) in [(&MIXTURE, [9.0, 10.4, 12.8, 16.1, 19.9, 21.0]), (&TACH, [0.0, 900.0, 3500.0, 6400.0, 7900.0, 9000.0])] {
+            for v in values {
+                let view = View::new(spec, Some(v), Some(v), false).with_warning(true);
+                r.invalidate();
+                r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), spec, view.clone());
+                want.copy_from_slice(&r.face[..WIDTH * HEIGHT]);
+                draw_ring(&mut Canvas::new(&mut want, WIDTH, HEIGHT), &r.slices, &r.blocks, 0..dial::SEGMENTS, |i| view.segment(spec, i), SCREEN);
+                // The whole ring's box, whose middle (the readout) both leave alone.
+                let differ = (ring.y0..ring.y1)
+                    .flat_map(|y| (ring.x0..ring.x1).map(move |x| y as usize * WIDTH + x as usize))
+                    .filter(|&p| !readout_rect(&view.readout).contains((p % WIDTH) as i32, (p / WIDTH) as i32) && fb[p] != want[p])
+                    .count();
+                assert_eq!(differ, 0, "{:?} at {v}: {differ} pixels differ", spec.kind);
+            }
+        }
+    }
+
+    /// The busiest frame keeps every region apart: the warning switching on
+    /// (ten arcs: the 8 segments below the marker and the 21 above it), all
+    /// six dots, the readout and the demo badge changing at once.
+    #[test]
+    fn everything_changing_at_once_fits_without_merging() {
+        let mut r = renderer();
+        let mut fb = vec![0u16; WIDTH * HEIGHT];
+        r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &MIXTURE, View::new(&MIXTURE, Some(12.8), Some(12.8), false));
+        let busy = View::new(&MIXTURE, Some(12.8), Some(13.5), true).with_dots(Some([color::RED; DOTS])).with_warning(true);
+        let dirty = r.draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &MIXTURE, busy);
+        assert_eq!(dirty.as_slice().len(), 10 + DOTS + 2, "{:?}", dirty.as_slice());
     }
 
     /// A change of the dots alone redraws the dots that changed, each in its
@@ -637,6 +782,8 @@ mod tests {
                 let (lo, hi) = (decode(0), decode(can::INTAKE_INVALID - 1));
                 (libm::floorf(lo) as i32..=libm::ceilf(hi) as i32).map(|f| Some(f as f32)).collect()
             }
+            // The hub's AFR comes from a 16-bit lambda: far past the scale, up to 29.4 on a fuel cut.
+            GaugeKind::Mixture => (0..=294).map(|t| Some(t as f32 / 10.0)).collect(),
             GaugeKind::OilTemp | GaugeKind::Tach => Vec::new(),
         }
     }

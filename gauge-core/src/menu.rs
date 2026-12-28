@@ -84,6 +84,7 @@ pub static ACTIVE_GAUGES: Page = Page {
         MenuItem::PickActive(GaugeKind::OilTemp),
         MenuItem::PickActive(GaugeKind::Coolant),
         MenuItem::PickActive(GaugeKind::IntakeTemp),
+        MenuItem::PickActive(GaugeKind::Mixture),
         MenuItem::PickActive(GaugeKind::Tach),
     ],
 };
@@ -96,6 +97,7 @@ pub static HOT_SWAP_GAUGES: Page = Page {
         MenuItem::PickHotSwap(Some(GaugeKind::OilTemp)),
         MenuItem::PickHotSwap(Some(GaugeKind::Coolant)),
         MenuItem::PickHotSwap(Some(GaugeKind::IntakeTemp)),
+        MenuItem::PickHotSwap(Some(GaugeKind::Mixture)),
         MenuItem::PickHotSwap(Some(GaugeKind::Tach)),
     ],
 };
@@ -431,6 +433,7 @@ fn gauge_name(kind: GaugeKind) -> &'static str {
         GaugeKind::Tach => "TACHOMETER",
         GaugeKind::Coolant => "COOLANT TEMP",
         GaugeKind::IntakeTemp => "INTAKE TEMP",
+        GaugeKind::Mixture => "AFM",
     }
 }
 
@@ -937,8 +940,8 @@ mod tests {
     #[test]
     fn the_pages() {
         assert_eq!(MAIN.rows, [Active, HotSwap, MenuItem::ShiftShow, Demo]);
-        assert_eq!(ACTIVE_GAUGES.rows, [PickActive(Boost), PickActive(OilTemp), PickActive(Coolant), PickActive(IntakeTemp), PickActive(Tach)]);
-        assert_eq!(HOT_SWAP_GAUGES.rows, [PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(OilTemp)), PickHotSwap(Some(Coolant)), PickHotSwap(Some(IntakeTemp)), PickHotSwap(Some(Tach))]);
+        assert_eq!(ACTIVE_GAUGES.rows, [PickActive(Boost), PickActive(OilTemp), PickActive(Coolant), PickActive(IntakeTemp), PickActive(Mixture), PickActive(Tach)]);
+        assert_eq!(HOT_SWAP_GAUGES.rows, [PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(OilTemp)), PickHotSwap(Some(Coolant)), PickHotSwap(Some(IntakeTemp)), PickHotSwap(Some(Mixture)), PickHotSwap(Some(Tach))]);
         assert_eq!([label(Active), label(HotSwap), label(MenuItem::ShiftShow), label(Demo)], ["ACTIVE", "HOT SWAP", "SHIFT SHOW", "DEMO"]);
         assert_eq!([label(PickActive(Coolant)), label(PickHotSwap(None)), label(PickHotSwap(Some(Tach)))], ["COOLANT TEMP", "NONE", "TACHOMETER"]);
         assert_eq!([word(Header::Exit), word(Header::Back)], ["EXIT", "BACK"]);

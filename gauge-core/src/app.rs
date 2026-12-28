@@ -13,6 +13,7 @@ use crate::demo;
 use crate::gauges::GaugeKind;
 use crate::geom::{Rects, SCREEN};
 use crate::menu::{self, Header, Menu, MenuItem, Page, State, Target};
+use crate::mixture::{LeanWarning, demo_warning};
 use crate::render::{Renderer, View};
 use crate::saved::Setting;
 use crate::shift::{DIM, DOTS, ShiftLight, ShiftShow};
@@ -40,6 +41,8 @@ pub struct Readings {
     pub rpm: Option<f32>,
     pub coolant_f: Option<f32>,
     pub intake_f: Option<f32>,
+    /// Air-fuel ratio from the hub, gasoline-equivalent.
+    pub afr: Option<f32>,
 }
 
 impl Readings {
@@ -50,6 +53,7 @@ impl Readings {
             GaugeKind::Tach => self.rpm,
             GaugeKind::Coolant => self.coolant_f,
             GaugeKind::IntakeTemp => self.intake_f,
+            GaugeKind::Mixture => self.afr,
         }
     }
 
@@ -133,6 +137,8 @@ pub struct App {
     last_tap_ms: Option<u64>,
     demo: bool,
     demo_start_ms: u64,
+    /// The mixture gauge's lean-under-boost warning, with its hold.
+    lean: LeanWarning,
     screen: Screen,
     /// The dimmed gauge behind the open menu, kept to put back from under
     /// the options as they scroll.
@@ -163,6 +169,7 @@ impl App {
             last_tap_ms: None,
             demo: false,
             demo_start_ms: 0,
+            lean: LeanWarning::default(),
             screen: Screen::Gauge,
             backdrop,
             labels: menu::Labels::new(),
@@ -191,6 +198,12 @@ impl App {
     /// The gauge a double tap swaps to, if one is chosen.
     pub fn hot_swap(&self) -> Option<GaugeKind> {
         self.hot_swap
+    }
+
+    /// Whether the display should be asking the hub for the mixture: its gauge
+    /// is on screen (the menu over it counts) and not the demo sweep.
+    pub fn wants_mixture(&self) -> bool {
+        self.gauge() == GaugeKind::Mixture && !self.demo
     }
 
     /// Which gauges show the shift light.
@@ -486,7 +499,9 @@ impl App {
         }
         // Dim under the menu: its backdrop doesn't count down or flash.
         let dots = self.dots_shown().then(|| if self.menu_open() { [DIM; DOTS] } else { self.shift.dots(now_ms) });
-        r.draw(cv, spec, View::new(spec, value, self.readout_value, self.demo).with_dots(dots))
+        let warning = self.gauge() == GaugeKind::Mixture
+            && if self.demo { demo_warning(now_ms.saturating_sub(self.demo_start_ms)) } else { self.lean.update(readings.afr, readings.boost_psi(), now_ms) };
+        r.draw(cv, spec, View::new(spec, value, self.readout_value, self.demo).with_dots(dots).with_warning(warning))
     }
 }
 
@@ -498,7 +513,7 @@ mod tests {
     use crate::menu::SLIDE_MS;
     use crate::saved::Setting;
     // Explicit, over the glob imports: `MenuItem::ShiftShow` shares the name.
-    use crate::render::dots_at;
+    use crate::render::{dots_at, segment_at};
     use crate::shift::{FLASH_HALF_MS, ShiftShow};
     use crate::{HEIGHT, WIDTH};
     use GaugeKind::*;
@@ -516,12 +531,51 @@ mod tests {
     }
 
     fn setup_with(active: GaugeKind, hot_swap: Option<GaugeKind>) -> (App, Renderer, Vec<Color>) {
-        (App::new(active, hot_swap, ShiftShow::default(), leak_pixels()), Renderer::new(leak_pixels()), vec![0u16; WIDTH * HEIGHT])
+        (App::new(active, hot_swap, ShiftShow::default(), leak_pixels()), Renderer::new(leak_pixels(), leak_pixels()), vec![0u16; WIDTH * HEIGHT])
     }
 
     /// A tap in the middle of the gauge.
     fn tap_gauge(app: &mut App, t: u64) -> Option<Setting> {
         app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, t)
+    }
+
+    #[test]
+    fn the_warning_shows_on_the_mixture_gauge_only() {
+        let mut rig = Rig::new(Mixture, None);
+        rig.rd = Readings { afr: Some(12.8), map_kpa: Some(136.1), baro_kpa: Some(101.6), ..rig.rd }; // 5 psi
+        rig.frame();
+        assert_eq!(segment_at(&rig.fb, 0), color::RED);
+        assert_eq!(segment_at(&rig.fb, 8), color::GREEN);
+        let mut rig = Rig::new(Boost, None);
+        rig.rd = Readings { afr: Some(12.8), map_kpa: Some(136.1), baro_kpa: Some(101.6), ..rig.rd };
+        rig.frame();
+        assert_ne!(segment_at(&rig.fb, 0), color::RED);
+    }
+
+    #[test]
+    fn the_demo_shows_the_warning_at_the_lean_end() {
+        let mut rig = Rig::new(Mixture, None);
+        rig.app.set_demo(true, 0);
+        rig.frame_at(15_000);
+        assert_eq!(segment_at(&rig.fb, 0), color::RED);
+        assert_eq!(segment_at(&rig.fb, 29), color::GOLD); // the marker at 20
+        rig.frame_at(20_000);
+        assert_ne!(segment_at(&rig.fb, 0), color::RED);
+    }
+
+    #[test]
+    fn wants_mixture_only_for_the_live_mixture_gauge() {
+        let mut rig = Rig::new(Mixture, Some(Boost));
+        assert!(rig.app.wants_mixture());
+        rig.open(); // the menu over it still counts
+        assert!(rig.app.wants_mixture());
+        rig.app.set_demo(true, rig.t);
+        assert!(!rig.app.wants_mixture());
+        let mut rig = Rig::new(Boost, Some(Mixture));
+        assert!(!rig.app.wants_mixture());
+        tap_gauge(&mut rig.app, 1_000);
+        tap_gauge(&mut rig.app, 1_100); // the double tap swaps to the mixture gauge
+        assert!(rig.app.wants_mixture());
     }
 
     /// The first pixel where `a` and `b` differ.
@@ -541,7 +595,7 @@ mod tests {
     impl Rig {
         fn new(active: GaugeKind, hot_swap: Option<GaugeKind>) -> Self {
             let (app, r, fb) = setup_with(active, hot_swap);
-            let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0) };
+            let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0), afr: Some(14.7) };
             Rig { app, r, fb, rd, t: 0 }
         }
 

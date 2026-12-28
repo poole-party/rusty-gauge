@@ -20,6 +20,8 @@ pub const SEG_DEG: f32 = (SWEEP_END_DEG - SWEEP_START_DEG) / SEGMENTS as f32;
 pub const BLOCK_DEG: f32 = 6.3;
 pub const BLOCK_R_IN: f32 = px(203.0);
 pub const BLOCK_R_OUT: f32 = px(229.0);
+/// The middle of the blocks' ring.
+pub const BLOCK_R_MID: f32 = 0.5 * (BLOCK_R_IN + BLOCK_R_OUT);
 pub const BLOCK_CORNER: f32 = px(2.5);
 
 /// The continuous grey track shown where segments are unlit. Thinner than the
@@ -95,10 +97,19 @@ impl Scale {
     }
 }
 
+/// Slack in segments: float error can land a value on a segment boundary just
+/// to either side of it.
+const EPS: f32 = 1e-3;
+
+/// The segment an angle falls in: the first below the sweep and the last past
+/// it. A value on a boundary starts the segment above.
+pub fn segment_at(deg: f32) -> usize {
+    (libm::floorf(seg_pos(deg) + EPS) as usize).min(SEGMENTS - 1)
+}
+
 /// Segments lit by a bar that grows from `anchor_deg` to `value_deg`, as a
 /// half-open index range. A segment lights as soon as the bar reaches into it.
 pub fn lit_range(anchor_deg: f32, value_deg: f32) -> (usize, usize) {
-    const EPS: f32 = 1e-3;
     let a = seg_pos(anchor_deg);
     let v = seg_pos(value_deg);
     let (start, end) = if v >= a {
@@ -129,6 +140,16 @@ mod tests {
         for v in [-15.0, -3.3, 0.0, 4.2, 10.0] {
             assert!((PIECEWISE.value(PIECEWISE.angle(v)) - v).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn segment_at_finds_the_segment_an_angle_is_in() {
+        assert_eq!(segment_at(SWEEP_START_DEG - 10.0), 0);
+        assert_eq!(segment_at(SWEEP_START_DEG), 0);
+        assert_eq!(segment_at(boundary_deg(3)), 3);
+        assert_eq!(segment_at(boundary_deg(3) - 0.01), 2);
+        assert_eq!(segment_at(SWEEP_END_DEG), SEGMENTS - 1);
+        assert_eq!(segment_at(SWEEP_END_DEG + 10.0), SEGMENTS - 1);
     }
 
     #[test]

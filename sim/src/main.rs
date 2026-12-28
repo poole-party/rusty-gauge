@@ -1,6 +1,7 @@
 //! Desktop simulator: renders gauge screens with the same code the firmware
 //! runs and writes them to `sim/out/<width>x<height>/` as PNGs, plus a contact
-//! sheet of all of them. Pixels outside the round panel are shaded so the visible area is clear.
+//! sheet of all of them and `screens.png`, the README's picture. Pixels outside
+//! the round panel are shaded so the visible area is clear.
 //!
 //! `cargo run -p sim` renders the standard scenarios.
 //! `cargo run -p sim -- sweep` also writes every frame of a 30 s demo sweep.
@@ -16,7 +17,7 @@ use gauge_core::{
     app::{App, DOUBLE_TAP_MS, Readings},
     canvas::Canvas,
     color::{self, Color},
-    gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, INTAKE_TEMP, OIL_TEMP, TACH},
+    gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, INTAKE_TEMP, MIXTURE, OIL_TEMP, TACH},
     menu::{SLIDE_MS, Target, VALUE_HOLD_MS},
     render::{Renderer, View},
     shift::{DOTS, ShiftLight, ShiftShow},
@@ -31,50 +32,59 @@ fn out_dir() -> PathBuf {
 fn main() {
     let out = out_dir();
     std::fs::create_dir_all(&out).expect("create output dir");
-    let mut renderer = Renderer::new(leak_pixels());
+    let mut renderer = Renderer::new(leak_pixels(), leak_pixels());
     let mut fb = vec![0u16; WIDTH * HEIGHT];
     let mut shots: Vec<(String, Vec<u16>)> = Vec::new();
 
-    // Each: the gauge, the file name, the value, the demo badge, and the
-    // shift dots, if they show. TACH ONLY (the default) shows them on every
-    // tach screen; ALL GAUGES on the others with "dots" in their name.
-    type Shot = (&'static GaugeSpec, &'static str, Option<f32>, bool, Option<[Color; DOTS]>);
-    let gauge_shots: [Shot; 30] = [
-        (&OIL_TEMP, "oil_120", Some(120.0), false, None),
-        (&OIL_TEMP, "oil_167", Some(167.0), false, None),
-        (&OIL_TEMP, "oil_265", Some(265.0), false, None),
-        (&OIL_TEMP, "oil_300", Some(300.0), false, None),
-        (&OIL_TEMP, "oil_fault", None, false, None),
-        (&BOOST, "boost_-15", Some(-15.0), false, None),
-        (&BOOST, "boost_-5.2", Some(-5.2), false, None),
-        (&BOOST, "boost_0", Some(0.0), false, None),
-        (&BOOST, "boost_4.5", Some(4.5), false, None),
-        (&BOOST, "boost_4.5_dots", Some(4.5), false, Some(dots(Some(6450.0)))),
-        (&BOOST, "boost_10", Some(10.0), false, None),
-        (&BOOST, "boost_demo", Some(-12.4), true, None),
-        (&TACH, "tach_850", Some(850.0), false, Some(dots(Some(850.0)))),
-        (&TACH, "tach_4200", Some(4200.0), false, Some(dots(Some(4200.0)))),
-        (&TACH, "tach_5600", Some(5600.0), false, Some(dots(Some(5600.0)))),
-        (&TACH, "tach_6450", Some(6450.0), false, Some(dots(Some(6450.0)))),
-        (&TACH, "tach_7000", Some(7000.0), false, Some(dots(Some(7000.0)))),
-        (&TACH, "tach_7300", Some(7300.0), false, Some(dots(Some(7300.0)))),
-        (&TACH, "tach_fault", None, false, Some(dots(None))),
-        (&COOLANT, "coolant_95", Some(95.0), false, None),
-        (&COOLANT, "coolant_197", Some(197.0), false, None),
-        (&COOLANT, "coolant_197_dots", Some(197.0), false, Some(dots(Some(5000.0)))),
-        (&COOLANT, "coolant_228", Some(228.0), false, None),
-        (&COOLANT, "coolant_246", Some(246.0), false, None),
-        (&INTAKE_TEMP, "intake_45", Some(45.0), false, None),
-        (&INTAKE_TEMP, "intake_97", Some(97.0), false, None),
-        (&INTAKE_TEMP, "intake_97_dots", Some(97.0), false, Some(dots(Some(5900.0)))),
-        (&INTAKE_TEMP, "intake_141", Some(141.0), false, None),
-        (&INTAKE_TEMP, "intake_156", Some(156.0), false, None),
-        (&INTAKE_TEMP, "intake_fault", None, false, None),
+    // Each: the gauge, the file name, the value, the demo badge, the
+    // shift dots, if they show, and the lean warning. TACH ONLY (the default)
+    // shows the dots on every tach screen; ALL GAUGES on the others with
+    // "dots" in their name.
+    type Shot = (&'static GaugeSpec, &'static str, Option<f32>, bool, Option<[Color; DOTS]>, bool);
+    let gauge_shots: [Shot; 38] = [
+        (&OIL_TEMP, "oil_120", Some(120.0), false, None, false),
+        (&OIL_TEMP, "oil_167", Some(167.0), false, None, false),
+        (&OIL_TEMP, "oil_265", Some(265.0), false, None, false),
+        (&OIL_TEMP, "oil_300", Some(300.0), false, None, false),
+        (&OIL_TEMP, "oil_fault", None, false, None, false),
+        (&BOOST, "boost_-15", Some(-15.0), false, None, false),
+        (&BOOST, "boost_-5.2", Some(-5.2), false, None, false),
+        (&BOOST, "boost_0", Some(0.0), false, None, false),
+        (&BOOST, "boost_4.5", Some(4.5), false, None, false),
+        (&BOOST, "boost_4.5_dots", Some(4.5), false, Some(dots(Some(6450.0))), false),
+        (&BOOST, "boost_10", Some(10.0), false, None, false),
+        (&BOOST, "boost_demo", Some(-12.4), true, None, false),
+        (&TACH, "tach_850", Some(850.0), false, Some(dots(Some(850.0))), false),
+        (&TACH, "tach_4200", Some(4200.0), false, Some(dots(Some(4200.0))), false),
+        (&TACH, "tach_5600", Some(5600.0), false, Some(dots(Some(5600.0))), false),
+        (&TACH, "tach_6450", Some(6450.0), false, Some(dots(Some(6450.0))), false),
+        (&TACH, "tach_7000", Some(7000.0), false, Some(dots(Some(7000.0))), false),
+        (&TACH, "tach_7300", Some(7300.0), false, Some(dots(Some(7300.0))), false),
+        (&TACH, "tach_fault", None, false, Some(dots(None)), false),
+        (&COOLANT, "coolant_95", Some(95.0), false, None, false),
+        (&COOLANT, "coolant_197", Some(197.0), false, None, false),
+        (&COOLANT, "coolant_197_dots", Some(197.0), false, Some(dots(Some(5000.0))), false),
+        (&COOLANT, "coolant_228", Some(228.0), false, None, false),
+        (&COOLANT, "coolant_246", Some(246.0), false, None, false),
+        (&INTAKE_TEMP, "intake_45", Some(45.0), false, None, false),
+        (&INTAKE_TEMP, "intake_97", Some(97.0), false, None, false),
+        (&INTAKE_TEMP, "intake_97_dots", Some(97.0), false, Some(dots(Some(5900.0))), false),
+        (&INTAKE_TEMP, "intake_141", Some(141.0), false, None, false),
+        (&INTAKE_TEMP, "intake_156", Some(156.0), false, None, false),
+        (&INTAKE_TEMP, "intake_fault", None, false, None, false),
+        (&MIXTURE, "mixture_10.5", Some(10.5), false, None, false),
+        (&MIXTURE, "mixture_12.4", Some(12.4), false, None, false),
+        (&MIXTURE, "mixture_14.7", Some(14.7), false, None, false),
+        (&MIXTURE, "mixture_17.2", Some(17.2), false, None, false),
+        (&MIXTURE, "mixture_29.4", Some(29.4), false, None, false),
+        (&MIXTURE, "mixture_fault", None, false, None, false),
+        (&MIXTURE, "mixture_12.8_warning", Some(12.8), false, None, true),
+        (&MIXTURE, "mixture_demo_warning", Some(20.0), true, None, true),
     ];
-    for (spec, name, value, demo, dots) in gauge_shots {
+    for (spec, name, value, demo, dots, warning) in gauge_shots {
         renderer.invalidate();
         let mut cv = Canvas::new(&mut fb, WIDTH, HEIGHT);
-        renderer.draw(&mut cv, spec, View::new(spec, value, value, demo).with_dots(dots));
+        renderer.draw(&mut cv, spec, View::new(spec, value, value, demo).with_dots(dots).with_warning(warning));
         shots.push((name.to_string(), fb.clone()));
     }
 
@@ -86,7 +96,7 @@ fn main() {
     // beside SHIFT SHOW's longer selector: it fades at its end, then scrolls
     // to show it), SHIFT SHOW stepped through OFF and ALL GAUGES back to TACH
     // ONLY, and DEMO off and on.
-    let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0) };
+    let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0), afr: Some(14.7) };
     let mut app = App::new(GaugeKind::OilTemp, None, ShiftShow::default(), leak_pixels());
     renderer.invalidate();
     app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
@@ -141,8 +151,11 @@ fn main() {
     for (name, px) in &shots {
         write_png(&out.join(format!("{name}.png")), px, WIDTH, HEIGHT, true);
     }
-    write_contact_sheet(&shots);
-    println!("wrote {} screens to {}/", shots.len(), out.display());
+    write_sheet("contact_sheet.png", &shots.iter().collect::<Vec<_>>(), 4, false);
+    let readme: Vec<_> =
+        README_SHOTS.iter().map(|&n| shots.iter().find(|(name, _)| name == n).unwrap_or_else(|| panic!("no screen {n}"))).collect();
+    write_sheet("screens.png", &readme, 3, true);
+    println!("wrote {} screens to {}/, and screens.png for the README", shots.len(), out.display());
 
     if std::env::args().any(|a| a == "sweep") {
         sweep(&mut renderer, &mut fb);
@@ -155,6 +168,21 @@ fn dots(rpm: Option<f32>) -> [Color; DOTS] {
     light.update(rpm, 0);
     light.dots(0)
 }
+
+/// The README's picture (`docs/screens.png`), three to a row: each gauge near
+/// the top of its scale (the mixture's single marker at 14.7, cruising), then
+/// the menu's main, active and hot swap pages.
+const README_SHOTS: [&str; 9] = [
+    "oil_300",
+    "coolant_246",
+    "intake_156",
+    "boost_10",
+    "tach_7000",
+    "mixture_14.7",
+    "menu",
+    "menu_active",
+    "menu_hot_swap_coolant",
+];
 
 /// A full-screen pixel buffer that lives for the rest of the program.
 fn leak_pixels() -> &'static mut [u16] {
@@ -196,7 +224,7 @@ fn sweep(renderer: &mut Renderer, fb: &mut [u16]) {
     println!("sweep: average dirty area {} px/frame", dirty_px / 901);
 }
 
-fn to_rgb(px: &[u16], width: usize, height: usize, round_mask: bool) -> Vec<u8> {
+fn to_rgb(px: &[u16], width: usize, height: usize, round_mask: bool, hide_outside: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(width * height * 3);
     let (cx, cy, r) = (width as f32 / 2.0, height as f32 / 2.0, width.min(height) as f32 / 2.0);
     for y in 0..height {
@@ -204,7 +232,9 @@ fn to_rgb(px: &[u16], width: usize, height: usize, round_mask: bool) -> Vec<u8> 
             let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
             let (r8, g8, b8) = color::to_rgb888(px[y * width + x]);
             if round_mask && dx * dx + dy * dy > r * r {
-                // Outside the round panel: show faintly, on a mid grey.
+                // Outside the round panel: show faintly, on a mid grey, or
+                // not at all.
+                let (r8, g8, b8) = if hide_outside { (0, 0, 0) } else { (r8, g8, b8) };
                 out.extend([60 + r8 / 8, 60 + g8 / 8, 64 + b8 / 8]);
             } else {
                 out.extend([r8, g8, b8]);
@@ -215,7 +245,7 @@ fn to_rgb(px: &[u16], width: usize, height: usize, round_mask: bool) -> Vec<u8> 
 }
 
 fn write_png(path: &Path, px: &[u16], width: usize, height: usize, round_mask: bool) {
-    let rgb = to_rgb(px, width, height, round_mask);
+    let rgb = to_rgb(px, width, height, round_mask, false);
     write_rgb_png(path, &rgb, width, height);
 }
 
@@ -228,15 +258,15 @@ fn write_rgb_png(path: &Path, rgb: &[u8], width: usize, height: usize) {
     w.write_image_data(rgb).expect("png data");
 }
 
-/// All screens at half size in a grid, for reviewing at a glance.
-fn write_contact_sheet(shots: &[(String, Vec<u16>)]) {
-    let cols = 4;
+/// `shots` at half size in a grid `cols` wide: all of them for reviewing at a
+/// glance, or the README's few, with nothing showing outside the round panel.
+fn write_sheet(file: &str, shots: &[&(String, Vec<u16>)], cols: usize, hide_outside: bool) {
     let (tw, th) = (WIDTH / 2, HEIGHT / 2);
     let rows = shots.len().div_ceil(cols);
     let (sw, sh) = (cols * tw, rows * th);
     let mut sheet = vec![32u8; sw * sh * 3];
     for (n, (_, px)) in shots.iter().enumerate() {
-        let rgb = to_rgb(px, WIDTH, HEIGHT, true);
+        let rgb = to_rgb(px, WIDTH, HEIGHT, true, hide_outside);
         let (ox, oy) = ((n % cols) * tw, (n / cols) * th);
         for y in 0..th {
             for x in 0..tw {
@@ -251,5 +281,5 @@ fn write_contact_sheet(shots: &[(String, Vec<u16>)]) {
             }
         }
     }
-    write_rgb_png(&out_dir().join("contact_sheet.png"), &sheet, sw, sh);
+    write_rgb_png(&out_dir().join(file), &sheet, sw, sh);
 }

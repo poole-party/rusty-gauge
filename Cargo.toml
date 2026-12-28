@@ -1,6 +1,7 @@
 # Host-side workspace: the platform-independent gauge logic/renderer and the
-# desktop simulator. The ESP32-S3 firmware lives in `firmware/` as its own
-# workspace because it builds for the Xtensa target with the `esp` toolchain.
+# desktop simulator. The ESP32 firmware (the displays' ESP32-S3 and the hub's
+# ESP32-C6) lives in `firmware/` as its own workspace because it builds with
+# the `esp` toolchain.
 [workspace]
 resolver = "3"
 members = ["gauge-core", "sim"]

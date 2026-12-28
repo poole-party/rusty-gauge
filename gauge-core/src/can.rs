@@ -18,6 +18,7 @@
 //!   for the CX-5, CX-9, Mazda 3 and Mazda 6, which share the MX-5's
 //!   electrical architecture.
 
+use crate::link;
 use crate::sensor::c_to_f;
 
 /// The bus bitrate, in bits per second.
@@ -199,10 +200,11 @@ pub fn boost_psi(map_kpa: f32, baro_kpa: f32) -> f32 {
 // matching an ID against a code under a mask, so each part takes a group of the
 // frames above. The groups are chosen to let through as few other IDs as
 // possible: 128 + 16 of the 2048, and of the IDs seen on an ND1's bus, only
-// 0x200, 0x240, 0x340, 0x342 and 0x4FE besides these five.
+// 0x200, 0x240, 0x340, 0x342 and 0x4FE besides these five and the hub's heartbeat and engine
+// frames (0x600 and 0x602, which the first group's mask already passes).
 
 /// The frames the gauge decodes, in the groups the two filter parts pass.
-pub const FILTER_GROUPS: [&[u16]; 2] = [&[RPM_ID, COOLANT_ID, BARO_ID], &[MAP_ID, INTAKE_ID]];
+pub const FILTER_GROUPS: [&[u16]; 2] = [&[RPM_ID, COOLANT_ID, BARO_ID, link::HEARTBEAT_ID, link::ENGINE_ID], &[MAP_ID, INTAKE_ID]];
 
 /// A filter code and mask (a set mask bit must match the code) that pass the
 /// 11-bit IDs in `ids`. They also pass any ID that differs from the first only
@@ -215,6 +217,19 @@ pub const fn group_filter(ids: &[u16]) -> (u16, u16) {
         i += 1;
     }
     (ids[0] & mask, mask)
+}
+
+/// Whether the dual filter made of `groups` lets `id` through.
+#[cfg(test)]
+pub(crate) fn filter_passes(groups: [&[u16]; 2], id: u16) -> bool {
+    groups.map(group_filter).iter().any(|&(code, mask)| id & mask == code)
+}
+
+/// How many of the 2048 IDs each of `groups` lets through: 2 to the power of
+/// the bits its mask leaves free.
+#[cfg(test)]
+pub(crate) fn filter_counts(groups: [&[u16]; 2]) -> [u32; 2] {
+    groups.map(|ids| 1 << (11 - group_filter(ids).1.count_ones()))
 }
 
 #[cfg(test)]
@@ -338,16 +353,14 @@ mod tests {
 
     #[test]
     fn hardware_filter_passes_every_decoded_frame() {
-        for id in [RPM_ID, COOLANT_ID, MAP_ID, BARO_ID, INTAKE_ID] {
-            let passes = FILTER_GROUPS.iter().any(|&ids| {
-                let (code, mask) = group_filter(ids);
-                id & mask == code
-            });
-            assert!(passes, "0x{id:03x} is filtered out");
+        for id in link::FORWARDED_IDS.into_iter().chain([link::HEARTBEAT_ID, link::ENGINE_ID]) {
+            assert!(filter_passes(FILTER_GROUPS, id), "0x{id:03x} is filtered out");
         }
-        // A half passes every ID matching its code under its mask: 2 to the
-        // power of the bits the mask leaves free. 128 + 16 of the 2048.
-        let passed = |ids: &[u16]| 1u32 << (11 - group_filter(ids).1.count_ones());
-        assert_eq!(FILTER_GROUPS.iter().map(|&ids| passed(ids)).collect::<Vec<_>>(), [128, 16]);
+        // And the hub forwards or sends every frame the filter names: a car ID missing from
+        // `link::FORWARDED_IDS` would show no reading behind the hub.
+        for id in FILTER_GROUPS.concat() {
+            assert!(link::allowed_on_display_bus(id), "0x{id:03x} isn't on the display bus");
+        }
+        assert_eq!(filter_counts(FILTER_GROUPS), [128, 16]);
     }
 }

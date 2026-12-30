@@ -1,5 +1,5 @@
-//! Remembers the active gauge, the hot swap choice and SHIFT SHOW across power
-//! cycles.
+//! Remembers the active gauge, the hot swap choice, SHIFT SHOW and the
+//! brightness across power cycles.
 //!
 //! Uses the first sector of the `nvs` partition as a tiny append-only log of
 //! 4-byte records (see [`gauge_core::saved`]). Saving programs one record (no

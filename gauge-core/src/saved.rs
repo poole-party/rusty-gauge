@@ -1,6 +1,7 @@
 //! The settings the firmware remembers across power cycles, as 4-byte records
 //! in an append-only flash log. The firmware's `settings.rs` does the flash I/O.
 
+use crate::brightness::Brightness;
 use crate::gauges::GaugeKind;
 use crate::shift::ShiftShow;
 
@@ -12,12 +13,14 @@ const MAGIC: u8 = 0xA5;
 const ACTIVE: u8 = 1;
 const HOT_SWAP: u8 = 2;
 const SHIFT_SHOW: u8 = 3;
+const BRIGHTNESS: u8 = 4;
 /// The gauge code a hot swap record uses for "none".
 const NONE: u8 = 0;
 
 /// One remembered setting, as one 4-byte flash record:
 /// `[MAGIC, kind, code, !code]`, where `code` is [`GaugeKind::to_u8`] for the
-/// active and hot swap gauges and [`ShiftShow::to_u8`] for SHIFT SHOW.
+/// active and hot swap gauges, [`ShiftShow::to_u8`] for SHIFT SHOW, and the
+/// percentage for the brightness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setting {
     /// The gauge the menu selected, shown at power-up.
@@ -26,6 +29,8 @@ pub enum Setting {
     HotSwap(Option<GaugeKind>),
     /// Which gauges show the shift light.
     ShiftShow(ShiftShow),
+    /// The display's brightness.
+    Brightness(Brightness),
 }
 
 impl Setting {
@@ -34,6 +39,7 @@ impl Setting {
             Setting::Active(k) => (ACTIVE, k.to_u8()),
             Setting::HotSwap(k) => (HOT_SWAP, k.map_or(NONE, GaugeKind::to_u8)),
             Setting::ShiftShow(m) => (SHIFT_SHOW, m.to_u8()),
+            Setting::Brightness(b) => (BRIGHTNESS, b.pct()),
         };
         [MAGIC, kind, code, !code]
     }
@@ -49,6 +55,7 @@ impl Setting {
             (HOT_SWAP, NONE) => Some(Setting::HotSwap(None)),
             (HOT_SWAP, code) => GaugeKind::from_u8(code).map(|k| Setting::HotSwap(Some(k))),
             (SHIFT_SHOW, code) => ShiftShow::from_u8(code).map(Setting::ShiftShow),
+            (BRIGHTNESS, code) => Brightness::from_pct(code).map(Setting::Brightness),
             _ => None,
         }
     }
@@ -60,9 +67,12 @@ impl Setting {
 pub struct Saved {
     pub active: Option<GaugeKind>,
     pub hot_swap: Option<GaugeKind>,
-    /// `None` until SHIFT SHOW is first changed: the firmware then uses
+    /// `None` until SHIFT SHOW is first changed: `App` then uses
     /// [`ShiftShow::default`].
     pub shift_show: Option<ShiftShow>,
+    /// `None` until a level is first saved on the BRIGHTNESS page: `App` then
+    /// uses the board's own.
+    pub brightness: Option<Brightness>,
 }
 
 impl Saved {
@@ -72,6 +82,7 @@ impl Saved {
             Setting::Active(k) => self.active = Some(k),
             Setting::HotSwap(k) => self.hot_swap = k,
             Setting::ShiftShow(m) => self.shift_show = Some(m),
+            Setting::Brightness(b) => self.brightness = Some(b),
         }
     }
 
@@ -80,15 +91,20 @@ impl Saved {
         let active = self.active.map(Setting::Active);
         let hot_swap = self.hot_swap.map(|k| Setting::HotSwap(Some(k)));
         let shift_show = self.shift_show.map(Setting::ShiftShow);
-        active.into_iter().chain(hot_swap).chain(shift_show)
+        let brightness = self.brightness.map(Setting::Brightness);
+        active.into_iter().chain(hot_swap).chain(shift_show).chain(brightness)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::brightness::level;
     use crate::shift::ShiftShow;
     use GaugeKind::*;
+
+    const DIM: Brightness = level(20);
+    const BRIGHT: Brightness = level(75);
 
     #[test]
     fn active_gauge_records_keep_their_original_layout() {
@@ -126,8 +142,22 @@ mod tests {
     }
 
     #[test]
+    fn brightness_records() {
+        let level = |pct| Setting::Brightness(level(pct));
+        assert_eq!(level(60).encode(), [0xA5, 4, 60, !60]);
+        assert_eq!(level(0).encode(), [0xA5, 4, 0, 0xFF]);
+        for pct in 0..=100 {
+            assert_eq!(Setting::decode(level(pct).encode()), Some(level(pct)));
+        }
+        // Past 100%, and damaged.
+        for r in [[0xA5, 4, 101, !101], [0xA5, 4, 60, 60]] {
+            assert_eq!(Setting::decode(r), None, "{r:?}");
+        }
+    }
+
+    #[test]
     fn damaged_or_unknown_records_are_skipped() {
-        for r in [[0xFF; 4], [0x5A, 1, 2, !2], [0xA5, 1, 2, 2], [0xA5, 4, 2, !2], [0xA5, 1, 0, 0xFF], [0xA5, 1, 9, !9], [0xA5, 2, 9, !9]] {
+        for r in [[0xFF; 4], [0x5A, 1, 2, !2], [0xA5, 1, 2, 2], [0xA5, 5, 5, !5], [0xA5, 1, 0, 0xFF], [0xA5, 1, 9, !9], [0xA5, 2, 9, !9]] {
             assert_eq!(Setting::decode(r), None, "{r:?}");
         }
     }
@@ -136,24 +166,26 @@ mod tests {
     fn the_last_record_of_each_kind_wins() {
         let mut saved = Saved::default();
         saved.apply(Setting::Active(Boost));
-        assert_eq!(saved, Saved { active: Some(Boost), hot_swap: None, shift_show: None });
+        assert_eq!(saved, Saved { active: Some(Boost), ..Saved::default() });
         for s in [
             Setting::HotSwap(Some(Tach)),
             Setting::ShiftShow(ShiftShow::Off),
             Setting::Active(OilTemp),
             Setting::ShiftShow(ShiftShow::AllGauges),
+            Setting::Brightness(DIM),
             Setting::HotSwap(Some(Coolant)),
+            Setting::Brightness(BRIGHT),
         ] {
             saved.apply(s);
         }
-        assert_eq!(saved, Saved { active: Some(OilTemp), hot_swap: Some(Coolant), shift_show: Some(ShiftShow::AllGauges) });
+        assert_eq!(saved, Saved { active: Some(OilTemp), hot_swap: Some(Coolant), shift_show: Some(ShiftShow::AllGauges), brightness: Some(BRIGHT) });
         saved.apply(Setting::HotSwap(None));
-        assert_eq!(saved, Saved { active: Some(OilTemp), hot_swap: None, shift_show: Some(ShiftShow::AllGauges) });
+        assert_eq!(saved, Saved { active: Some(OilTemp), hot_swap: None, shift_show: Some(ShiftShow::AllGauges), brightness: Some(BRIGHT) });
     }
 
     #[test]
     fn rewriting_after_an_erase_keeps_everything() {
-        let saved = Saved { active: Some(Boost), hot_swap: Some(Tach), shift_show: Some(ShiftShow::Off) };
+        let saved = Saved { active: Some(Boost), hot_swap: Some(Tach), shift_show: Some(ShiftShow::Off), brightness: Some(DIM) };
         let mut again = Saved::default();
         for s in saved.records() {
             again.apply(Setting::decode(s.encode()).unwrap());

@@ -82,7 +82,7 @@ const SPECS: &[FontSpec] = &[
         cap_ref: '0',
         wght: 500.0,
         wdth: 100.0,
-        chars: "0123456789-\u{2212}",
+        chars: "", // UPPER + extras, filled in below
         tabular_digits: false,
     },
     FontSpec {
@@ -116,9 +116,10 @@ const SPECS: &[FontSpec] = &[
 
 fn chars_for(spec: &FontSpec) -> String {
     match spec.name {
+        "TICK" => format!("{UPPER}0123456789-\u{2212} "),
         "LABEL" => format!("{UPPER}0123456789.:-/ \u{b0}"),
         "GAUGE_NAME" => format!("{UPPER}. "),
-        "MENU" => format!("{UPPER}:- "),
+        "MENU" => format!("{UPPER}0123456789%+\u{2212}:- "),
         _ => spec.chars.to_string(),
     }
 }

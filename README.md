@@ -19,7 +19,7 @@ display wired for the car's bus, with the [power-up hold](#transceivers), also w
 straight into the car, without the oil temperature and the mixture. One wired for the hub must
 never be plugged into the car.
 
-![Simulator screens: the oil, coolant, intake air, boost, tach and mixture gauges near the top of their scales (the mixture's marker at 14.7), then the menu's main, active gauge and hot swap pages](docs/screens.png)
+![Simulator screens: the oil, coolant, intake air, boost, tach and mixture gauges near the top of their scales (the mixture's marker at 14.7), then the menu's main and hot swap pages, and its brightness page at 75%](docs/screens.png)
 
 ## What it does
 
@@ -69,21 +69,24 @@ never be plugged into the car.
   countdown's thresholds are `COUNTDOWN_RPM` in `gauge-core/src/shift.rs`.
 - **Hold a finger on the gauge for 1 s** to open the menu. A red selector sits fixed across
   the middle of the screen, running in from its left edge just past the page's longest
-  option, so the main page's short options leave room for long gauge names. Drag the options to slide them
-  under it; when the finger lifts, the nearest one snaps in. Tapping another option slides
-  it in. Once an option has settled in the selector, its value shows in white, centered
-  between the selector's end and the screen's edge, and tapping the value acts:
+  option. Drag the options to slide them under it; when the finger lifts, the nearest one
+  snaps in. Tapping another option slides it in. Once an option has settled in the selector,
+  its value shows in white, centered between the selector's end and the screen's edge, and
+  tapping the value acts:
   - `ACTIVE` shows the active gauge; its value opens a page of the gauges.
   - `HOT SWAP` shows the hot swap gauge or `NONE`; its value opens a page of `NONE` and the
     gauges.
+  - `BRIGHTNESS` shows the display's brightness, e.g. `60%`; its value opens the
+    [brightness page](#brightness).
   - `SHIFT SHOW` shows `ALL GAUGES`, `TACH ONLY` or `OFF`; its value steps to the next one and
     saves it.
   - `DEMO` shows `ON` or `OFF`; its value turns demo mode on or off.
 
-  The main page shows three of its four options at once, so `DEMO`, the least used, needs a
-  drag. `SHIFT SHOW` makes the main page's selector longer, so `COOLANT TEMP` doesn't fit there
-  as a value. It fades out at both ends of its space (gone 10 px short of the screen's edge)
-  and scrolls back and forth to show its end, holding 1.5 s at each end.
+  The main page shows three of its five options at once, so `SHIFT SHOW` and `DEMO`, the least
+  used, need a drag. `BRIGHTNESS` makes the main page's selector longer, so `COOLANT TEMP` and
+  `TACHOMETER` don't fit there as values. They fade out at both ends of their space (gone 10 px
+  short of the screen's edge) and scroll back and forth to show their ends, holding 1.5 s at
+  each end.
 
   A gauge page opens with the current choice in the selector and shows `SELECT` beside it.
   Only `SELECT` changes the gauge: it saves the choice and returns to the main menu, which
@@ -93,6 +96,18 @@ never be plugged into the car.
   elsewhere do nothing.
   After 15 s without touching the screen the menu closes, saving nothing. Options fade out
   over 35 px as they near the line at the top or the bottom of the list.
+- <a id="brightness"></a>**The brightness page** has the same `BACK` as the others, but its
+  selector is a slider that ends at the level: empty at 0%, right across the screen at 100%.
+  - Drag the slider, or touch it anywhere, to set the level in steps of 5%. `−` and `+` below it
+    change the level by 1%, and repeat while held. The display follows at once.
+  - `SAVE` saves the level and returns to the main menu. After `BACK`, or if the menu times out,
+    nothing is saved and the display goes back to the brightness it had.
+  - 0% is the dimmest the display goes, not off. The levels are spread evenly from there up to
+    all the panel can do.
+  - On the 1.75", whose AMOLED can burn in, `BURN IN RISK WITH LONG TERM USE AT THIS BRIGHTNESS
+    LEVEL` shows under `SAVE` while the level is above 60%. The 2.1" is an LCD, which doesn't
+    burn in, so it never shows the warning.
+  - Until a level is saved, the 1.75" runs at 60% and the 2.1" at 85%.
 - **Double-tap the gauge** (two taps within 0.5 s) to switch between the active gauge and the
   hot swap gauge, and again to switch back. It does nothing while no hot swap gauge is chosen,
   or when it is the active gauge. A single tap does nothing.
@@ -101,8 +116,8 @@ never be plugged into the car.
   gauge's name while it is on. On the mixture gauge the lean warning shows for 2 s at the lean
   end of each sweep (14 s to 16 s into it), whatever the readings. Demo always starts off at
   power-up, and a display in demo mode never asks the hub for the mixture.
-- The active gauge, the hot swap choice and `SHIFT SHOW` are remembered across power cycles;
-  power-up always shows the active gauge. A double-tap switch isn't saved.
+- The active gauge, the hot swap choice, `SHIFT SHOW` and the brightness are remembered across
+  power cycles; power-up always shows the active gauge. A double-tap switch isn't saved.
 - With no reading the readout shows `- -` and the segments go dark: no valid frame on the CAN
   bus for 500 ms for RPM or MAP, 1 s for intake air temperature, or 2 s for coolant or
   barometric pressure; for the oil temperature and the mixture, no hub, or no value from it
@@ -298,8 +313,9 @@ its GND and its 6.8 µF CT capacitor on the header's GND, and its output on the 
     and visiting all 25 offsets every 37.5 min. Each boot starts at a random point on that
     path, so short drives don't all wear the same few offsets. The schedule is in
     `gauge-core/src/pixel_shift.rs`.
-  - **Brightness**: 60% (`BRIGHTNESS_PCT` in `firmware/boards/amoled-1-75/src/main.rs`).
-    Wear rises with brightness, so use the lowest that reads well in daylight.
+  - **Brightness**: 60% until another level is saved from the menu, which warns above that.
+    Wear rises with brightness, so use the lowest that reads well in daylight. The default and
+    the panel's level at 0% are in `DISPLAY` in `firmware/boards/amoled-1-75/src/main.rs`.
 - **Touch**: the CST9217's axes run opposite to the panel's, so the board mirrors both. If the
   controller stops answering (for example after a brown-out while the engine cranks), it is
   reset after five failed reads.
@@ -1082,6 +1098,13 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
   restores from the same snapshot, redrawing only where the old and new page's labels, value,
   header and selector were and are. A new gauge chosen while the menu stays open retakes the
   snapshot, as does a `SHIFT SHOW` step that puts the dots on the gauge or takes them off.
+- **Brightness page**: drawn over the same snapshot as the menu's other pages. A step redraws
+  only the slider between its old and new ends, the level, and whichever of the warning, `−` and
+  `+` changed. The level it shows is only on trial until `SAVE`: `App::panel_pct` picks between
+  it and the saved one, and the frame loop sends the panel whatever that gives whenever it
+  changes. The menu's percentages run from the board's `min_panel_pct` (0%) to all the panel can
+  do (100%), so below 100% the panel runs a little above the menu's figure: with a minimum of
+  5%, at 62% when the menu says 60%.
 
 ## Adding a board
 
@@ -1091,7 +1114,9 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
    differ). Update the size check in its `main.rs`.
 3. In `main.rs`, set the pins and the power-up order: PSRAM, settings, buses, panel, first
    frame, brightness, then the touch and CAN tasks and the shared frame loop
-   (`gauge_firmware::gauge_loop::run`, given the settings as loaded). The CAN task takes
+   (`gauge_firmware::gauge_loop::run`, given the settings as loaded, and what the display needs
+   from the brightness: its default level, the panel's level at 0%, and whether it can burn
+   in). The CAN task takes
    `can::CanPins`: the receive pin, the transmit pin and its name for the log. Wire them as
    under [Transceivers](#transceivers), with the pull-up on D and, for the car's bus, the
    power-up hold on Rs, so no boot text or pin glitch reaches the car's bus. A build whose

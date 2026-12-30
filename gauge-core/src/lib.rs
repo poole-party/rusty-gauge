@@ -15,6 +15,7 @@ mod display_size;
 mod panel_size;
 
 pub mod app;
+pub mod brightness;
 pub mod can;
 pub mod canvas;
 pub mod color;

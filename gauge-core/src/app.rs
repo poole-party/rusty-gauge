@@ -6,17 +6,20 @@
 //! with the latest sensor readings. `frame` draws into the framebuffer and
 //! returns the area that changed so the caller can flush just that.
 
+use crate::brightness::{Brightness, Profile};
 use crate::can;
 use crate::canvas::Canvas;
 use crate::color::Color;
 use crate::demo;
 use crate::gauges::GaugeKind;
-use crate::geom::{Rects, SCREEN};
+use crate::geom::{Rect, Rects, SCREEN};
+use crate::menu::slider::{Part, Slider};
 use crate::menu::{self, Header, Menu, MenuItem, Page, State, Target};
 use crate::mixture::{LeanWarning, demo_warning};
 use crate::render::{Renderer, View};
-use crate::saved::Setting;
+use crate::saved::{Saved, Setting};
 use crate::shift::{DIM, DOTS, ShiftLight, ShiftShow};
+use crate::touch::Move;
 
 /// The readout changes at most this often, so the digits stay legible.
 pub const READOUT_INTERVAL_MS: u64 = 100;
@@ -112,11 +115,56 @@ enum Screen {
     Gauge,
     Menu {
         stack: Stack,
-        /// The page on screen, and the state it was drawn in, once drawn.
-        shown: Option<(Menu, State)>,
+        /// The BRIGHTNESS page, while it is open over the main one.
+        slider: Option<Slider>,
+        /// What is on screen, once drawn.
+        shown: Option<Shown>,
         /// When the menu was opened or last touched.
         touched_ms: u64,
     },
+}
+
+/// The menu as drawn on screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shown {
+    /// A page of options, and the state it was drawn in.
+    List(Menu, State),
+    /// The BRIGHTNESS page.
+    Slider(Slider),
+}
+
+impl Shown {
+    /// Everywhere it draws.
+    fn drawn(&self) -> Rects {
+        match self {
+            Shown::List(menu, state) => menu.drawn(state),
+            Shown::Slider(slider) => slider.drawn(),
+        }
+    }
+
+    /// What to redraw to turn `old`, on screen, into this.
+    fn changes(&self, old: &Shown) -> Rects {
+        match (self, old) {
+            (Shown::List(menu, state), Shown::List(old, old_state)) if menu.page() == old.page() => menu.changes(old, old_state, state),
+            (Shown::Slider(slider), Shown::Slider(old)) => slider.changes(old),
+            // Another page.
+            _ => {
+                let mut rects = old.drawn();
+                for &r in self.drawn().as_slice() {
+                    rects.add(r);
+                }
+                rects
+            }
+        }
+    }
+
+    /// Draws it over the backdrop, clipped to `clips`.
+    fn draw(&self, cv: &mut Canvas, labels: &mut menu::Labels, clips: &[Rect]) {
+        match self {
+            Shown::List(menu, state) => menu.draw(cv, labels, state, clips),
+            Shown::Slider(slider) => slider.draw(cv, labels, clips),
+        }
+    }
 }
 
 pub struct App {
@@ -127,6 +175,11 @@ pub struct App {
     hot_swap: Option<GaugeKind>,
     /// Which gauges show the shift light, as SHIFT SHOW on the menu has it.
     shift_show: ShiftShow,
+    /// The brightness in use, as last saved. The BRIGHTNESS page shows the
+    /// level it is trying instead while it is open.
+    brightness: Brightness,
+    /// What this board's display needs from the brightness.
+    display: Profile,
     /// The shift dots' countdown, zone and flash, from the RPM every frame.
     shift: ShiftLight,
     /// The hot swap gauge is on screen rather than the active one. Only ever
@@ -155,15 +208,18 @@ pub struct App {
 }
 
 impl App {
-    /// Starts on the `active` gauge, with `hot_swap` and `shift_show` chosen
-    /// and demo mode off. `backdrop` must hold `WIDTH * HEIGHT` pixels; on the
-    /// device it lives in PSRAM.
-    pub fn new(active: GaugeKind, hot_swap: Option<GaugeKind>, shift_show: ShiftShow, backdrop: &'static mut [Color]) -> Self {
+    /// Starts with the settings `saved`, on the active gauge and with demo mode
+    /// off. Until they are saved, the active gauge is the oil temp and the
+    /// brightness is `display`'s own. `backdrop` must hold `WIDTH * HEIGHT`
+    /// pixels; on the device it lives in PSRAM.
+    pub fn new(saved: Saved, display: Profile, backdrop: &'static mut [Color]) -> Self {
         assert_eq!(backdrop.len(), crate::WIDTH * crate::HEIGHT, "backdrop size");
         Self {
-            active,
-            hot_swap,
-            shift_show,
+            active: saved.active.unwrap_or(GaugeKind::OilTemp),
+            hot_swap: saved.hot_swap,
+            shift_show: saved.shift_show.unwrap_or_default(),
+            brightness: saved.brightness.unwrap_or(display.default),
+            display,
             shift: ShiftLight::default(),
             showing_hot_swap: false,
             last_tap_ms: None,
@@ -211,6 +267,25 @@ impl App {
         self.shift_show
     }
 
+    /// The brightness in use, as last saved.
+    pub fn brightness(&self) -> Brightness {
+        self.brightness
+    }
+
+    /// The level the BRIGHTNESS page is trying, if it is open.
+    pub fn brightness_page(&self) -> Option<Brightness> {
+        match self.screen {
+            Screen::Menu { slider, .. } => slider.map(|s| s.level()),
+            Screen::Gauge => None,
+        }
+    }
+
+    /// What the panel should be set to now, in percent of all it can do. This
+    /// is the only place that decides it.
+    pub fn panel_pct(&self) -> u8 {
+        self.display.panel_pct(self.brightness_page().unwrap_or(self.brightness))
+    }
+
     pub fn demo(&self) -> bool {
         self.demo
     }
@@ -224,27 +299,28 @@ impl App {
         matches!(self.screen, Screen::Menu { .. })
     }
 
-    /// The menu page on screen, if the menu is open.
+    /// The menu page on screen, if the menu is open on one: not the
+    /// BRIGHTNESS page, which isn't a list.
     pub fn menu_page(&self) -> Option<&'static Page> {
         match self.screen {
-            Screen::Menu { stack, .. } => Some(stack.top().page()),
-            Screen::Gauge => None,
+            Screen::Menu { stack, slider: None, .. } => Some(stack.top().page()),
+            _ => None,
         }
     }
 
     /// Where to tap for `target` on the open menu's page, if it is on screen.
     pub fn menu_button(&self, target: Target) -> Option<(i32, i32)> {
         match self.screen {
-            Screen::Menu { stack, .. } => stack.top().button_center(target, &self.menu_state()),
-            Screen::Gauge => None,
+            Screen::Menu { stack, slider: None, .. } => stack.top().button_center(target, &self.menu_state()),
+            _ => None,
         }
     }
 
     /// The option sitting still in the open menu's selector, if one is.
     pub fn menu_selected(&self) -> Option<MenuItem> {
         match self.screen {
-            Screen::Menu { stack, .. } => stack.top().settled(),
-            Screen::Gauge => None,
+            Screen::Menu { stack, slider: None, .. } => stack.top().settled(),
+            _ => None,
         }
     }
 
@@ -252,28 +328,35 @@ impl App {
     /// [`App::long_press`] opens it on [`menu::MAIN`].
     pub fn open_menu(&mut self, page: &'static Page, now_ms: u64) {
         let stack = Stack::new(Menu::root(page, &self.menu_state()));
-        self.screen = Screen::Menu { stack, shown: None, touched_ms: now_ms };
+        self.screen = Screen::Menu { stack, slider: None, shown: None, touched_ms: now_ms };
     }
 
     /// The settings the menu shows as its main page's values, and opens the
     /// gauge pages on.
     fn menu_state(&self) -> State {
-        State { active: self.active, hot_swap: self.hot_swap, demo: self.demo, shift_show: self.shift_show }
+        State { active: self.active, hot_swap: self.hot_swap, demo: self.demo, shift_show: self.shift_show, brightness: self.brightness }
     }
 
-    /// Handles a finger touching down.
-    pub fn press(&mut self, now_ms: u64) {
+    /// Handles a finger touching down at `(x, y)`. On the BRIGHTNESS page's
+    /// slider it takes hold of it, and on its − or + it steps, at once.
+    pub fn press(&mut self, x: i32, y: i32, now_ms: u64) {
         self.pressed = true;
+        if let Screen::Menu { slider: Some(slider), .. } = &mut self.screen {
+            slider.press(x, y, now_ms);
+        }
         self.touch_menu(now_ms);
     }
 
     /// Handles a finger lifting after anything but a tap. If it was dragging
-    /// the menu, the option nearest the selector slides into it.
+    /// the menu, the option nearest the selector slides into it; if it had
+    /// hold of anything on the BRIGHTNESS page, it lets go.
     pub fn release(&mut self, now_ms: u64) {
         self.pressed = false;
         self.last_tap_ms = None;
-        if let Screen::Menu { stack, .. } = &mut self.screen {
-            stack.top_mut().release(now_ms);
+        match &mut self.screen {
+            Screen::Menu { slider: Some(slider), .. } => slider.release(),
+            Screen::Menu { stack, .. } => stack.top_mut().release(now_ms),
+            Screen::Gauge => {}
         }
         self.touch_menu(now_ms);
     }
@@ -305,9 +388,13 @@ impl App {
     /// On the menu: EXIT closes it and BACK goes back to the page underneath.
     /// Another option's row slides it into the selector. The value beside the
     /// selector acts on the option settled there: ACTIVE or HOT SWAP opens
-    /// its gauge page, SHIFT SHOW steps to its next choice (and saves it),
-    /// DEMO turns demo mode on or off, and SELECT makes the choice that gauge
-    /// and goes back. Anywhere else does nothing.
+    /// its gauge page, BRIGHTNESS opens its page, SHIFT SHOW steps to its next
+    /// choice (and saves it), DEMO turns demo mode on or off, and SELECT makes
+    /// the choice that gauge and goes back. Anywhere else does nothing.
+    ///
+    /// On the BRIGHTNESS page: SAVE keeps the level (and saves it) and goes
+    /// back, and BACK goes back to the level there was. The rest of the page
+    /// acts when pressed.
     pub fn tap(&mut self, x: i32, y: i32, now_ms: u64) -> Option<Setting> {
         self.pressed = false;
         let (gauge, dots) = (self.gauge(), self.dots_shown());
@@ -330,7 +417,7 @@ impl App {
 
     fn act_on_tap(&mut self, x: i32, y: i32, now_ms: u64) -> Option<Setting> {
         let state = self.menu_state();
-        let Screen::Menu { stack, .. } = &mut self.screen else {
+        let Screen::Menu { stack, slider, .. } = &mut self.screen else {
             match self.last_tap_ms.take() {
                 Some(t) if now_ms.saturating_sub(t) <= DOUBLE_TAP_MS => {
                     if self.hot_swap.is_some_and(|k| k != self.active) {
@@ -341,6 +428,20 @@ impl App {
             }
             return None;
         };
+        if let Some(page) = slider {
+            page.release();
+            let level = page.level();
+            let part = Slider::hit_test(x, y);
+            if let Some(Part::Save | Part::Header) = part {
+                *slider = None;
+                stack.top_mut().restart_value();
+            }
+            self.touch_menu(now_ms);
+            return (part == Some(Part::Save) && level != self.brightness).then(|| {
+                self.brightness = level;
+                Setting::Brightness(level)
+            });
+        }
         let menu = stack.top_mut();
         let changed = match menu.hit_test(x, y) {
             Some(Target::Header) => match menu.header() {
@@ -364,6 +465,10 @@ impl App {
                 }
                 Some(MenuItem::HotSwap) => {
                     stack.push(Menu::child(&menu::HOT_SWAP_GAUGES, &state));
+                    None
+                }
+                Some(MenuItem::Brightness) => {
+                    *slider = Some(Slider::new(self.brightness, self.display.burns_in));
                     None
                 }
                 Some(MenuItem::ShiftShow) => {
@@ -402,11 +507,16 @@ impl App {
         changed
     }
 
-    /// Handles a finger dragging `dy` pixels down (negative: up): scrolls the
-    /// menu's page on screen, if it is open, and keeps it open.
-    pub fn drag(&mut self, dy: i32, now_ms: u64) {
-        if let Screen::Menu { stack, .. } = &mut self.screen {
-            stack.top_mut().drag(dy);
+    /// Handles a finger's move `m`: scrolls the menu's page on screen, or takes
+    /// the BRIGHTNESS page's slider along if the finger has hold of it, and
+    /// keeps the menu open.
+    pub fn drag(&mut self, m: Move, now_ms: u64) {
+        match &mut self.screen {
+            Screen::Menu { slider: Some(slider), .. } => slider.drag(m.x, m.y),
+            // A list stays put when the finger moves sideways, or as little
+            // as in a tap.
+            Screen::Menu { stack, .. } if m.dy != 0 => stack.top_mut().drag(m.dy),
+            _ => {}
         }
         self.touch_menu(now_ms);
     }
@@ -439,8 +549,10 @@ impl App {
         let rpm = if self.gauge() == GaugeKind::Tach { self.value(now_ms, readings) } else { readings.rpm };
         self.shift.update(rpm, now_ms);
         let state = self.menu_state();
-        if let Screen::Menu { stack, .. } = &mut self.screen {
-            stack.top_mut().tick(now_ms, &state);
+        match &mut self.screen {
+            Screen::Menu { slider: Some(slider), .. } => slider.tick(now_ms),
+            Screen::Menu { stack, .. } => stack.top_mut().tick(now_ms, &state),
+            Screen::Gauge => {}
         }
         if let Screen::Menu { touched_ms, .. } = self.screen
             && !self.pressed
@@ -455,8 +567,8 @@ impl App {
             r.invalidate();
             self.menu_drawn = false;
         }
-        if let Screen::Menu { stack, shown, touched_ms } = self.screen {
-            let menu = stack.top();
+        if let Screen::Menu { stack, slider, shown, touched_ms } = self.screen {
+            let now = slider.map_or(Shown::List(stack.top(), state), Shown::Slider);
             let dirty = match shown {
                 None => {
                     // The menu dims what's on screen, so bring the gauge up
@@ -468,21 +580,20 @@ impl App {
                     self.menu_drawn = true;
                     Rects::from(SCREEN)
                 }
-                Some((old, old_state)) if old == menu && old_state == state => return Rects::EMPTY,
-                Some((old, old_state)) => {
+                Some(old) if old == now => return Rects::EMPTY,
+                Some(old) => {
                     // Scrolled, toggled or changed page: put back the
-                    // backdrop where the options and value were and now
-                    // are, and the selector if its length changed, then
-                    // draw them there anew.
-                    let dirty = menu.changes(&old, &old_state, &state);
+                    // backdrop where anything that changed was and now is,
+                    // then draw there anew.
+                    let dirty = now.changes(&old);
                     for &area in dirty.as_slice() {
                         cv.copy_rect_from(self.backdrop, area);
                     }
                     dirty
                 }
             };
-            menu.draw(cv, &mut self.labels, &state, dirty.as_slice());
-            self.screen = Screen::Menu { stack, shown: Some((menu, state)), touched_ms };
+            now.draw(cv, &mut self.labels, dirty.as_slice());
+            self.screen = Screen::Menu { stack, slider, shown: Some(now), touched_ms };
             return dirty;
         }
         self.draw_gauge(now_ms, readings, r, cv)
@@ -508,6 +619,9 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Explicit, over the glob imports: `MenuItem::Brightness` shares the name.
+    use crate::brightness::{Brightness, level};
+    use crate::canvas::first_diff;
     use crate::color::{self, Color};
     use crate::geom::Rect;
     use crate::menu::SLIDE_MS;
@@ -522,6 +636,21 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
 
+    /// The middle of the screen.
+    const CENTER: (i32, i32) = (WIDTH as i32 / 2, HEIGHT as i32 / 2);
+    const SIXTY: Brightness = level(60);
+    /// A display that can burn in, at 60% until told otherwise.
+    const AMOLED: Profile = Profile { default: SIXTY, min_panel_pct: 5, burns_in: true };
+
+    fn new_app(active: GaugeKind, hot_swap: Option<GaugeKind>, shift_show: ShiftShow) -> App {
+        App::new(Saved { active: Some(active), hot_swap, shift_show: Some(shift_show), brightness: None }, AMOLED, leak_pixels())
+    }
+
+    /// A finger's move `dy` pixels down, somewhere on the menu's list.
+    fn down(dy: i32) -> Move {
+        Move { x: CENTER.0, y: CENTER.1 + dy, dy }
+    }
+
     fn leak_pixels() -> &'static mut [Color] {
         Box::leak(vec![0u16; WIDTH * HEIGHT].into_boxed_slice())
     }
@@ -531,7 +660,7 @@ mod tests {
     }
 
     fn setup_with(active: GaugeKind, hot_swap: Option<GaugeKind>) -> (App, Renderer, Vec<Color>) {
-        (App::new(active, hot_swap, ShiftShow::default(), leak_pixels()), Renderer::new(leak_pixels(), leak_pixels()), vec![0u16; WIDTH * HEIGHT])
+        (new_app(active, hot_swap, ShiftShow::default()), Renderer::new(leak_pixels(), leak_pixels()), vec![0u16; WIDTH * HEIGHT])
     }
 
     /// A tap in the middle of the gauge.
@@ -578,11 +707,6 @@ mod tests {
         assert!(rig.app.wants_mixture());
     }
 
-    /// The first pixel where `a` and `b` differ.
-    fn first_diff(a: &[Color], b: &[Color]) -> Option<(usize, usize)> {
-        a.iter().zip(b).position(|(p, q)| p != q).map(|i| (i % WIDTH, i / WIDTH))
-    }
-
     /// An app drawing into a framebuffer, with a clock each step moves on.
     struct Rig {
         app: App,
@@ -600,7 +724,7 @@ mod tests {
         }
 
         fn with_shift_show(active: GaugeKind, shift_show: ShiftShow) -> Self {
-            Rig { app: App::new(active, None, shift_show, leak_pixels()), ..Self::new(active, None) }
+            Rig { app: new_app(active, None, shift_show), ..Self::new(active, None) }
         }
 
         /// What the screen shows at each shift dot's center, left to right:
@@ -653,7 +777,7 @@ mod tests {
 
         fn drag(&mut self, dy: i32) {
             self.t += 10;
-            self.app.drag(dy, self.t);
+            self.app.drag(down(dy), self.t);
         }
 
         fn release(&mut self) {
@@ -696,7 +820,11 @@ mod tests {
         /// must show, however it got there.
         fn drawn_from_scratch(&self) -> Vec<Color> {
             let mut fb = self.app.backdrop.to_vec();
-            self.menu().draw(&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &mut menu::Labels::new(), &self.app.menu_state(), &[SCREEN]);
+            let (cv, labels) = (&mut Canvas::new(&mut fb, WIDTH, HEIGHT), &mut menu::Labels::new());
+            match self.app.screen {
+                Screen::Menu { slider: Some(slider), .. } => slider.draw(cv, labels, &[SCREEN]),
+                _ => self.menu().draw(cv, labels, &self.app.menu_state(), &[SCREEN]),
+            }
             fb
         }
 
@@ -822,19 +950,19 @@ mod tests {
         let mut rig = Rig::new(OilTemp, None);
         rig.open();
         let value = rig.app.menu_button(Target::Value).unwrap();
-        rig.tap(Target::Row(2));
+        rig.tap(Target::Row(1));
         // On its way, with no value showing, a tap where the value was does
         // nothing: it doesn't act, nor turn the list back.
         assert_eq!(rig.app.menu_selected(), None);
         rig.frame_exact("the first frame of the slide");
         assert_eq!(rig.app.menu_button(Target::Value), None);
         assert_eq!(rig.tap_at(value.0, value.1), None);
-        assert_eq!(rig.app.shift_show(), ShiftShow::TachOnly);
+        assert_eq!(rig.app.menu_page(), Some(&menu::MAIN));
         // It arrives after SLIDE_MS, its value showing, every frame drawn exactly.
         for _ in 0..(SLIDE_MS / 10) {
             rig.frame_exact("a frame of the slide");
         }
-        assert_eq!(rig.app.menu_selected(), Some(MenuItem::ShiftShow));
+        assert_eq!(rig.app.menu_selected(), Some(HotSwap));
         assert!(rig.app.menu_button(Target::Value).is_some());
     }
 
@@ -843,15 +971,15 @@ mod tests {
         let mut rig = Rig::new(OilTemp, None);
         rig.open();
         // Past halfway to HOT SWAP...
-        rig.app.press(rig.t);
+        rig.press(CENTER);
         rig.drag(-crate::px_i(50.0));
         rig.frame();
         assert_eq!(rig.app.menu_selected(), None);
         rig.release();
         rig.settle();
         assert_eq!(rig.app.menu_selected(), Some(HotSwap));
-        // ...and not quite halfway on to DEMO.
-        rig.app.press(rig.t);
+        // ...and not quite halfway on to BRIGHTNESS.
+        rig.press(CENTER);
         rig.drag(-crate::px_i(20.0));
         rig.release();
         rig.settle();
@@ -872,7 +1000,7 @@ mod tests {
     fn lifting_after_the_long_press_selects_nothing() {
         let (mut app, mut r, mut fb) = setup();
         let rd = Readings::default();
-        app.press(0);
+        app.press(CENTER.0, CENTER.1, 0);
         app.long_press(2_000);
         assert!(app.menu_open());
         app.frame(2_010, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
@@ -905,7 +1033,7 @@ mod tests {
         let rd = Readings::default();
         app.long_press(1000);
         app.frame(1010, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        app.drag(-10, 5000);
+        app.drag(down(-10), 5000);
         app.frame(1000 + MENU_TIMEOUT_MS, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
         assert!(app.menu_open());
         app.frame(5000 + MENU_TIMEOUT_MS, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
@@ -923,7 +1051,7 @@ mod tests {
         app.long_press(1000);
         frame(&mut app, 1010);
         // A finger rests on the menu without moving, long past the timeout.
-        app.press(2000);
+        app.press(CENTER.0, CENTER.1, 2000);
         assert!(frame(&mut app, 2000 + 3 * MENU_TIMEOUT_MS));
         // The countdown starts again when it lifts.
         app.release(60_000);
@@ -932,7 +1060,7 @@ mod tests {
 
         // A press alone also restarts it.
         app.long_press(100_000);
-        app.press(105_000);
+        app.press(CENTER.0, CENTER.1, 105_000);
         app.release(105_100);
         assert!(frame(&mut app, 100_000 + MENU_TIMEOUT_MS));
         assert!(!frame(&mut app, 105_100 + MENU_TIMEOUT_MS));
@@ -943,7 +1071,7 @@ mod tests {
         let (mut app, mut r, mut fb) = setup();
         let rd = Readings::default();
         app.frame(0, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        app.drag(-40, 10);
+        app.drag(down(-40), 10);
         app.release(15);
         assert!(!app.menu_open());
         assert_eq!(app.frame(20, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT)).bounds(), Rect::EMPTY);
@@ -961,7 +1089,7 @@ mod tests {
         assert_eq!(rig.frame().bounds(), SCREEN);
         // Dragged step by step: only where labels were and are is redrawn,
         // not one box around them all, and the screen is always exact.
-        rig.app.press(rig.t);
+        rig.press(CENTER);
         for dy in [-25, -60, -7, 30, -100, -38] {
             rig.drag(dy);
             let dirty = rig.frame_exact(&alloc::format!("a drag of {dy}"));
@@ -995,8 +1123,8 @@ mod tests {
         rig.open();
         // One change a frame, each redrawing only what moved: into the
         // active gauge page, back, to HOT SWAP and into its page, a choice
-        // made (the gauge on screen stays), then to SHIFT SHOW and its next
-        // choice, and to DEMO and on.
+        // made (the gauge on screen stays), then past BRIGHTNESS to SHIFT SHOW
+        // and its next choice, and to DEMO and on.
         let steps = [
             ("ACTIVE's value", Target::Value),
             ("BACK", Target::Header),
@@ -1004,9 +1132,10 @@ mod tests {
             ("HOT SWAP's value", Target::Value),
             ("sliding to BOOST", Target::Row(1)),
             ("SELECT", Target::Value),
-            ("sliding to SHIFT SHOW", Target::Row(2)),
+            ("sliding to BRIGHTNESS", Target::Row(2)),
+            ("sliding to SHIFT SHOW", Target::Row(3)),
             ("SHIFT SHOW's value", Target::Value),
-            ("sliding to DEMO", Target::Row(3)),
+            ("sliding to DEMO", Target::Row(4)),
             ("DEMO on", Target::Value),
         ];
         for (what, target) in steps {
@@ -1020,13 +1149,15 @@ mod tests {
         assert_eq!(rig.app.hot_swap(), Some(Boost));
         assert_eq!(rig.app.shift_show(), ShiftShow::Off);
         // Several changes before one frame: DEMO off, on and off, and on its
-        // way back to HOT SWAP...
-        for target in [Target::Value, Target::Value, Target::Value, Target::Row(1)] {
+        // way back up...
+        for target in [Target::Value, Target::Value, Target::Value, Target::Row(2)] {
             rig.tap(target);
         }
         rig.frame_exact("toggles and a slide");
         assert!(!rig.app.demo());
-        // ...then into its page, back, and in again.
+        // ...then to HOT SWAP, into its page, back, and in again.
+        rig.settle();
+        rig.tap(Target::Row(1));
         rig.settle();
         for target in [Target::Value, Target::Header, Target::Value] {
             rig.tap(target);
@@ -1126,7 +1257,7 @@ mod tests {
 
     #[test]
     fn starts_with_the_saved_hot_swap() {
-        let app = App::new(Boost, Some(Coolant), ShiftShow::default(), leak_pixels());
+        let app = new_app(Boost, Some(Coolant), ShiftShow::default());
         assert_eq!((app.gauge(), app.active(), app.hot_swap()), (Boost, Boost, Some(Coolant)));
     }
 
@@ -1199,7 +1330,7 @@ mod tests {
         assert_eq!(app.gauge(), OilTemp);
         // A drag or hold between two taps cancels the first.
         tap_gauge(&mut app, 3_000);
-        app.press(3_050);
+        app.press(CENTER.0, CENTER.1, 3_050);
         app.release(3_200);
         tap_gauge(&mut app, 3_300);
         assert_eq!(app.gauge(), OilTemp);
@@ -1339,7 +1470,7 @@ mod tests {
         }
     }
 
-    /// COOLANT TEMP is too long for the main page beside SHIFT SHOW's
+    /// COOLANT TEMP is too long for the main page beside BRIGHTNESS's
     /// selector, so it scrolls back and forth: every frame exactly what
     /// drawing the menu in one go gives, each step redrawing only the
     /// selector's row, and nothing while it holds at either end.
@@ -1404,5 +1535,180 @@ mod tests {
         rig.t = 12_000 - 10;
         rig.frame(); // the sweep is past 6200 (6400 rpm): the flash comes on
         assert_eq!(rig.dots(), [color::GOLD; DOTS]);
+    }
+
+    impl Rig {
+        /// Opens the menu and, from it, the BRIGHTNESS page.
+        fn open_brightness(&mut self) {
+            self.open();
+            self.bring(MenuItem::Brightness);
+            assert_eq!(self.tap(Target::Value), None);
+            self.frame();
+        }
+
+        fn press(&mut self, (x, y): (i32, i32)) {
+            self.t += 10;
+            self.app.press(x, y, self.t);
+        }
+
+        fn move_to(&mut self, (x, y): (i32, i32)) {
+            self.t += 10;
+            self.app.drag(Move { x, y, dy: 0 }, self.t);
+        }
+
+        /// The level the open BRIGHTNESS page shows, in percent.
+        fn trying(&self) -> u8 {
+            self.app.brightness_page().expect("the BRIGHTNESS page is open").pct()
+        }
+
+        /// Presses and lifts on `part` of the open BRIGHTNESS page.
+        fn tap_part(&mut self, part: Part) -> Option<Setting> {
+            let (x, y) = part.center();
+            self.press((x, y));
+            self.tap_at(x, y)
+        }
+    }
+
+    /// Where a finger picks `pct` on the BRIGHTNESS page's slider.
+    fn bar(pct: u8) -> (i32, i32) {
+        Slider::bar_at(level(pct))
+    }
+
+    /// It opens over the same dimmed gauge as the other pages, redrawing only
+    /// where the two pages draw.
+    #[test]
+    fn brightness_opens_its_own_page() {
+        let mut rig = Rig::new(OilTemp, None);
+        assert_eq!((rig.app.brightness(), rig.app.brightness_page()), (SIXTY, None));
+        rig.open();
+        rig.bring(MenuItem::Brightness);
+        assert_eq!(rig.tap(Target::Value), None);
+        assert_eq!(rig.app.brightness_page(), Some(SIXTY));
+        assert!(rig.app.menu_open());
+        assert_eq!((rig.app.menu_page(), rig.app.menu_selected()), (None, None), "it isn't a list");
+        let dirty = rig.frame_exact("opening");
+        assert!(!dirty.is_empty() && dirty.bounds() != SCREEN, "{dirty:?}");
+        assert_eq!(rig.frame().as_slice(), &[]);
+    }
+
+    /// Dragging the slider shows each level on the panel at once. SAVE keeps
+    /// it: that, and only that, saves it.
+    #[test]
+    fn dragging_the_slider_and_saving_sets_the_brightness() {
+        let mut rig = Rig::new(OilTemp, None);
+        assert_eq!(rig.app.panel_pct(), 62); // 60% of the way from 5 to 100
+        rig.open_brightness();
+        rig.press(bar(60));
+        for (pct, panel) in [(65, 67), (75, 76), (85, 86), (90, 91)] {
+            rig.move_to(bar(pct));
+            assert_eq!((rig.trying(), rig.app.panel_pct()), (pct, panel));
+            assert_eq!(rig.app.brightness(), SIXTY, "not kept yet");
+        }
+        rig.release();
+        assert_eq!((rig.trying(), rig.app.panel_pct()), (90, 91), "lifting changes nothing");
+        // SAVE keeps it, on the main menu again.
+        let ninety = level(90);
+        assert_eq!(rig.tap_part(Part::Save), Some(Setting::Brightness(ninety)));
+        assert_eq!((rig.app.brightness(), rig.app.brightness_page(), rig.app.panel_pct()), (ninety, None, 91));
+        assert_eq!((rig.app.menu_page(), rig.app.menu_selected()), (Some(&menu::MAIN), Some(MenuItem::Brightness)));
+        // The page opens on it next time, and saving it again writes nothing.
+        rig.frame();
+        rig.tap(Target::Value);
+        assert_eq!(rig.trying(), 90);
+        assert_eq!(rig.tap_part(Part::Save), None);
+        assert_eq!(rig.app.brightness_page(), None);
+    }
+
+    /// − and + go by one percent, once a tap, and any level can be saved.
+    #[test]
+    fn the_signs_fine_tune_the_brightness() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open_brightness();
+        for (part, pct) in [(Part::More, 61), (Part::More, 62), (Part::More, 63), (Part::Less, 62)] {
+            assert_eq!(rig.tap_part(part), None);
+            rig.frame_exact("a step");
+            assert_eq!(rig.trying(), pct);
+        }
+        // Held, it goes on until the finger lifts.
+        rig.press(Part::Less.center());
+        for _ in 0..200 {
+            rig.frame();
+        }
+        rig.release();
+        let pct = rig.trying();
+        assert!((40..50).contains(&pct), "{pct}% after 2 s");
+        for _ in 0..200 {
+            rig.frame();
+        }
+        assert_eq!(rig.trying(), pct);
+        assert_eq!(rig.tap_part(Part::Save), Some(Setting::Brightness(level(pct))));
+    }
+
+    /// BACK leaves without keeping the level: the panel goes back to the
+    /// brightness it had.
+    #[test]
+    fn back_cancels_a_new_brightness() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open_brightness();
+        rig.press(bar(100));
+        rig.release();
+        assert_eq!(rig.app.panel_pct(), 100);
+        assert_eq!(rig.tap_part(Part::Header), None);
+        assert_eq!((rig.app.brightness(), rig.app.brightness_page(), rig.app.panel_pct()), (SIXTY, None, 62));
+        assert_eq!((rig.app.menu_page(), rig.app.menu_selected()), (Some(&menu::MAIN), Some(MenuItem::Brightness)));
+        rig.frame_exact("BACK");
+    }
+
+    /// So does the timeout, back on the gauge.
+    #[test]
+    fn the_timeout_cancels_a_new_brightness() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open_brightness();
+        let (x, y) = bar(100);
+        rig.press((x, y));
+        assert_eq!(rig.tap_at(x, y), None);
+        assert_eq!(rig.app.panel_pct(), 100);
+        rig.t += MENU_TIMEOUT_MS;
+        assert_eq!(rig.frame().as_slice(), &[SCREEN], "the gauge is back");
+        assert!(!rig.app.menu_open());
+        assert_eq!((rig.app.brightness(), rig.app.brightness_page(), rig.app.panel_pct()), (SIXTY, None, 62));
+        // The same screen as if the menu had never been opened.
+        let mut fresh = Rig::new(OilTemp, None);
+        fresh.frame();
+        assert_eq!(first_diff(&rig.fb, &fresh.fb), None);
+    }
+
+    /// However the page got to a level, the screen is what drawing the page in
+    /// one go gives, and a step redraws only what it changes.
+    #[test]
+    fn the_brightness_page_redraws_exactly() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open_brightness();
+        rig.press(bar(60));
+        for pct in [65, 80, 85, 100, 75, 60, 40, 15, 0, 5] {
+            rig.move_to(bar(pct));
+            let dirty = rig.frame_exact("a step of the slider");
+            assert!(!dirty.is_empty() && dirty.bounds().height() < HEIGHT as i32 / 2, "{pct}%: {dirty:?}");
+        }
+        rig.release();
+        // Back on the menu, and in again, more than once before a frame.
+        rig.tap_part(Part::Save);
+        rig.frame_exact("SAVE");
+        assert_eq!(rig.menu().page(), &menu::MAIN);
+        rig.tap(Target::Value);
+        rig.tap_part(Part::Header);
+        rig.frame_exact("in and out");
+    }
+
+    /// Sideways moves reach the app for the slider's sake. On a list they do
+    /// nothing: the value stays up.
+    #[test]
+    fn sideways_moves_leave_a_list_alone() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open();
+        rig.press(CENTER);
+        rig.move_to((CENTER.0 + 60, CENTER.1));
+        assert_eq!(rig.app.menu_selected(), Some(Active));
+        assert_eq!(rig.frame().as_slice(), &[]);
     }
 }

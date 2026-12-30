@@ -55,7 +55,7 @@ use esp_hal::{
     timer::timg::TimerGroup,
 };
 use esp_storage::FlashStorage;
-use gauge_core::pixel_shift::PixelShift;
+use gauge_core::{brightness::{Brightness, Profile}, pixel_shift::PixelShift};
 use gauge_firmware::{
     can::{self, CanPins}, co5300::Co5300Panel, gauge_loop::Options, i2c::I2cBus, settings::Settings,
 };
@@ -64,8 +64,9 @@ use static_cell::StaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
-/// Display brightness, percent.
-const BRIGHTNESS_PCT: u8 = 60;
+/// The display's brightness: 60% until another level is saved. An AMOLED's
+/// pixels wear, so the menu warns about the levels that risk burn-in.
+const DISPLAY: Profile = Profile { default: Brightness::from_pct(60).unwrap(), min_panel_pct: 5, burns_in: true };
 /// QSPI clock for the panel.
 const QSPI_MHZ: u32 = 80;
 
@@ -128,7 +129,7 @@ async fn main(spawner: Spawner) -> ! {
     info!("panel ready, QSPI at {QSPI_MHZ} MHz");
 
     if cfg!(feature = "test-pattern") {
-        gauge_firmware::test_pattern::show(&mut panel, BRIGHTNESS_PCT).await;
+        gauge_firmware::test_pattern::show(&mut panel, DISPLAY.panel_pct(DISPLAY.default)).await;
     }
 
     // Burn-in protection: move the picture a little every 90 s, from a
@@ -154,7 +155,7 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(can::can_task(can_pins).expect("spawn CAN task"));
 
     let opts = Options {
-        brightness_pct: BRIGHTNESS_PCT,
+        display: DISPLAY,
         boot_demo: cfg!(feature = "boot-demo"),
         scroll_bench: cfg!(feature = "scroll-bench"),
     };

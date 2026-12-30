@@ -73,13 +73,13 @@ is host-testable:
 
 1. **`gauge-core`** (`no_std` + `alloc`): everything without hardware, including sensor math
    (`sensor.rs`), CAN frame decoding (`can.rs`), gauge specs and color zones (`gauges.rs`), the
-   mixture's lean warning (`mixture.rs`), the SDF renderer, the menu, the `App` state machine,
-   the pixel-shift schedule, touch gesture detection, and even chip-specific frame parsing
-   (`cst9217.rs`). It also holds the display bus and every rule for transmitting: the frames
-   and `DisplayLink`, which decides when a display may transmit (`link.rs`); the OBD-II mixture
-   request and reply (`obd.rs`); and the hub's `Poller` and `DisplayPort`, which decide when the
-   hub may transmit on each bus (`hub.rs`). Put new decode, parse or rule logic here, not in the
-   firmware, so it gets unit tests.
+   mixture's lean warning (`mixture.rs`), the SDF renderer, the menu, the brightness levels
+   (`brightness.rs`), the `App` state machine, the pixel-shift schedule, touch gesture detection,
+   and even chip-specific frame parsing (`cst9217.rs`). It also holds the display bus and every
+   rule for transmitting: the frames and `DisplayLink`, which decides when a display may transmit
+   (`link.rs`); the OBD-II mixture request and reply (`obd.rs`); and the hub's `Poller` and
+   `DisplayPort`, which decide when the hub may transmit on each bus (`hub.rs`). Put new decode,
+   parse or rule logic here, not in the firmware, so it gets unit tests.
 2. **`firmware/common`** (`gauge-firmware`): the displays' chip drivers, the embassy tasks (CAN
    and touch), the settings store, and the shared frame loop `gauge_loop::run`. Boards plug into
    it through two traits, `Panel` (`panel.rs`) and `TouchController` (`touch.rs`), and give the
@@ -110,14 +110,20 @@ forward queue, behind a critical section). It logs over USB Serial/JTAG only.
   `App::press/drag/long_press/tap/release`, calls
   `App::frame(now, &readings, &mut renderer, &mut canvas)`, which returns dirty `Rects`, and
   hands those to `Panel::present`. A setting change (`saved::Setting`: the active or hot swap
-  gauge, or SHIFT SHOW) returned by `App::tap` is persisted with `Settings::save`. Only a tap on
-  a gauge page's `SELECT` or on SHIFT SHOW's value returns one; leaving a page or the menu
-  timing out saves nothing. A double tap that swaps to the hot swap gauge is handled inside
-  `App` and saves nothing. A full redraw is a dirty list of exactly `[SCREEN]`; `gauge_loop`
+  gauge, SHIFT SHOW, or the brightness) returned by `App::tap` is persisted with
+  `Settings::save`. Only a tap on a gauge page's `SELECT`, on SHIFT SHOW's value or on the
+  BRIGHTNESS page's `SAVE` returns one; leaving a page with `BACK` or the menu timing out saves
+  nothing. A double tap that swaps to the hot swap gauge is handled inside `App` and saves
+  nothing. A full redraw is a dirty list of exactly `[SCREEN]`; `gauge_loop`
   resets its ticker after one, so test for exactly that rather than `bounds() == SCREEN`.
 - `App::frame` also advances the menu's snap animation (`Menu::tick`), so a list slides into the
   selector over `menu::SLIDE_MS` whether or not gestures arrive. The same tick scrolls a value
   too long for its space, from its start each time an option settles or a page comes back.
+- After presenting, `gauge_loop::run` sets the panel to `App::panel_pct()` whenever that changes.
+  It is the only place that decides the panel's brightness: the level the BRIGHTNESS page is
+  trying while it is open (`BACK` and the timeout drop it), otherwise the saved one, mapped by the board's
+  `brightness::Profile` so that 0% on the menu is still readable. Anything else that dims the
+  display belongs there.
 - `App::frame` feeds the RPM to the shift light (`shift::ShiftLight`) every frame, menu open or
   not: on the tach, the value it shows (demo sweep included); on other gauges, `readings.rpm`.
   `ShiftLight::dots` turns that into the six shift dots' colors, which `App` puts in the
@@ -163,9 +169,15 @@ builds at that board's size and for that crate's target.
   longest label, so `Menu::draw` draws it into every dirty rect. Scroll frames restore from
   that snapshot only where labels and the value were and are (only the value's, when just the
   value scrolls), then redraw the selector and the labels (black where they cross the
-  selector). A page change also redraws the old and new
-  selectors' area. If the gauge on screen changes while the menu stays open, or a SHIFT SHOW
-  step puts the dots on it or takes them off, the snapshot is retaken (a full redraw).
+  selector). A page change redraws everywhere either page draws (`drawn`). If the gauge on
+  screen changes while the menu stays open, or a SHIFT SHOW step puts the dots on it or takes
+  them off, the snapshot is retaken (a full redraw).
+- The BRIGHTNESS page (`menu::slider::Slider`) is the one menu page that isn't a `menu::Page`:
+  the selector is a slider, with −, `SAVE` and + in the row under it. It shares the other pages'
+  snapshot, header and selector shape. `App` keeps what is on screen as `Shown`, a list or the
+  slider; a step on the page redraws only what `Slider::changes` gives. Unlike a list, it acts
+  on the press (the slider, − and +) as well as on the tap (`SAVE` and `BACK`), and
+  `Slider::tick` repeats − and + while held.
 
 ### Things that are deliberate on the hardware
 

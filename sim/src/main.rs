@@ -15,12 +15,17 @@ use std::{
 use gauge_core::{
     HEIGHT, WIDTH,
     app::{App, DOUBLE_TAP_MS, Readings},
+    brightness::{Brightness, Profile},
     canvas::Canvas,
     color::{self, Color},
     gauges::{BOOST, COOLANT, GaugeKind, GaugeSpec, INTAKE_TEMP, MIXTURE, OIL_TEMP, TACH},
-    menu::{SLIDE_MS, Target, VALUE_HOLD_MS},
+    menu::{
+        SLIDE_MS, Target, VALUE_HOLD_MS,
+        slider::{Part, Slider},
+    },
     render::{Renderer, View},
-    shift::{DOTS, ShiftLight, ShiftShow},
+    saved::Saved,
+    shift::{DOTS, ShiftLight},
 };
 
 /// One folder per panel size, so screens for different panels sit side by
@@ -28,6 +33,9 @@ use gauge_core::{
 fn out_dir() -> PathBuf {
     PathBuf::from(format!("sim/out/{WIDTH}x{HEIGHT}"))
 }
+
+/// The display the menu is shown on: like the 1.75", one that can burn in.
+const DISPLAY: Profile = Profile { default: Brightness::from_pct(60).unwrap(), min_panel_pct: 5, burns_in: true };
 
 fn main() {
     let out = out_dir();
@@ -93,11 +101,11 @@ fn main() {
     // partway, BOOST in the selector, then SELECT (the main page over the new
     // gauge). Then HOT SWAP and its page, COOLANT TEMP in the selector and
     // selected (back on the main page, where COOLANT TEMP is too long to fit
-    // beside SHIFT SHOW's longer selector: it fades at its end, then scrolls
-    // to show it), SHIFT SHOW stepped through OFF and ALL GAUGES back to TACH
-    // ONLY, and DEMO off and on.
+    // beside BRIGHTNESS's longer selector: it fades at its end, then scrolls
+    // to show it), BRIGHTNESS, SHIFT SHOW stepped through OFF and ALL GAUGES
+    // back to TACH ONLY, and DEMO off and on.
     let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0), afr: Some(14.7) };
-    let mut app = App::new(GaugeKind::OilTemp, None, ShiftShow::default(), leak_pixels());
+    let mut app = App::new(Saved::default(), DISPLAY, leak_pixels());
     renderer.invalidate();
     app.frame(0, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
     app.long_press(10);
@@ -115,14 +123,17 @@ fn main() {
         (Some("menu_hot_swap_coolant"), &[Row(3)], SLIDE_MS),
         (Some("menu_hot_swap_chosen"), &[Value], 10),
         (Some("menu_hot_swap_chosen_scrolled"), &[], VALUE_HOLD_MS + 2_000),
-        (Some("menu_shift_show"), &[Row(2)], SLIDE_MS),
+        (Some("menu_brightness"), &[Row(2)], SLIDE_MS),
+        (Some("menu_shift_show"), &[Row(3)], SLIDE_MS),
         (Some("menu_shift_show_off"), &[Value], 10),
         (Some("menu_shift_show_all"), &[Value], 10),
         (None, &[Value], 10),
-        (Some("menu_demo"), &[Row(3)], SLIDE_MS),
+        (Some("menu_demo"), &[Row(4)], SLIDE_MS),
         (Some("menu_demo_on"), &[Value], 10),
-        // DEMO off again, and EXIT.
-        (None, &[Value, Header], 10),
+        // DEMO off again, and back to BRIGHTNESS and into its page.
+        (None, &[Value], 10),
+        (None, &[Row(2)], SLIDE_MS),
+        (None, &[Value], 10),
     ];
     let mut t = 20;
     for &(name, taps, wait) in steps {
@@ -137,7 +148,27 @@ fn main() {
         }
         t += 10;
     }
+    // The BRIGHTNESS page: as it opens, dragged to other levels, and with a
+    // finger on + for the last percent, then SAVE, on the main page with the
+    // new level.
+    let at = |pct| Slider::bar_at(Brightness::from_pct(pct).unwrap());
+    for (pct, (x, y)) in [(60, at(60)), (0, at(0)), (25, at(25)), (50, at(50)), (100, at(100)), (90, at(90)), (75, at(75)), (76, Part::More.center())] {
+        app.press(x, y, t);
+        assert_eq!(app.brightness_page().map(Brightness::pct), Some(pct));
+        t += 10;
+        app.frame(t, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
+        shots.push((format!("brightness_{pct}"), fb.clone()));
+        app.release(t);
+    }
+    let (x, y) = Part::Save.center();
+    app.tap(x, y, t);
+    t += 10;
+    app.frame(t, &rd, &mut renderer, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
+    shots.push(("menu_brightness_changed".to_string(), fb.clone()));
+    let (x, y) = app.menu_button(Header).expect("EXIT");
+    app.tap(x, y, t);
     assert!(!app.menu_open(), "EXIT closed the menu");
+    t += 10;
     // Then a double tap on the gauge: the hot swap gauge.
     let (cx, cy) = (WIDTH as i32 / 2, HEIGHT as i32 / 2);
     app.tap(cx, cy, t);
@@ -171,7 +202,7 @@ fn dots(rpm: Option<f32>) -> [Color; DOTS] {
 
 /// The README's picture (`docs/screens.png`), three to a row: each gauge near
 /// the top of its scale (the mixture's single marker at 14.7, cruising), then
-/// the menu's main, active and hot swap pages.
+/// the menu's main and hot swap pages, and its BRIGHTNESS page.
 const README_SHOTS: [&str; 9] = [
     "oil_300",
     "coolant_246",
@@ -180,8 +211,8 @@ const README_SHOTS: [&str; 9] = [
     "tach_7000",
     "mixture_14.7",
     "menu",
-    "menu_active",
     "menu_hot_swap_coolant",
+    "brightness_75",
 ];
 
 /// A full-screen pixel buffer that lives for the rest of the program.
@@ -208,7 +239,7 @@ fn print_metrics() {
 fn sweep(renderer: &mut Renderer, fb: &mut [u16]) {
     let dir = out_dir().join("sweep");
     std::fs::create_dir_all(&dir).unwrap();
-    let mut app = App::new(GaugeKind::Boost, None, ShiftShow::default(), leak_pixels());
+    let mut app = App::new(Saved { active: Some(GaugeKind::Boost), ..Saved::default() }, DISPLAY, leak_pixels());
     app.set_demo(true, 0);
     renderer.invalidate();
     let rd = Readings::default();

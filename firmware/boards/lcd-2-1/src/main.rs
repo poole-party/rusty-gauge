@@ -76,6 +76,7 @@ use esp_hal::{
     timer::timg::TimerGroup,
 };
 use esp_storage::FlashStorage;
+use gauge_core::brightness::{Brightness, Profile};
 use gauge_firmware::{
     can::{self, CanPins},
     cst820::Cst820,
@@ -93,8 +94,9 @@ use crate::panel::Lcd21Panel;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
-/// Backlight brightness, percent.
-const BACKLIGHT_PCT: u8 = 85;
+/// The backlight's brightness: 85% until another level is saved. An LCD
+/// doesn't burn in, however bright its backlight.
+const DISPLAY: Profile = Profile { default: Brightness::from_pct(85).unwrap(), min_panel_pct: 5, burns_in: false };
 
 static I2C_BUS: StaticCell<I2cBus> = StaticCell::new();
 
@@ -206,7 +208,7 @@ async fn main(spawner: Spawner) -> ! {
     let mut panel = Lcd21Panel::new(display, backlight);
 
     if cfg!(feature = "test-pattern") {
-        gauge_firmware::test_pattern::show(&mut panel, BACKLIGHT_PCT).await;
+        gauge_firmware::test_pattern::show(&mut panel, DISPLAY.panel_pct(DISPLAY.default)).await;
     }
 
     // Touch controller.
@@ -220,7 +222,7 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(can::can_task(can_pins).expect("spawn CAN task"));
 
     let opts = Options {
-        brightness_pct: BACKLIGHT_PCT,
+        display: DISPLAY,
         boot_demo: cfg!(feature = "boot-demo"),
         scroll_bench: cfg!(feature = "scroll-bench"),
     };

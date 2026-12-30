@@ -12,7 +12,8 @@ pub trait Panel {
     /// Shows what changed. `dirty` may be empty; a panel may still update the
     /// screen then, e.g. to move the picture.
     async fn present(&mut self, dirty: &[Rect]);
-    /// 0–100.
+    /// 0–100, of all the panel can do: 0 is off. (0% on the menu is not:
+    /// see `gauge_core::brightness::Profile`.)
     async fn set_brightness(&mut self, pct: u8);
     /// Counters since the previous call (or since start-up).
     fn stats_since_last(&mut self) -> Self::Stats;

@@ -4,7 +4,7 @@
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::gpio::Input;
-use gauge_core::touch::{Gesture, GestureDetector};
+use gauge_core::touch::{Gesture, GestureDetector, Move};
 
 /// Touch gestures, in panel coordinates, for the UI loop. A drag reports a
 /// move every sample (about 66 a second) and the UI loop drains this at its
@@ -26,8 +26,8 @@ pub trait TouchController {
 /// can't be generic.
 pub async fn run(mut touch: impl TouchController, mut int: Input<'static>) -> ! {
     let mut gestures = GestureDetector::new();
-    // Drag distance not yet sent because the queue was full.
-    let mut unsent_dy = 0;
+    // Moves of a drag not yet sent because the queue was full, as one.
+    let mut unsent: Option<Move> = None;
     loop {
         // Wait for the controller to flag a touch. The timeout is a safety
         // net in case an edge is missed.
@@ -46,22 +46,23 @@ pub async fn run(mut touch: impl TouchController, mut int: Input<'static>) -> ! 
             if let Some(g) = gesture {
                 log::debug!("{g:?}");
             }
-            // Moves are sent when there is room, added together if they had
-            // to wait, so the list still ends up where the finger took it.
-            if let Some(Gesture::Drag { dy }) = gesture {
-                unsent_dy += dy;
+            // Moves are sent when there is room, folded together if they had
+            // to wait, so what the finger drags still ends up where it took it.
+            if let Some(Gesture::Drag(m)) = gesture {
+                unsent = Some(unsent.map_or(m, |u| u.then(m)));
             }
-            if unsent_dy != 0 && GESTURES.try_send(Gesture::Drag { dy: unsent_dy }).is_ok() {
-                unsent_dy = 0;
+            if let Some(m) = unsent
+                && GESTURES.try_send(Gesture::Drag(m)).is_ok()
+            {
+                unsent = None;
             }
             // Everything else must arrive, after any moves still owed, so
             // wait for room rather than drop it.
             if let Some(g) = gesture
-                && !matches!(g, Gesture::Drag { .. })
+                && !matches!(g, Gesture::Drag(_))
             {
-                if unsent_dy != 0 {
-                    GESTURES.send(Gesture::Drag { dy: unsent_dy }).await;
-                    unsent_dy = 0;
+                if let Some(m) = unsent.take() {
+                    GESTURES.send(Gesture::Drag(m)).await;
                 }
                 GESTURES.send(g).await;
             }

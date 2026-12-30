@@ -5,6 +5,12 @@
 use crate::color::{self, Color};
 use crate::geom::Rect;
 
+/// The first pixel where the screens `a` and `b` differ.
+#[cfg(test)]
+pub(crate) fn first_diff(a: &[Color], b: &[Color]) -> Option<(usize, usize)> {
+    a.iter().zip(b).position(|(p, q)| p != q).map(|i| (i % crate::WIDTH, i / crate::WIDTH))
+}
+
 pub struct Canvas<'a> {
     buf: &'a mut [Color],
     width: usize,

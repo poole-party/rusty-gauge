@@ -4,7 +4,7 @@
 use core::sync::atomic::Ordering;
 
 use embassy_time::{Duration, Instant, Ticker};
-use gauge_core::{HEIGHT, WIDTH, app::App, canvas::Canvas, gauges::GaugeKind, geom::SCREEN, menu::{MenuItem, Page}, render::Renderer, saved::Saved, touch::Gesture};
+use gauge_core::{HEIGHT, WIDTH, app::App, brightness::Profile, canvas::Canvas, gauges::GaugeKind, geom::SCREEN, menu::{MenuItem, Page}, render::Renderer, saved::Saved, touch::{Gesture, Move}};
 use log::{info, warn};
 
 use crate::{can, panel::Panel, psram::alloc_pixels, sensors, settings::Settings, touch::GESTURES};
@@ -16,8 +16,9 @@ const FRAME: Duration = Duration::from_hz(FPS);
 
 /// Start-up choices the board makes (usually from its cargo features).
 pub struct Options {
-    /// Display brightness, percent. Applied after the first frame is shown.
-    pub brightness_pct: u8,
+    /// What the board's display needs from the brightness, and the level until
+    /// one is saved. Applied after the first frame is shown.
+    pub display: Profile,
     /// Start with demo mode on.
     pub boot_demo: bool,
     /// Keep the menu open and scroll it by itself, to time scroll frames.
@@ -25,20 +26,21 @@ pub struct Options {
 }
 
 /// Runs the gauge forever with the settings `saved` in flash: on the active
-/// gauge (oil temp until one is saved), with its hot swap gauge and SHIFT SHOW.
+/// gauge (oil temp until one is saved), with its hot swap gauge, SHIFT SHOW and
+/// brightness.
 pub async fn run(panel: &mut impl Panel, mut settings: Settings, saved: Saved, opts: Options) -> ! {
-    let start_gauge = saved.active.unwrap_or(GaugeKind::OilTemp);
-    let shift_show = saved.shift_show.unwrap_or_default();
-    info!("starting on {start_gauge:?}, hot swap {:?}, shift show {shift_show:?}", saved.hot_swap);
     let mut renderer = Renderer::new(alloc_pixels(), alloc_pixels());
-    let mut app = App::new(start_gauge, saved.hot_swap, shift_show, alloc_pixels());
+    let mut app = App::new(saved, opts.display, alloc_pixels());
+    info!("starting on {:?}, hot swap {:?}, shift show {:?}, brightness {}", app.active(), app.hot_swap(), app.shift_show(), app.brightness().label());
     if opts.boot_demo {
         app.set_demo(true, Instant::now().as_millis());
     }
 
     let mut ticker = Ticker::every(FRAME);
     let mut stats = FrameStats::default();
-    let mut brightness_set = false;
+    // What the panel's brightness was last set to; nothing until the first
+    // frame is shown.
+    let mut panel_pct = None;
     let mut bench_frame = 0u32;
     loop {
         let loop_started = Instant::now();
@@ -62,8 +64,8 @@ pub async fn run(panel: &mut impl Panel, mut settings: Settings, saved: Saved, o
                     info!("long press at ({x}, {y})");
                     app.long_press(now);
                 }
-                Gesture::Drag { dy } => app.drag(dy, now),
-                Gesture::Press => app.press(now),
+                Gesture::Drag(m) => app.drag(m, now),
+                Gesture::Press { x, y } => app.press(x, y, now),
                 Gesture::Release => app.release(now),
             }
         }
@@ -81,9 +83,10 @@ pub async fn run(panel: &mut impl Panel, mut settings: Settings, saved: Saved, o
         let frame = Frame { render: render_time, whole: loop_started.elapsed(), full_redraw };
         stats.record(frame, now, &app, &readings, panel);
 
-        if !brightness_set {
-            panel.set_brightness(opts.brightness_pct).await;
-            brightness_set = true;
+        let pct = app.panel_pct();
+        if panel_pct != Some(pct) {
+            panel.set_brightness(pct).await;
+            panel_pct = Some(pct);
         }
         if full_redraw {
             // Drawing a new face takes a few hundred ms; don't rush through the
@@ -119,10 +122,10 @@ static BENCH: Page = Page {
 fn scroll_bench(app: &mut App, frame: u32, now: u64) {
     if !app.menu_open() {
         app.open_menu(&BENCH, now);
-        app.press(now);
+        app.press(WIDTH as i32 / 2, HEIGHT as i32 / 2, now);
     }
     let dy = if (frame / 30).is_multiple_of(2) { -12 } else { 12 };
-    app.drag(dy, now);
+    app.drag(Move { x: WIDTH as i32 / 2, y: HEIGHT as i32 / 2, dy }, now);
 }
 
 /// One pass of the frame loop, for [`FrameStats`].

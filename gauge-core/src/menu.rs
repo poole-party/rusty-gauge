@@ -6,8 +6,10 @@
 //! lifts, snap into it; tapping an option's row slides it in. Once an option
 //! has settled in the selector, its value shows to the right, and tapping the
 //! value acts: on the main page it opens the gauge page for ACTIVE or HOT SWAP,
-//! steps SHIFT SHOW to its next choice, or turns DEMO on or off; on a gauge
-//! page, SELECT makes the option in the selector that gauge and goes back.
+//! or the BRIGHTNESS page, steps SHIFT SHOW to its next choice, or turns DEMO
+//! on or off; on a gauge page, SELECT makes the option in the selector that
+//! gauge and goes back. The BRIGHTNESS page isn't a list: there the selector is
+//! a slider (see [`slider`]).
 //!
 //! Every page has a fixed header at the top: EXIT on the page the menu opens
 //! on, which closes it, and BACK on a page opened from another, above a thin
@@ -15,8 +17,11 @@
 //! limit mirroring it across the selector, and fade out the same way into
 //! each, wherever the list has moved to.
 
+pub mod slider;
+
 use alloc::vec::Vec;
 
+use crate::brightness::Brightness;
 use crate::canvas::Canvas;
 use crate::color::{self, Color};
 use crate::dial::{self, CX, CY};
@@ -34,6 +39,8 @@ pub enum MenuItem {
     Active,
     /// The hot swap gauge. Its value opens [`HOT_SWAP_GAUGES`].
     HotSwap,
+    /// The display's brightness. Its value opens the BRIGHTNESS page.
+    Brightness,
     /// Which gauges show the shift light. Its value steps to the next choice.
     ShiftShow,
     /// Demo mode. Its value turns it on or off.
@@ -75,7 +82,7 @@ impl core::fmt::Debug for Page {
 }
 
 /// The page the menu opens on.
-pub static MAIN: Page = Page { rows: &[MenuItem::Active, MenuItem::HotSwap, MenuItem::ShiftShow, MenuItem::Demo] };
+pub static MAIN: Page = Page { rows: &[MenuItem::Active, MenuItem::HotSwap, MenuItem::Brightness, MenuItem::ShiftShow, MenuItem::Demo] };
 
 /// The choices for the active gauge.
 pub static ACTIVE_GAUGES: Page = Page {
@@ -132,6 +139,7 @@ pub struct State {
     pub demo: bool,
     /// Which gauges show the shift light.
     pub shift_show: ShiftShow,
+    pub brightness: Brightness,
 }
 
 // Sizes at the 480 px design size, scaled to the panel.
@@ -222,15 +230,19 @@ fn column_left(cy: f32) -> f32 {
 /// Where the label of the row centered at height `cy` is drawn from: its pen
 /// position and baseline.
 fn place(cy: f32) -> (i32, i32) {
-    (libm::roundf(column_left(cy) + LABEL_INSET) as i32, cy as i32 + font::MENU.cap_height / 2)
+    (libm::roundf(column_left(cy) + LABEL_INSET) as i32, baseline(cy))
+}
+
+/// The baseline of a word whose capitals are centered at height `y`.
+fn baseline(y: f32) -> i32 {
+    y as i32 + font::MENU.cap_height / 2
 }
 
 /// The selector: a band across the middle of the panel that comes in square
 /// from off the screen's left edge and ends in a straight edge leaning right,
 /// its top longer than its bottom, with slightly rounded corners. The edge
 /// crosses the band's middle SELECTOR_GAP past the longest label on its page,
-/// so a page of short labels, like the main one, leaves room for long values.
-#[derive(PartialEq)]
+/// so the shorter a page's labels, the more room it leaves for values.
 struct Selector {
     /// Where the slanted edge would meet the top edge, were that corner sharp.
     top_x: f32,
@@ -248,9 +260,14 @@ impl Selector {
     fn new(page: &Page) -> Self {
         let (text_x, baseline) = place(CY);
         let ink_end = page.rows.iter().map(|&it| font::MENU.ink_rect(label(it), text_x, baseline, Align::Left).x1).fold(text_x, i32::max);
+        Self::ending(ink_end as f32 + SELECTOR_GAP)
+    }
+
+    /// The selector whose slanted edge crosses the band's middle at `x`.
+    fn ending(x: f32) -> Self {
         let (h, run) = (SELECTOR_HALF_H, 2.0 * SELECTOR_HALF_H * SLANT);
         let len = libm::hypotf(run, 2.0 * h);
-        let top_x = ink_end as f32 + SELECTOR_GAP + SLANT * h;
+        let top_x = x + SLANT * h;
         // The top corner's angle is under 90°, the bottom's over, so with one
         // radius the top would look the blunter. Instead both roundings start
         // the same distance from their corner along its edges: that distance
@@ -340,7 +357,7 @@ impl Value {
         // On the selector's row the round panel's edge is its right side.
         let edge = crate::WIDTH as f32;
         let (left, right) = (selector.x1 + VALUE_MARGIN, edge - VALUE_MARGIN);
-        let baseline = CY as i32 + font::MENU.cap_height / 2;
+        let baseline = baseline(CY);
         let ink = font::MENU.ink_rect(text, 0, baseline, Align::Left);
         let (start, end) = (libm::ceilf(left) as i32, libm::roundf(right) as i32);
         // The margins are equal, so the middle between them is the middle
@@ -386,7 +403,7 @@ struct Heading {
 impl Heading {
     fn new(header: Header) -> Self {
         let cap = font::MENU.cap_height;
-        let baseline = HEADER_Y as i32 + cap / 2;
+        let baseline = baseline(HEADER_Y);
         // As tall as the capitals: a chevron with arms at 45°, or a square cross.
         let mid_y = baseline as f32 - cap as f32 / 2.0;
         let reach = cap as f32 / 2.0 - MARK_HALF_W;
@@ -423,6 +440,25 @@ impl Heading {
         let text = font::MENU.ink_rect(word(self.header), self.text_x, self.baseline, Align::Left);
         self.mark_rect().union(&text)
     }
+
+    /// Draws it, clipped to `clips`: white, unfaded.
+    fn draw(&self, cv: &mut Canvas, labels: &mut Labels, clips: &[Rect]) {
+        let bounds = self.rect();
+        if !clips.iter().any(|c| c.intersects(&bounds)) {
+            return;
+        }
+        let text = Placed { mask: labels.get(word(self.header)), x: self.text_x, y: self.baseline };
+        for clip in clips {
+            cv.shade(self.mark_rect(), *clip, |x, y| {
+                let a = coverage(self.mark_sdf(x, y));
+                (a != 0).then_some((color::WHITE, a))
+            });
+            cv.shade(text.rect(), *clip, |x, y| {
+                let a = text.at(x, y);
+                (a != 0).then_some((color::WHITE, a))
+            });
+        }
+    }
 }
 
 /// A gauge's name, as the menu writes it.
@@ -442,6 +478,7 @@ fn label(item: MenuItem) -> &'static str {
     match item {
         MenuItem::Active => "ACTIVE",
         MenuItem::HotSwap => "HOT SWAP",
+        MenuItem::Brightness => "BRIGHTNESS",
         MenuItem::ShiftShow => "SHIFT SHOW",
         MenuItem::Demo => "DEMO",
         MenuItem::PickActive(kind) | MenuItem::PickHotSwap(Some(kind)) => gauge_name(kind),
@@ -462,6 +499,7 @@ fn value(item: MenuItem, state: &State) -> &'static str {
     match item {
         MenuItem::Active => gauge_name(state.active),
         MenuItem::HotSwap => state.hot_swap.map_or("NONE", gauge_name),
+        MenuItem::Brightness => state.brightness.label(),
         MenuItem::ShiftShow => match state.shift_show {
             ShiftShow::AllGauges => "ALL GAUGES",
             ShiftShow::TachOnly => "TACH ONLY",
@@ -479,7 +517,7 @@ fn current(item: MenuItem, state: &State) -> bool {
     match item {
         MenuItem::PickActive(kind) => kind == state.active,
         MenuItem::PickHotSwap(kind) => kind == state.hot_swap,
-        MenuItem::Active | MenuItem::HotSwap | MenuItem::ShiftShow | MenuItem::Demo => false,
+        MenuItem::Active | MenuItem::HotSwap | MenuItem::Brightness | MenuItem::ShiftShow | MenuItem::Demo => false,
     }
 }
 
@@ -743,33 +781,34 @@ impl Menu {
         (i >= 0.0 && (i as usize) < self.page.rows.len()).then_some(Target::Row(i as usize))
     }
 
-    /// What to redraw to turn `old`, on screen as drawn in `old_state`, into
-    /// this menu in `state`: where the value was and now is, where each label
-    /// was and now is if the list moved or the page changed, and the header
-    /// and the selector where either changed. Everywhere else is the same
-    /// either way.
+    /// What to redraw to turn `old`, this page on screen as drawn in
+    /// `old_state`, into this menu in `state`: where the value was and now is,
+    /// and where each label was and now is if the list moved. Everywhere else
+    /// is the same either way.
     pub fn changes(&self, old: &Menu, old_state: &State, state: &State) -> Rects {
         let mut rects = Rects::EMPTY;
-        if old.header != self.header {
-            rects.add(old.header_rect());
-            rects.add(self.header_rect());
-        }
-        let (old_selector, selector) = (old.selector(), self.selector());
-        if old_selector != selector {
-            rects.add(old_selector.bounds());
-            rects.add(selector.bounds());
-        }
-        // The labels move only with the list or a new page; a scrolling
-        // value leaves them be.
-        let labels_moved = old.page != self.page || old.offset != self.offset;
         for (m, state) in [(old, old_state), (self, state)] {
-            if labels_moved {
+            // A scrolling value leaves the labels be.
+            if old.offset != self.offset {
                 for i in m.in_view() {
                     rects.add(m.label_rect(i));
                 }
             }
             rects.add(m.value_rect(state));
         }
+        rects
+    }
+
+    /// Everywhere this menu draws in `state`: what to redraw when its page
+    /// takes over the screen from another, or gives it up to one.
+    pub fn drawn(&self, state: &State) -> Rects {
+        let mut rects = Rects::EMPTY;
+        rects.add(self.header_rect());
+        rects.add(self.selector().bounds());
+        for i in self.in_view() {
+            rects.add(self.label_rect(i));
+        }
+        rects.add(self.value_rect(state));
         rects
     }
 
@@ -781,14 +820,7 @@ impl Menu {
         for &clip in clips {
             selector.draw(cv, clip);
         }
-        let heading = Heading::new(self.header);
-        let bounds = heading.rect();
-        if clips.iter().any(|c| c.intersects(&bounds)) {
-            let text = Placed { mask: labels.get(word(self.header)), x: heading.text_x, y: heading.baseline };
-            for clip in clips {
-                Self::draw_heading(cv, &heading, &text, clip.intersect(&bounds));
-            }
-        }
+        Heading::new(self.header).draw(cv, labels, clips);
         for i in self.in_view() {
             let bounds = self.label_rect(i);
             if clips.iter().any(|c| c.intersects(&bounds)) {
@@ -819,18 +851,6 @@ impl Menu {
             }
             row.1
         }
-    }
-
-    /// The header: white, unfaded.
-    fn draw_heading(cv: &mut Canvas, heading: &Heading, text: &Placed, clip: Rect) {
-        cv.shade(heading.mark_rect(), clip, |x, y| {
-            let a = coverage(heading.mark_sdf(x, y));
-            (a != 0).then_some((color::WHITE, a))
-        });
-        cv.shade(text.rect(), clip, |x, y| {
-            let a = text.at(x, y);
-            (a != 0).then_some((color::WHITE, a))
-        });
     }
 
     /// An option's label: white, but black where the selector is under it.
@@ -879,7 +899,11 @@ mod tests {
     use crate::geom::SCREEN;
     use crate::shift::ShiftShow;
     use GaugeKind::*;
+    // Explicit, over the glob import: `MenuItem::Brightness` shares the name.
+    use crate::brightness::{Brightness, level};
     use MenuItem::*;
+
+    const SIXTY: Brightness = level(60);
 
     /// More options than fit, to exercise scrolling.
     static LONG: Page = Page {
@@ -896,7 +920,7 @@ mod tests {
     };
 
     fn st(active: GaugeKind) -> State {
-        State { active, hot_swap: None, demo: false, shift_show: ShiftShow::default() }
+        State { active, hot_swap: None, demo: false, shift_show: ShiftShow::default(), brightness: SIXTY }
     }
 
     /// `page` under BACK with option `i` settled in the selector.
@@ -919,11 +943,14 @@ mod tests {
     /// Every value `page` can show beside its selector, whatever the state.
     fn values_on(page: &Page) -> Vec<&'static str> {
         let mut values = Vec::new();
+        if page.row(MenuItem::Brightness).is_some() {
+            values.extend((0..=100).map(|pct| value(MenuItem::Brightness, &State { brightness: level(pct), ..st(Boost) })));
+        }
         for active in GaugeKind::ALL {
             for hot_swap in core::iter::once(None).chain(GaugeKind::ALL.map(Some)) {
                 for demo in [false, true] {
                     for shift_show in ShiftShow::ALL {
-                        let state = State { active, hot_swap, demo, shift_show };
+                        let state = State { active, hot_swap, demo, shift_show, brightness: SIXTY };
                         for &item in page.rows {
                             let text = value(item, &state);
                             if !values.contains(&text) {
@@ -939,10 +966,10 @@ mod tests {
 
     #[test]
     fn the_pages() {
-        assert_eq!(MAIN.rows, [Active, HotSwap, MenuItem::ShiftShow, Demo]);
+        assert_eq!(MAIN.rows, [Active, HotSwap, MenuItem::Brightness, MenuItem::ShiftShow, Demo]);
         assert_eq!(ACTIVE_GAUGES.rows, [PickActive(Boost), PickActive(OilTemp), PickActive(Coolant), PickActive(IntakeTemp), PickActive(Mixture), PickActive(Tach)]);
         assert_eq!(HOT_SWAP_GAUGES.rows, [PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(OilTemp)), PickHotSwap(Some(Coolant)), PickHotSwap(Some(IntakeTemp)), PickHotSwap(Some(Mixture)), PickHotSwap(Some(Tach))]);
-        assert_eq!([label(Active), label(HotSwap), label(MenuItem::ShiftShow), label(Demo)], ["ACTIVE", "HOT SWAP", "SHIFT SHOW", "DEMO"]);
+        assert_eq!(MAIN.rows.iter().map(|&it| label(it)).collect::<Vec<_>>(), ["ACTIVE", "HOT SWAP", "BRIGHTNESS", "SHIFT SHOW", "DEMO"]);
         assert_eq!([label(PickActive(Coolant)), label(PickHotSwap(None)), label(PickHotSwap(Some(Tach)))], ["COOLANT TEMP", "NONE", "TACHOMETER"]);
         assert_eq!([word(Header::Exit), word(Header::Back)], ["EXIT", "BACK"]);
         for kind in GaugeKind::ALL {
@@ -952,12 +979,13 @@ mod tests {
 
     #[test]
     fn the_values() {
-        let s = State { active: OilTemp, hot_swap: None, demo: false, shift_show: ShiftShow::AllGauges };
+        let s = State { active: OilTemp, hot_swap: None, demo: false, shift_show: ShiftShow::AllGauges, brightness: SIXTY };
         assert_eq!([value(Active, &s), value(HotSwap, &s), value(MenuItem::ShiftShow, &s), value(Demo, &s)], ["OIL TEMP", "NONE", "ALL GAUGES", "OFF"]);
-        let s = State { active: Tach, hot_swap: Some(Coolant), demo: true, shift_show: ShiftShow::TachOnly };
+        let s = State { active: Tach, hot_swap: Some(Coolant), demo: true, shift_show: ShiftShow::TachOnly, brightness: SIXTY };
         assert_eq!([value(Active, &s), value(HotSwap, &s), value(MenuItem::ShiftShow, &s), value(Demo, &s)], ["TACHOMETER", "COOLANT TEMP", "TACH ONLY", "ON"]);
         let s = State { shift_show: ShiftShow::Off, ..s };
         assert_eq!(value(MenuItem::ShiftShow, &s), "OFF");
+        assert_eq!(value(MenuItem::Brightness, &s), "60%");
         assert_eq!([value(PickActive(Boost), &s), value(PickHotSwap(None), &s)], ["SELECT", "SELECT"]);
     }
 
@@ -1093,8 +1121,8 @@ mod tests {
             }
         }
         // The main page opens with the first option in the selector and the
-        // next two where a tap reaches them. Four rows don't fit, so DEMO,
-        // the least used, needs a drag.
+        // next two, HOT SWAP and BRIGHTNESS, where a tap reaches them. The
+        // rest, the least used, need a drag.
         let m = Menu::root(&MAIN, &st(Boost));
         assert_eq!(m.row_y(0), CY);
         assert!((1..3).all(|i| m.button_center(Target::Row(i), &st(Boost)).is_some()));
@@ -1361,7 +1389,7 @@ mod tests {
 
     #[test]
     fn values_center_between_the_selector_and_the_panels_edge() {
-        // Every value a page shows, the longest gauge names included (but one,
+        // Every value a page shows, the longest gauge names included (but two,
         // below), fits centered between its selector's end and the panel's edge, at least
         // VALUE_MARGIN from each. Starting right of the selector's rightmost
         // point, it shares no column with it, and a tap anywhere on the value
@@ -1372,10 +1400,10 @@ mod tests {
             let middle = (s.x1 + edge) / 2.0;
             for text in values_on(page) {
                 let v = Value::new(text, &s, 0);
-                // SHIFT SHOW lengthens the main page's selector. Rather than
-                // shorten the label or the gauge's name, COOLANT TEMP fades
-                // there as a value too long to fit.
-                if core::ptr::eq(page, &MAIN) && text == "COOLANT TEMP" {
+                // BRIGHTNESS lengthens the main page's selector. Rather than
+                // shorten the label or the gauges' names, the two longest
+                // fade there as values too long to fit.
+                if core::ptr::eq(page, &MAIN) && ["COOLANT TEMP", "TACHOMETER"].contains(&text) {
                     assert!(v.gone.is_some());
                     continue;
                 }

@@ -38,9 +38,10 @@ pub const AFR_TIMEOUT_MS: u64 = 500;
 /// How long the display port listens, with the car's RPM live, before it first transmits.
 pub const LISTEN_FIRST_MS: u64 = 1_000;
 
-/// The car-side hardware filter: the gauges' frames in two groups (128 IDs each), the second also
-/// passing the OBD-II reply.
-pub const CAR_FILTER_GROUPS: [&[u16]; 2] = [&[can::RPM_ID, can::COOLANT_ID, can::BARO_ID], &[can::MAP_ID, can::INTAKE_ID, obd::REPLY_ID]];
+/// The car-side hardware filter: the displays' frames in two groups, the second also passing the
+/// OBD-II reply. The lights frame has little in common with the reply, so that group passes 512 IDs
+/// (the first, 128). Other groupings pass a few fewer in all, but more of those an ND1 sends.
+pub const CAR_FILTER_GROUPS: [&[u16]; 2] = [&[can::RPM_ID, can::COOLANT_ID, can::BARO_ID], &[can::MAP_ID, can::INTAKE_ID, can::LIGHTS_ID, obd::REPLY_ID]];
 /// The display-side hardware filter: the request and the RPM frame (to notice the car's bus).
 pub const DISPLAY_FILTER_GROUPS: [&[u16]; 2] = [&[link::REQUEST_ID], &[can::RPM_ID]];
 
@@ -415,7 +416,7 @@ mod tests {
         for id in link::FORWARDED_IDS.into_iter().chain([obd::REPLY_ID]) {
             assert!(can::filter_passes(CAR_FILTER_GROUPS, id), "0x{id:03x} is filtered out");
         }
-        assert_eq!(can::filter_counts(CAR_FILTER_GROUPS), [128, 128]);
+        assert_eq!(can::filter_counts(CAR_FILTER_GROUPS), [128, 512]);
         assert_eq!(can::filter_counts(DISPLAY_FILTER_GROUPS), [1, 1]);
     }
 }

@@ -25,7 +25,8 @@ class Frames(unittest.TestCase):
         self.assertEqual(frames.map_kpa(99.0)[6], 0x61)
         self.assertEqual(frames.baro(101.5)[4:6], bytes([0x0E, 0x65]))
         self.assertEqual(frames.intake(35.0)[4], 75)
-        for f in (frames.rpm(875), frames.coolant(90.0), frames.map_kpa(99.0), frames.baro(101.5), frames.intake(35.0)):
+        self.assertEqual([frames.lights(on)[0] for on in (False, True)], [0x20, 0x30])
+        for f in (frames.rpm(875), frames.coolant(90.0), frames.map_kpa(99.0), frames.baro(101.5), frames.intake(35.0), frames.lights(True)):
             self.assertEqual(len(f), 8)
 
 

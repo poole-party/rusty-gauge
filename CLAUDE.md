@@ -99,9 +99,10 @@ forward queue, behind a critical section). It logs over USB Serial/JTAG only.
 - On a display, the CAN task (`firmware/common/src/can.rs`) fills every field of
   `sensors::READINGS`, a `critical_section::Mutex<Cell<Readings>>`: the car's frames, and the
   hub's oil temperature and AFR (`Readings::oil_temp_f`, `Readings::afr`) from its engine frame
-  (0x602), taken only while the hub is present and cleared when it isn't. There is no sensor
-  task: the oil temperature probe is on the hub. A `None` field means no valid reading (a
-  fault, a timeout, no hub), and the gauge then shows `- -`.
+  (0x602), taken only while the hub is present and cleared when it isn't. `Readings::headlights`
+  (0x09A) is the one field no gauge shows: it dims the display. There is no sensor task: the oil
+  temperature probe is on the hub. A `None` field means no valid reading (a fault, a timeout, no
+  hub), and the gauge then shows `- -`.
 - `gauge_loop::run` stores `App::wants_mixture()` (the mixture gauge on screen, menu open or not,
   demo off) in `can::MIXTURE_SHOWN` every pass; the CAN task reads it to decide whether to ask
   the hub for the mixture.
@@ -109,21 +110,27 @@ forward queue, behind a critical section). It logs over USB Serial/JTAG only.
 - `gauge_loop::run` ticks at 30 fps. Each tick it drains gestures into
   `App::press/drag/long_press/tap/release`, calls
   `App::frame(now, &readings, &mut renderer, &mut canvas)`, which returns dirty `Rects`, and
-  hands those to `Panel::present`. A setting change (`saved::Setting`: the active or hot swap
-  gauge, SHIFT SHOW, or the brightness) returned by `App::tap` is persisted with
+  hands those to `Panel::present`. The setting changes (`saved::Setting`: the active or hot swap
+  gauge, SHIFT SHOW, or either brightness level) returned by `App::tap` are persisted with
   `Settings::save`. Only a tap on a gauge page's `SELECT`, on SHIFT SHOW's value or on the
-  BRIGHTNESS page's `SAVE` returns one; leaving a page with `BACK` or the menu timing out saves
-  nothing. A double tap that swaps to the hot swap gauge is handled inside `App` and saves
-  nothing. A full redraw is a dirty list of exactly `[SCREEN]`; `gauge_loop`
+  BRIGHTNESS or AUTO DIM page's `SAVE` returns any, and only BRIGHTNESS's `SAVE` can return two;
+  leaving a page with `BACK` or the menu timing out saves nothing. A double tap that swaps to the
+  hot swap gauge is handled inside `App` and saves nothing. A full redraw is a dirty list of exactly `[SCREEN]`; `gauge_loop`
   resets its ticker after one, so test for exactly that rather than `bounds() == SCREEN`.
 - `App::frame` also advances the menu's snap animation (`Menu::tick`), so a list slides into the
   selector over `menu::SLIDE_MS` whether or not gestures arrive. The same tick scrolls a value
   too long for its space, from its start each time an option settles or a page comes back.
 - After presenting, `gauge_loop::run` sets the panel to `App::panel_pct()` whenever that changes.
-  It is the only place that decides the panel's brightness: the level the BRIGHTNESS page is
-  trying while it is open (`BACK` and the timeout drop it), otherwise the saved one, mapped by the board's
-  `brightness::Profile` so that 0% on the menu is still readable. Anything else that dims the
-  display belongs there.
+  It is the only place that decides the panel's brightness: the level the BRIGHTNESS or AUTO DIM
+  page is trying while one is open (`BACK` and the timeout drop it), otherwise the saved dimmed
+  level while the headlights are on and the saved standard one while they aren't, mapped by the
+  board's `brightness::Profile` so that 0% on the menu is still readable. Anything else that dims
+  the display belongs there.
+- `App::frame` feeds `readings.headlights` to `brightness::Headlights` every frame. A change counts
+  after `HEADLIGHTS_SETTLE_MS`, the first reading at once, and a lost reading holds the last state.
+- The dimmed level is never above the standard one. `App::keep` holds to that when a level is
+  saved: lowering the standard level brings the dimmed one down with it (both are saved), and
+  raising it leaves the dimmed one alone.
 - `App::frame` feeds the RPM to the shift light (`shift::ShiftLight`) every frame, menu open or
   not: on the tach, the value it shows (demo sweep included); on other gauges, `readings.rpm`.
   `ShiftLight::dots` turns that into the six shift dots' colors, which `App` puts in the
@@ -172,11 +179,12 @@ builds at that board's size and for that crate's target.
   selector). A page change redraws everywhere either page draws (`drawn`). If the gauge on
   screen changes while the menu stays open, or a SHIFT SHOW step puts the dots on it or takes
   them off, the snapshot is retaken (a full redraw).
-- The BRIGHTNESS page (`menu::slider::Slider`) is the one menu page that isn't a `menu::Page`:
-  the selector is a slider, with −, `SAVE` and + in the row under it. It shares the other pages'
-  snapshot, header and selector shape. `App` keeps what is on screen as `Shown`, a list or the
-  slider; a step on the page redraws only what `Slider::changes` gives. Unlike a list, it acts
-  on the press (the slider, − and +) as well as on the tap (`SAVE` and `BACK`), and
+- The BRIGHTNESS and AUTO DIM pages (`menu::slider::Slider`, told apart by `brightness::Level`)
+  are the menu pages that aren't a `menu::Page`: the selector is a slider, with −, `SAVE` and + in
+  the row under it. AUTO DIM's stops at the standard level, where its track ends. They share the
+  other pages' snapshot, header and selector shape. `App` keeps what is on screen as `Shown`, a
+  list or the slider; a step on the page redraws only what `Slider::changes` gives. Unlike a list,
+  it acts on the press (the slider, − and +) as well as on the tap (`SAVE` and `BACK`), and
   `Slider::tick` repeats − and + while held.
 
 ### Things that are deliberate on the hardware

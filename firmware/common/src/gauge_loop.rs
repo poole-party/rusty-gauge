@@ -16,8 +16,8 @@ const FRAME: Duration = Duration::from_hz(FPS);
 
 /// Start-up choices the board makes (usually from its cargo features).
 pub struct Options {
-    /// What the board's display needs from the brightness, and the level until
-    /// one is saved. Applied after the first frame is shown.
+    /// What the board's display needs from the brightness, and its two levels
+    /// until others are saved. Applied after the first frame is shown.
     pub display: Profile,
     /// Start with demo mode on.
     pub boot_demo: bool,
@@ -27,11 +27,11 @@ pub struct Options {
 
 /// Runs the gauge forever with the settings `saved` in flash: on the active
 /// gauge (oil temp until one is saved), with its hot swap gauge, SHIFT SHOW and
-/// brightness.
+/// two brightness levels.
 pub async fn run(panel: &mut impl Panel, mut settings: Settings, saved: Saved, opts: Options) -> ! {
     let mut renderer = Renderer::new(alloc_pixels(), alloc_pixels());
     let mut app = App::new(saved, opts.display, alloc_pixels());
-    info!("starting on {:?}, hot swap {:?}, shift show {:?}, brightness {}", app.active(), app.hot_swap(), app.shift_show(), app.brightness().label());
+    info!("starting on {:?}, hot swap {:?}, shift show {:?}, brightness {}, {} with the headlights on", app.active(), app.hot_swap(), app.shift_show(), app.brightness().label(), app.dimmed().label());
     if opts.boot_demo {
         app.set_demo(true, Instant::now().as_millis());
     }
@@ -53,7 +53,7 @@ pub async fn run(panel: &mut impl Panel, mut settings: Settings, saved: Saved, o
             match gesture {
                 Gesture::Tap { x, y } => {
                     info!("tap at ({x}, {y})");
-                    if let Some(setting) = app.tap(x, y, now) {
+                    for setting in app.tap(x, y, now).into_iter().flatten() {
                         info!("saving {setting:?}");
                         // The flash write stalls PSRAM; on an RGB panel it can
                         // upset the current frame, and the next re-aligns it.
@@ -198,7 +198,7 @@ impl FrameStats {
             // log level hides the line: the counters must still reset.
             let panel_stats = panel.stats_since_last();
             info!(
-                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi (MAP {:?}, baro {:?} kPa), {:?} rpm, coolant {:?} °F, intake {:?} °F, afr {:?} | render avg {} us, worst {} us | {} full redraws, slowest {} us | {} | loop worst {} us (drawing {} us), {} frames",
+                "{:?}: value {:?} | oil {:?} °F, boost {:?} psi (MAP {:?}, baro {:?} kPa), {:?} rpm, coolant {:?} °F, intake {:?} °F, afr {:?}, headlights {:?} | render avg {} us, worst {} us | {} full redraws, slowest {} us | {} | loop worst {} us (drawing {} us), {} frames",
                 app.gauge(),
                 value,
                 readings.oil_temp_f,
@@ -209,6 +209,7 @@ impl FrameStats {
                 readings.coolant_f,
                 readings.intake_f,
                 readings.afr,
+                readings.headlights,
                 self.total_us / self.frames.max(1) as u64,
                 self.worst_us,
                 self.full_redraws,

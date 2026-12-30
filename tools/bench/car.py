@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Bench tool: plays the car on a USB-CAN adapter (SocketCAN), for the hub's car port.
 
-Sends the five gauge frames at about the car's rates with values sweeping over 30 s, and answers
-each mixture request (0x7E0, 02 01 34) with OBDb's replies in turn. Frame layouts are in
-frames.py, which repeats the hub design's tables.
+Sends the five gauge frames at about the car's rates with values sweeping over 30 s, and the lights
+frame with the headlights on for the second half of each sweep and the parking lamps alone for the
+first. Answers each mixture request (0x7E0, 02 01 34) with OBDb's replies in turn. Frame layouts are
+in frames.py, which repeats the hub design's tables.
 
 Needs: pip install python-can
 
@@ -52,6 +53,7 @@ def main():
             (frames.BARO_ID, 0.050, lambda t: frames.baro(101.3)),
             (frames.COOLANT_ID, 0.100, lambda t: frames.coolant(tri(t, 80, 110))),
             (frames.INTAKE_ID, 0.100, lambda t: frames.intake(tri(t, 20, 60))),
+            (frames.LIGHTS_ID, 0.100, lambda t: frames.lights(t % SWEEP_S >= SWEEP_S / 2)),
         ]
         if args.scan_tool:
             # Service 09 PID 02 (VIN) reply start: anything that is not a mixture reply.

@@ -21,6 +21,7 @@ MAP_ID = 0x0FD
 BARO_ID = 0x166
 COOLANT_ID = 0x420
 INTAKE_ID = 0x4FA
+LIGHTS_ID = 0x09A
 
 MAGIC = bytes([0x52, 0x47])  # "RG"
 VERSION = 1
@@ -81,6 +82,11 @@ def baro(kpa):
     """0x166: 12 bits (low nibble of byte 4, then byte 5), 0.1 kPa per count - 267 kPa."""
     raw = _clamp(round((kpa + 267.0) * 10), 0, 0xFFF)
     return bytes(4) + bytes([raw >> 8, raw & 0xFF]) + bytes(2)
+
+
+def lights(headlights):
+    """0x09A byte 0's high nibble: 3 with the low beams on, 2 with only the parking lamps."""
+    return bytes([0x30 if headlights else 0x20]) + bytes(7)
 
 
 def intake(c):

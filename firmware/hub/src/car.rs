@@ -2,7 +2,7 @@
 //! the hub drives.
 //!
 //! The controller runs listen-only, its transmit output on no pin. It hears the
-//! gauges' frames and the OBD-II reply ([`hub::CAR_FILTER_GROUPS`]):
+//! displays' frames and the OBD-II reply ([`hub::CAR_FILTER_GROUPS`]):
 //! - the RPM frame, with a valid value, tells the poller the engine computer is
 //!   awake.
 //! - a reply on [`obd::REPLY_ID`] goes to the poller: the mixture, or another
@@ -115,7 +115,7 @@ fn custom_pre_backtrace() {
     GPIO::regs().enable_w1tc().write(|w| unsafe { w.bits(1 << RS_GPIO) });
 }
 
-/// Listens to the car's bus, forwards the gauges' frames, and polls the
+/// Listens to the car's bus, forwards the displays' frames, and polls the
 /// mixture while the poller allows it (see the module doc).
 #[embassy_executor::task]
 pub async fn car_task(mut twai: TWAI0<'static>, rx: GPIO22<'static>, tx: GPIO21<'static>, rs: GPIO3<'static>, mut watchdog: Wdt<TIMG1<'static>>) -> ! {

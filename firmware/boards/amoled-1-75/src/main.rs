@@ -64,9 +64,11 @@ use static_cell::StaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
-/// The display's brightness: 60% until another level is saved. An AMOLED's
-/// pixels wear, so the menu warns about the levels that risk burn-in.
-const DISPLAY: Profile = Profile { default: Brightness::from_pct(60).unwrap(), min_panel_pct: 5, burns_in: true };
+/// The display's brightness: 60%, and 30% while the headlights are on, until
+/// other levels are saved. An AMOLED's pixels wear, so the menu warns about the
+/// levels that risk burn-in.
+const DISPLAY: Profile =
+    Profile { default: Brightness::from_pct(60).unwrap(), default_dimmed: Brightness::from_pct(30).unwrap(), min_panel_pct: 5, burns_in: true };
 /// QSPI clock for the panel.
 const QSPI_MHZ: u32 = 80;
 

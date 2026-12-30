@@ -14,6 +14,9 @@
 //!   #8, barometric pressure in issue #22;
 //! - "the ND2 repo": <https://github.com/gitgc/mx5-miata-nd2-obd-can>, logged
 //!   on 2020–2021 US ND2s (2.0 L) and checked against OBD-II PIDs;
+//! - "the 2015 DBC": `MAZDA_MX-5_2015_1.5L_MT_JP.dbc` from
+//!   <https://github.com/takakka/CAN_DBC_MAZDA_MX-5_2015>, the ND DBC checked
+//!   against and extended on its author's 2015 ND1;
 //! - "opendbc": comma.ai's `mazda_2017.dbc` (<https://github.com/commaai/opendbc>)
 //!   for the CX-5, CX-9, Mazda 3 and Mazda 6, which share the MX-5's
 //!   electrical architecture.
@@ -196,15 +199,53 @@ pub fn boost_psi(map_kpa: f32, baro_kpa: f32) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
+// Headlights: 0x09A, the body computer's lamp states, high nibble of byte 0.
+// The 2015 DBC's author saw 0 with the lamps off, 2 with the parking lamps, 3
+// with the low beams and 12 with the high beams; the ND DBC has the same four
+// codes. opendbc splits the nibble into two fields, `LOW_BEAMS` (bits 5–4) and
+// `HIGH_BEAMS` (bits 7–6), which fits: of the low field, bit 5 is the parking
+// lamps and bit 4 the low beams. So the headlights are on with bit 4 or either
+// high beam bit set, in combinations nobody has listed too. These are the lamps
+// themselves, not the stalk (0x091), so AUTO counts once it turns them on.
+// Whether flashing the high beams by day also sends 12 isn't known:
+// `brightness::Headlights` waits out anything that short. If the display
+// doesn't dim, this nibble is the one to log.
+
+/// The frame carrying the exterior lamps' states (it also carries the turn
+/// signals and whether the dash is on its night lighting).
+pub const LIGHTS_ID: u16 = 0x09A;
+/// Byte 0's bits for the low beams and the high beams. Not the parking lamps
+/// (0x20): they alone aren't the headlights.
+pub const HEADLIGHT_BITS: u8 = 0x10 | 0xC0;
+
+/// With no lights frame for this long, their state is no longer known. opendbc
+/// expects 0x09A 10 times a second.
+pub const LIGHTS_TIMEOUT_MS: u64 = 2000;
+
+/// Whether the headlights are on, from a frame, if `id` is the lights frame.
+pub fn decode_headlights(id: u16, data: &[u8]) -> Option<bool> {
+    if id != LIGHTS_ID {
+        return None;
+    }
+    let &[lamps, ..] = data else { return None };
+    Some(lamps & HEADLIGHT_BITS != 0)
+}
+
+// ---------------------------------------------------------------------------
 // The controller's hardware filter. Its dual filter has two parts, each
 // matching an ID against a code under a mask, so each part takes a group of the
 // frames above. The groups are chosen to let through as few other IDs as
-// possible: 128 + 16 of the 2048, and of the IDs seen on an ND1's bus, only
-// 0x200, 0x240, 0x340, 0x342 and 0x4FE besides these five and the hub's heartbeat and engine
+// possible: 128 + 64 of the 2048, and of the IDs seen on an ND1's bus, only
+// those in `ND1_PASSED` besides these six and the hub's heartbeat and engine
 // frames (0x600 and 0x602, which the first group's mask already passes).
 
 /// The frames the gauge decodes, in the groups the two filter parts pass.
-pub const FILTER_GROUPS: [&[u16]; 2] = [&[RPM_ID, COOLANT_ID, BARO_ID, link::HEARTBEAT_ID, link::ENGINE_ID], &[MAP_ID, INTAKE_ID]];
+pub const FILTER_GROUPS: [&[u16]; 2] = [&[RPM_ID, COOLANT_ID, BARO_ID, link::HEARTBEAT_ID, link::ENGINE_ID], &[MAP_ID, INTAKE_ID, LIGHTS_ID]];
+
+/// The IDs in the 2015 DBC, an ND1's, that [`FILTER_GROUPS`] lets through
+/// though nothing here decodes them.
+#[cfg(test)]
+pub(crate) const ND1_PASSED: [u16; 14] = [0x09B, 0x09D, 0x09E, 0x09F, 0x200, 0x240, 0x340, 0x342, 0x49C, 0x4D9, 0x4DA, 0x4DB, 0x4DC, 0x4FE];
 
 /// A filter code and mask (a set mask bit must match the code) that pass the
 /// 11-bit IDs in `ids`. They also pass any ID that differs from the first only
@@ -352,6 +393,27 @@ mod tests {
     }
 
     #[test]
+    fn decodes_the_headlights_from_byte_0s_high_nibble() {
+        let on = |lamps: u8| decode_headlights(0x09A, &[lamps, 0, 0, 0, 0, 0, 0, 0]);
+        // The codes seen on a car: off, parking lamps, low beams, high beams.
+        assert_eq!([0x00, 0x20, 0x30, 0xC0].map(on), [Some(false), Some(false), Some(true), Some(true)]);
+        // High beams over the low ones, if the car ever sends both.
+        assert_eq!(on(0xF0), Some(true));
+        // The low nibble is other things (the front fog lamps' relay is bit 3),
+        // and so are the other bytes: the turn signals, the dash's night lighting.
+        assert_eq!(on(0x0F), Some(false));
+        assert_eq!(decode_headlights(0x09A, &[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]), Some(false));
+        assert_eq!(decode_headlights(0x09A, &[0x30]), Some(true)); // 1 byte suffices
+    }
+
+    #[test]
+    fn rejects_other_frames_and_empty_lights_data() {
+        assert_eq!(decode_headlights(0x09A, &[]), None);
+        assert_eq!(decode_headlights(0x091, &[0x30, 0, 0, 0, 0, 0, 0, 0]), None); // the stalk
+        assert_eq!(decode_headlights(0x0FD, &[0x30, 0, 0, 0, 0, 0, 0, 0]), None);
+    }
+
+    #[test]
     fn hardware_filter_passes_every_decoded_frame() {
         for id in link::FORWARDED_IDS.into_iter().chain([link::HEARTBEAT_ID, link::ENGINE_ID]) {
             assert!(filter_passes(FILTER_GROUPS, id), "0x{id:03x} is filtered out");
@@ -361,6 +423,9 @@ mod tests {
         for id in FILTER_GROUPS.concat() {
             assert!(link::allowed_on_display_bus(id), "0x{id:03x} isn't on the display bus");
         }
-        assert_eq!(filter_counts(FILTER_GROUPS), [128, 16]);
+        assert_eq!(filter_counts(FILTER_GROUPS), [128, 64]);
+        for id in ND1_PASSED {
+            assert!(filter_passes(FILTER_GROUPS, id) && !link::allowed_on_display_bus(id), "0x{id:03x}");
+        }
     }
 }

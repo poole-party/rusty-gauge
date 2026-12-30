@@ -1,7 +1,8 @@
-//! Engine RPM, coolant and intake air temperature, and manifold and
-//! barometric pressure (for boost) from the car's frames, and the oil
-//! temperature and the air-fuel ratio from the hub's, through the ESP32-S3's
-//! built-in CAN controller (TWAI) and an external 3.3 V CAN transceiver.
+//! Engine RPM, coolant and intake air temperature, manifold and barometric
+//! pressure (for boost), and the headlights' state from the car's frames, and
+//! the oil temperature and the air-fuel ratio from the hub's, through the
+//! ESP32-S3's built-in CAN controller (TWAI) and an external 3.3 V CAN
+//! transceiver.
 //!
 //! A display works on either bus with the same firmware: the car's own, or the
 //! hub's display bus, which carries the car's frames the gauges use and the
@@ -122,6 +123,9 @@ const BARO_TAU_MS: f32 = 1000.0;
 const INTAKE_TAU_MS: f32 = 500.0;
 /// The hub's readings come already filtered, in 0.1 °F and 0.01 AFR steps.
 const HUB_TAU_MS: f32 = 0.0;
+/// The headlights are on or off (1 or 0), so there is nothing to smooth: `App`
+/// waits for them to settle.
+const LIGHTS_TAU_MS: f32 = 0.0;
 
 /// The longest the task sleeps between looks at the link and the mode: the
 /// link wants a tick at least every 25 ms.
@@ -131,11 +135,11 @@ const SEND_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// Starts the controller on reborrowed pins: in normal mode on `tx`, or
 /// listen-only with its transmit output on no pin. Either way it listens to
-/// the RPM, coolant, barometric, MAP and intake air temperature frames and the
-/// hub's. The filter's masks also let through other IDs that differ from a
-/// group only where the group differs (128 for RPM, coolant, barometric
-/// pressure and the hub's frames, 16 for MAP and intake air temperature, some
-/// of them busy); the decoders drop them.
+/// the RPM, coolant, barometric, MAP, intake air temperature and lights frames
+/// and the hub's. The filter's masks also let through other IDs that differ
+/// from a group only where the group differs (128 for RPM, coolant, barometric
+/// pressure and the hub's frames, 64 for MAP, intake air temperature and the
+/// lights, some of them busy); the decoders drop them.
 fn start<'a>(twai: TWAI0<'a>, rx: AnyPin<'a>, tx: Option<AnyPin<'a>>) -> Twai<'a, Async> {
     let config = match tx {
         Some(tx) => TwaiConfiguration::new(twai, rx, tx, BaudRate::B500K, TwaiMode::Normal),
@@ -282,6 +286,14 @@ pub async fn can_task(mut pins: CanPins) {
             |r, v| r.intake_f = v,
             can::INTAKE_TIMEOUT_MS,
             INTAKE_TAU_MS,
+        ),
+        Signal::new(
+            "headlights",
+            can::LIGHTS_ID,
+            |id, data| can::decode_headlights(id, data).map(|on| on as u8 as f32),
+            |r, v| r.headlights = v.map(|v| v != 0.0),
+            can::LIGHTS_TIMEOUT_MS,
+            LIGHTS_TAU_MS,
         ),
     ];
     // Fed only while the hub is present, and cleared whenever it isn't.

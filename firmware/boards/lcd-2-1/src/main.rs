@@ -94,9 +94,10 @@ use crate::panel::Lcd21Panel;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
-/// The backlight's brightness: 85% until another level is saved. An LCD
-/// doesn't burn in, however bright its backlight.
-const DISPLAY: Profile = Profile { default: Brightness::from_pct(85).unwrap(), min_panel_pct: 5, burns_in: false };
+/// The backlight's brightness: 85%, and 30% while the headlights are on, until
+/// other levels are saved. An LCD doesn't burn in, however bright its backlight.
+const DISPLAY: Profile =
+    Profile { default: Brightness::from_pct(85).unwrap(), default_dimmed: Brightness::from_pct(30).unwrap(), min_panel_pct: 5, burns_in: false };
 
 static I2C_BUS: StaticCell<I2cBus> = StaticCell::new();
 

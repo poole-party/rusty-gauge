@@ -6,7 +6,7 @@
 //! with the latest sensor readings. `frame` draws into the framebuffer and
 //! returns the area that changed so the caller can flush just that.
 
-use crate::brightness::{Brightness, Profile};
+use crate::brightness::{Brightness, Headlights, Level, Profile};
 use crate::can;
 use crate::canvas::Canvas;
 use crate::color::Color;
@@ -46,6 +46,8 @@ pub struct Readings {
     pub intake_f: Option<f32>,
     /// Air-fuel ratio from the hub, gasoline-equivalent.
     pub afr: Option<f32>,
+    /// Whether the headlights are on. No gauge shows it: it dims the display.
+    pub headlights: Option<bool>,
 }
 
 impl Readings {
@@ -66,6 +68,11 @@ impl Readings {
         Some(can::boost_psi(self.map_kpa?, self.baro_kpa?))
     }
 }
+
+/// The settings a tap changed, for the caller to save: none, one, or both of
+/// the brightness levels, when lowering the standard one brings the dimmed one
+/// down with it.
+pub type Changed = [Option<Setting>; 2];
 
 /// The menu's open pages, each over the one before. Each keeps its own
 /// scroll, so going back shows the page underneath as it was left, but with
@@ -115,7 +122,7 @@ enum Screen {
     Gauge,
     Menu {
         stack: Stack,
-        /// The BRIGHTNESS page, while it is open over the main one.
+        /// The BRIGHTNESS or AUTO DIM page, while one is open over the main one.
         slider: Option<Slider>,
         /// What is on screen, once drawn.
         shown: Option<Shown>,
@@ -129,7 +136,7 @@ enum Screen {
 enum Shown {
     /// A page of options, and the state it was drawn in.
     List(Menu, State),
-    /// The BRIGHTNESS page.
+    /// The BRIGHTNESS or AUTO DIM page.
     Slider(Slider),
 }
 
@@ -146,7 +153,7 @@ impl Shown {
     fn changes(&self, old: &Shown) -> Rects {
         match (self, old) {
             (Shown::List(menu, state), Shown::List(old, old_state)) if menu.page() == old.page() => menu.changes(old, old_state, state),
-            (Shown::Slider(slider), Shown::Slider(old)) => slider.changes(old),
+            (Shown::Slider(slider), Shown::Slider(old)) if slider.sets() == old.sets() => slider.changes(old),
             // Another page.
             _ => {
                 let mut rects = old.drawn();
@@ -175,9 +182,14 @@ pub struct App {
     hot_swap: Option<GaugeKind>,
     /// Which gauges show the shift light, as SHIFT SHOW on the menu has it.
     shift_show: ShiftShow,
-    /// The brightness in use, as last saved. The BRIGHTNESS page shows the
-    /// level it is trying instead while it is open.
+    /// The standard brightness, as last saved. While the BRIGHTNESS or AUTO DIM
+    /// page is open, the display shows the level that page is trying instead.
     brightness: Brightness,
+    /// The brightness while the headlights are on, as last saved: never above
+    /// the standard one.
+    dimmed: Brightness,
+    /// Whether the headlights are on, from the readings every frame.
+    headlights: Headlights,
     /// What this board's display needs from the brightness.
     display: Profile,
     /// The shift dots' countdown, zone and flash, from the RPM every frame.
@@ -210,15 +222,18 @@ pub struct App {
 impl App {
     /// Starts with the settings `saved`, on the active gauge and with demo mode
     /// off. Until they are saved, the active gauge is the oil temp and the
-    /// brightness is `display`'s own. `backdrop` must hold `WIDTH * HEIGHT`
+    /// two brightness levels are `display`'s own. `backdrop` must hold `WIDTH * HEIGHT`
     /// pixels; on the device it lives in PSRAM.
     pub fn new(saved: Saved, display: Profile, backdrop: &'static mut [Color]) -> Self {
         assert_eq!(backdrop.len(), crate::WIDTH * crate::HEIGHT, "backdrop size");
+        let brightness = saved.brightness.unwrap_or(display.default);
         Self {
             active: saved.active.unwrap_or(GaugeKind::OilTemp),
             hot_swap: saved.hot_swap,
             shift_show: saved.shift_show.unwrap_or_default(),
-            brightness: saved.brightness.unwrap_or(display.default),
+            brightness,
+            dimmed: saved.dimmed.unwrap_or(display.default_dimmed).min(brightness),
+            headlights: Headlights::default(),
             display,
             shift: ShiftLight::default(),
             showing_hot_swap: false,
@@ -267,23 +282,36 @@ impl App {
         self.shift_show
     }
 
-    /// The brightness in use, as last saved.
+    /// The standard brightness, as last saved.
     pub fn brightness(&self) -> Brightness {
         self.brightness
     }
 
-    /// The level the BRIGHTNESS page is trying, if it is open.
-    pub fn brightness_page(&self) -> Option<Brightness> {
-        match self.screen {
-            Screen::Menu { slider, .. } => slider.map(|s| s.level()),
+    /// The brightness while the headlights are on, as last saved.
+    pub fn dimmed(&self) -> Brightness {
+        self.dimmed
+    }
+
+    /// The BRIGHTNESS or AUTO DIM page, if one is open.
+    fn slider(&self) -> Option<&Slider> {
+        match &self.screen {
+            Screen::Menu { slider, .. } => slider.as_ref(),
             Screen::Gauge => None,
         }
     }
 
+    /// The level the page that sets `sets` is trying, if it is open.
+    pub fn trying(&self, sets: Level) -> Option<Brightness> {
+        self.slider().filter(|s| s.sets() == sets).map(Slider::level)
+    }
+
     /// What the panel should be set to now, in percent of all it can do. This
-    /// is the only place that decides it.
+    /// is the only place that decides it: the level an open page is trying,
+    /// whichever it sets and whatever the headlights, otherwise the dimmed one
+    /// while they are on and the standard one while they aren't.
     pub fn panel_pct(&self) -> u8 {
-        self.display.panel_pct(self.brightness_page().unwrap_or(self.brightness))
+        let saved = if self.headlights.on() { self.dimmed } else { self.brightness };
+        self.display.panel_pct(self.slider().map_or(saved, Slider::level))
     }
 
     pub fn demo(&self) -> bool {
@@ -300,7 +328,7 @@ impl App {
     }
 
     /// The menu page on screen, if the menu is open on one: not the
-    /// BRIGHTNESS page, which isn't a list.
+    /// BRIGHTNESS or AUTO DIM page, which aren't lists.
     pub fn menu_page(&self) -> Option<&'static Page> {
         match self.screen {
             Screen::Menu { stack, slider: None, .. } => Some(stack.top().page()),
@@ -334,11 +362,11 @@ impl App {
     /// The settings the menu shows as its main page's values, and opens the
     /// gauge pages on.
     fn menu_state(&self) -> State {
-        State { active: self.active, hot_swap: self.hot_swap, demo: self.demo, shift_show: self.shift_show, brightness: self.brightness }
+        State { active: self.active, hot_swap: self.hot_swap, demo: self.demo, shift_show: self.shift_show, brightness: self.brightness, dimmed: self.dimmed }
     }
 
-    /// Handles a finger touching down at `(x, y)`. On the BRIGHTNESS page's
-    /// slider it takes hold of it, and on its − or + it steps, at once.
+    /// Handles a finger touching down at `(x, y)`. On the BRIGHTNESS or AUTO DIM
+    /// page's slider it takes hold of it, and on its − or + it steps, at once.
     pub fn press(&mut self, x: i32, y: i32, now_ms: u64) {
         self.pressed = true;
         if let Screen::Menu { slider: Some(slider), .. } = &mut self.screen {
@@ -349,7 +377,7 @@ impl App {
 
     /// Handles a finger lifting after anything but a tap. If it was dragging
     /// the menu, the option nearest the selector slides into it; if it had
-    /// hold of anything on the BRIGHTNESS page, it lets go.
+    /// hold of anything on the BRIGHTNESS or AUTO DIM page, it lets go.
     pub fn release(&mut self, now_ms: u64) {
         self.pressed = false;
         self.last_tap_ms = None;
@@ -378,8 +406,8 @@ impl App {
         }
     }
 
-    /// Handles a tap (which also ends the press). Returns the setting that
-    /// changed, if one did, so the caller can persist it.
+    /// Handles a tap (which also ends the press). Returns the settings that
+    /// changed, if any did, so the caller can persist them.
     ///
     /// On the gauge: a second tap within [`DOUBLE_TAP_MS`] of the first swaps
     /// between the active and hot swap gauge, if there is a hot swap gauge
@@ -388,14 +416,16 @@ impl App {
     /// On the menu: EXIT closes it and BACK goes back to the page underneath.
     /// Another option's row slides it into the selector. The value beside the
     /// selector acts on the option settled there: ACTIVE or HOT SWAP opens
-    /// its gauge page, BRIGHTNESS opens its page, SHIFT SHOW steps to its next
-    /// choice (and saves it), DEMO turns demo mode on or off, and SELECT makes
-    /// the choice that gauge and goes back. Anywhere else does nothing.
+    /// its gauge page, BRIGHTNESS and AUTO DIM open theirs, SHIFT SHOW steps to
+    /// its next choice (and saves it), DEMO turns demo mode on or off, and
+    /// SELECT makes the choice that gauge and goes back. Anywhere else does
+    /// nothing.
     ///
-    /// On the BRIGHTNESS page: SAVE keeps the level (and saves it) and goes
-    /// back, and BACK goes back to the level there was. The rest of the page
-    /// acts when pressed.
-    pub fn tap(&mut self, x: i32, y: i32, now_ms: u64) -> Option<Setting> {
+    /// On the BRIGHTNESS and AUTO DIM pages: SAVE keeps the level (and saves
+    /// it) and goes back, and BACK goes back to the level there was. The rest
+    /// of the page acts when pressed. Keeping a standard level below the dimmed
+    /// one brings the dimmed one down to it, and saves both.
+    pub fn tap(&mut self, x: i32, y: i32, now_ms: u64) -> Changed {
         self.pressed = false;
         let (gauge, dots) = (self.gauge(), self.dots_shown());
         let changed = self.act_on_tap(x, y, now_ms);
@@ -415,7 +445,20 @@ impl App {
         changed
     }
 
-    fn act_on_tap(&mut self, x: i32, y: i32, now_ms: u64) -> Option<Setting> {
+    /// Keeps `level` as the one `sets` names, and the dimmed level no higher
+    /// than the standard one. Raising the standard level leaves the dimmed one
+    /// where it is, brought down or not. Returns what changed.
+    fn keep(&mut self, sets: Level, level: Brightness) -> Changed {
+        let (brightness, dimmed) = match sets {
+            Level::Standard => (level, self.dimmed.min(level)),
+            Level::Dimmed => (self.brightness, level.min(self.brightness)),
+        };
+        let changed = [(brightness != self.brightness).then_some(Setting::Brightness(brightness)), (dimmed != self.dimmed).then_some(Setting::Dimmed(dimmed))];
+        (self.brightness, self.dimmed) = (brightness, dimmed);
+        changed
+    }
+
+    fn act_on_tap(&mut self, x: i32, y: i32, now_ms: u64) -> Changed {
         let state = self.menu_state();
         let Screen::Menu { stack, slider, .. } = &mut self.screen else {
             match self.last_tap_ms.take() {
@@ -426,28 +469,25 @@ impl App {
                 }
                 _ => self.last_tap_ms = Some(now_ms),
             }
-            return None;
+            return [None; 2];
         };
         if let Some(page) = slider {
             page.release();
-            let level = page.level();
+            let (sets, level) = (page.sets(), page.level());
             let part = Slider::hit_test(x, y);
             if let Some(Part::Save | Part::Header) = part {
                 *slider = None;
                 stack.top_mut().restart_value();
             }
             self.touch_menu(now_ms);
-            return (part == Some(Part::Save) && level != self.brightness).then(|| {
-                self.brightness = level;
-                Setting::Brightness(level)
-            });
+            return if part == Some(Part::Save) { self.keep(sets, level) } else { [None; 2] };
         }
         let menu = stack.top_mut();
         let changed = match menu.hit_test(x, y) {
             Some(Target::Header) => match menu.header() {
                 Header::Exit => {
                     self.close_menu();
-                    return None;
+                    return [None; 2];
                 }
                 Header::Back => {
                     stack.pop();
@@ -468,7 +508,11 @@ impl App {
                     None
                 }
                 Some(MenuItem::Brightness) => {
-                    *slider = Some(Slider::new(self.brightness, self.display.burns_in));
+                    *slider = Some(Slider::new(Level::Standard, self.brightness, Brightness::FULL, self.display.burns_in));
+                    None
+                }
+                Some(MenuItem::AutoDim) => {
+                    *slider = Some(Slider::new(Level::Dimmed, self.dimmed, self.brightness, self.display.burns_in));
                     None
                 }
                 Some(MenuItem::ShiftShow) => {
@@ -504,12 +548,12 @@ impl App {
             None => None,
         };
         self.touch_menu(now_ms);
-        changed
+        [changed, None]
     }
 
     /// Handles a finger's move `m`: scrolls the menu's page on screen, or takes
-    /// the BRIGHTNESS page's slider along if the finger has hold of it, and
-    /// keeps the menu open.
+    /// the BRIGHTNESS or AUTO DIM page's slider along if the finger has hold of
+    /// it, and keeps the menu open.
     pub fn drag(&mut self, m: Move, now_ms: u64) {
         match &mut self.screen {
             Screen::Menu { slider: Some(slider), .. } => slider.drag(m.x, m.y),
@@ -548,6 +592,7 @@ impl App {
         // included; on the other gauges they follow the engine.
         let rpm = if self.gauge() == GaugeKind::Tach { self.value(now_ms, readings) } else { readings.rpm };
         self.shift.update(rpm, now_ms);
+        self.headlights.update(readings.headlights, now_ms);
         let state = self.menu_state();
         match &mut self.screen {
             Screen::Menu { slider: Some(slider), .. } => slider.tick(now_ms),
@@ -620,7 +665,7 @@ impl App {
 mod tests {
     use super::*;
     // Explicit, over the glob imports: `MenuItem::Brightness` shares the name.
-    use crate::brightness::{Brightness, level};
+    use crate::brightness::{Brightness, HEADLIGHTS_SETTLE_MS, level};
     use crate::canvas::first_diff;
     use crate::color::{self, Color};
     use crate::geom::Rect;
@@ -639,11 +684,12 @@ mod tests {
     /// The middle of the screen.
     const CENTER: (i32, i32) = (WIDTH as i32 / 2, HEIGHT as i32 / 2);
     const SIXTY: Brightness = level(60);
-    /// A display that can burn in, at 60% until told otherwise.
-    const AMOLED: Profile = Profile { default: SIXTY, min_panel_pct: 5, burns_in: true };
+    const THIRTY: Brightness = level(30);
+    /// A display that can burn in, at 60%, dimmed to 30%, until told otherwise.
+    const AMOLED: Profile = Profile { default: SIXTY, default_dimmed: THIRTY, min_panel_pct: 5, burns_in: true };
 
     fn new_app(active: GaugeKind, hot_swap: Option<GaugeKind>, shift_show: ShiftShow) -> App {
-        App::new(Saved { active: Some(active), hot_swap, shift_show: Some(shift_show), brightness: None }, AMOLED, leak_pixels())
+        App::new(Saved { active: Some(active), hot_swap, shift_show: Some(shift_show), ..Saved::default() }, AMOLED, leak_pixels())
     }
 
     /// A finger's move `dy` pixels down, somewhere on the menu's list.
@@ -663,9 +709,16 @@ mod tests {
         (new_app(active, hot_swap, ShiftShow::default()), Renderer::new(leak_pixels(), leak_pixels()), vec![0u16; WIDTH * HEIGHT])
     }
 
+    /// The one setting a tap changed, if it did. Only lowering the brightness
+    /// changes two, which its own test checks.
+    fn only([first, second]: Changed) -> Option<Setting> {
+        assert!(first.is_none() || second.is_none(), "{first:?} and {second:?}");
+        first.or(second)
+    }
+
     /// A tap in the middle of the gauge.
     fn tap_gauge(app: &mut App, t: u64) -> Option<Setting> {
-        app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, t)
+        only(app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, t))
     }
 
     #[test]
@@ -719,7 +772,7 @@ mod tests {
     impl Rig {
         fn new(active: GaugeKind, hot_swap: Option<GaugeKind>) -> Self {
             let (app, r, fb) = setup_with(active, hot_swap);
-            let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0), afr: Some(14.7) };
+            let rd = Readings { oil_temp_f: Some(212.0), map_kpa: Some(34.0), baro_kpa: Some(101.6), rpm: Some(3000.0), coolant_f: Some(197.0), intake_f: Some(97.0), afr: Some(14.7), headlights: Some(false) };
             Rig { app, r, fb, rd, t: 0 }
         }
 
@@ -766,7 +819,7 @@ mod tests {
 
         fn tap_at(&mut self, x: i32, y: i32) -> Option<Setting> {
             self.t += 10;
-            self.app.tap(x, y, self.t)
+            only(self.app.tap(x, y, self.t))
         }
 
         /// Taps `target` on the open menu.
@@ -991,7 +1044,7 @@ mod tests {
         let (mut app, mut r, mut fb) = setup_with(OilTemp, Some(Coolant));
         let rd = Readings::default();
         app.frame(0, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT));
-        assert_eq!(app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, 10), None);
+        assert_eq!(app.tap(WIDTH as i32 / 2, HEIGHT as i32 / 2, 10), [None; 2]);
         assert!(!app.menu_open());
         assert_eq!(app.frame(20, &rd, &mut r, &mut Canvas::new(&mut fb, WIDTH, HEIGHT)).bounds(), Rect::EMPTY);
     }
@@ -1123,8 +1176,8 @@ mod tests {
         rig.open();
         // One change a frame, each redrawing only what moved: into the
         // active gauge page, back, to HOT SWAP and into its page, a choice
-        // made (the gauge on screen stays), then past BRIGHTNESS to SHIFT SHOW
-        // and its next choice, and to DEMO and on.
+        // made (the gauge on screen stays), then past BRIGHTNESS and AUTO DIM
+        // to SHIFT SHOW and its next choice, and to DEMO and on.
         let steps = [
             ("ACTIVE's value", Target::Value),
             ("BACK", Target::Header),
@@ -1133,9 +1186,10 @@ mod tests {
             ("sliding to BOOST", Target::Row(1)),
             ("SELECT", Target::Value),
             ("sliding to BRIGHTNESS", Target::Row(2)),
-            ("sliding to SHIFT SHOW", Target::Row(3)),
+            ("sliding to AUTO DIM", Target::Row(3)),
+            ("sliding to SHIFT SHOW", Target::Row(4)),
             ("SHIFT SHOW's value", Target::Value),
-            ("sliding to DEMO", Target::Row(4)),
+            ("sliding to DEMO", Target::Row(5)),
             ("DEMO on", Target::Value),
         ];
         for (what, target) in steps {
@@ -1150,12 +1204,14 @@ mod tests {
         assert_eq!(rig.app.shift_show(), ShiftShow::Off);
         // Several changes before one frame: DEMO off, on and off, and on its
         // way back up...
-        for target in [Target::Value, Target::Value, Target::Value, Target::Row(2)] {
+        for target in [Target::Value, Target::Value, Target::Value, Target::Row(3)] {
             rig.tap(target);
         }
         rig.frame_exact("toggles and a slide");
         assert!(!rig.app.demo());
         // ...then to HOT SWAP, into its page, back, and in again.
+        rig.settle();
+        rig.tap(Target::Row(2));
         rig.settle();
         rig.tap(Target::Row(1));
         rig.settle();
@@ -1538,11 +1594,36 @@ mod tests {
     }
 
     impl Rig {
-        /// Opens the menu and, from it, the BRIGHTNESS page.
-        fn open_brightness(&mut self) {
+        /// Opens the menu and, from it, the page that sets `sets`.
+        fn open_level(&mut self, sets: Level) {
             self.open();
-            self.bring(MenuItem::Brightness);
+            self.bring(if sets == Level::Standard { MenuItem::Brightness } else { AutoDim });
             assert_eq!(self.tap(Target::Value), None);
+            self.frame();
+        }
+
+        fn open_brightness(&mut self) {
+            self.open_level(Level::Standard);
+        }
+
+        /// Through the menu, sets `sets` to `pct` and saves it, then exits.
+        /// Returns what that changed.
+        fn set_level(&mut self, sets: Level, pct: u8) -> Changed {
+            self.open_level(sets);
+            self.press(bar(pct));
+            self.release();
+            let (x, y) = Part::Save.center();
+            let changed = self.app.tap(x, y, self.t);
+            self.tap(Target::Header);
+            self.frame();
+            changed
+        }
+
+        /// Turns the headlights on or off and gives them time to settle.
+        fn headlights(&mut self, on: bool) {
+            self.rd.headlights = Some(on);
+            self.frame();
+            self.t += HEADLIGHTS_SETTLE_MS;
             self.frame();
         }
 
@@ -1556,12 +1637,12 @@ mod tests {
             self.app.drag(Move { x, y, dy: 0 }, self.t);
         }
 
-        /// The level the open BRIGHTNESS page shows, in percent.
+        /// The level the open BRIGHTNESS or AUTO DIM page shows, in percent.
         fn trying(&self) -> u8 {
-            self.app.brightness_page().expect("the BRIGHTNESS page is open").pct()
+            self.app.slider().expect("a level's page is open").level().pct()
         }
 
-        /// Presses and lifts on `part` of the open BRIGHTNESS page.
+        /// Presses and lifts on `part` of the open BRIGHTNESS or AUTO DIM page.
         fn tap_part(&mut self, part: Part) -> Option<Setting> {
             let (x, y) = part.center();
             self.press((x, y));
@@ -1569,7 +1650,7 @@ mod tests {
         }
     }
 
-    /// Where a finger picks `pct` on the BRIGHTNESS page's slider.
+    /// Where a finger picks `pct` on the BRIGHTNESS or AUTO DIM page's slider.
     fn bar(pct: u8) -> (i32, i32) {
         Slider::bar_at(level(pct))
     }
@@ -1579,11 +1660,11 @@ mod tests {
     #[test]
     fn brightness_opens_its_own_page() {
         let mut rig = Rig::new(OilTemp, None);
-        assert_eq!((rig.app.brightness(), rig.app.brightness_page()), (SIXTY, None));
+        assert_eq!((rig.app.brightness(), rig.app.trying(Level::Standard)), (SIXTY, None));
         rig.open();
         rig.bring(MenuItem::Brightness);
         assert_eq!(rig.tap(Target::Value), None);
-        assert_eq!(rig.app.brightness_page(), Some(SIXTY));
+        assert_eq!(rig.app.trying(Level::Standard), Some(SIXTY));
         assert!(rig.app.menu_open());
         assert_eq!((rig.app.menu_page(), rig.app.menu_selected()), (None, None), "it isn't a list");
         let dirty = rig.frame_exact("opening");
@@ -1609,14 +1690,14 @@ mod tests {
         // SAVE keeps it, on the main menu again.
         let ninety = level(90);
         assert_eq!(rig.tap_part(Part::Save), Some(Setting::Brightness(ninety)));
-        assert_eq!((rig.app.brightness(), rig.app.brightness_page(), rig.app.panel_pct()), (ninety, None, 91));
+        assert_eq!((rig.app.brightness(), rig.app.trying(Level::Standard), rig.app.panel_pct()), (ninety, None, 91));
         assert_eq!((rig.app.menu_page(), rig.app.menu_selected()), (Some(&menu::MAIN), Some(MenuItem::Brightness)));
         // The page opens on it next time, and saving it again writes nothing.
         rig.frame();
         rig.tap(Target::Value);
         assert_eq!(rig.trying(), 90);
         assert_eq!(rig.tap_part(Part::Save), None);
-        assert_eq!(rig.app.brightness_page(), None);
+        assert_eq!(rig.app.trying(Level::Standard), None);
     }
 
     /// − and + go by one percent, once a tap, and any level can be saved.
@@ -1654,7 +1735,7 @@ mod tests {
         rig.release();
         assert_eq!(rig.app.panel_pct(), 100);
         assert_eq!(rig.tap_part(Part::Header), None);
-        assert_eq!((rig.app.brightness(), rig.app.brightness_page(), rig.app.panel_pct()), (SIXTY, None, 62));
+        assert_eq!((rig.app.brightness(), rig.app.trying(Level::Standard), rig.app.panel_pct()), (SIXTY, None, 62));
         assert_eq!((rig.app.menu_page(), rig.app.menu_selected()), (Some(&menu::MAIN), Some(MenuItem::Brightness)));
         rig.frame_exact("BACK");
     }
@@ -1671,7 +1752,7 @@ mod tests {
         rig.t += MENU_TIMEOUT_MS;
         assert_eq!(rig.frame().as_slice(), &[SCREEN], "the gauge is back");
         assert!(!rig.app.menu_open());
-        assert_eq!((rig.app.brightness(), rig.app.brightness_page(), rig.app.panel_pct()), (SIXTY, None, 62));
+        assert_eq!((rig.app.brightness(), rig.app.trying(Level::Standard), rig.app.panel_pct()), (SIXTY, None, 62));
         // The same screen as if the menu had never been opened.
         let mut fresh = Rig::new(OilTemp, None);
         fresh.frame();
@@ -1685,7 +1766,7 @@ mod tests {
         let mut rig = Rig::new(OilTemp, None);
         rig.open_brightness();
         rig.press(bar(60));
-        for pct in [65, 80, 85, 100, 75, 60, 40, 15, 0, 5] {
+        for pct in [65, 80, 85, 100, 75, 60, 40, 15, 0, 35] {
             rig.move_to(bar(pct));
             let dirty = rig.frame_exact("a step of the slider");
             assert!(!dirty.is_empty() && dirty.bounds().height() < HEIGHT as i32 / 2, "{pct}%: {dirty:?}");
@@ -1698,6 +1779,158 @@ mod tests {
         rig.tap(Target::Value);
         rig.tap_part(Part::Header);
         rig.frame_exact("in and out");
+    }
+
+    /// The headlights dim the display to AUTO DIM's level and bring it back,
+    /// once they have settled, without redrawing anything.
+    #[test]
+    fn the_headlights_dim_the_display() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.frame();
+        assert_eq!((rig.app.brightness(), rig.app.dimmed(), rig.app.panel_pct()), (SIXTY, THIRTY, 62));
+        rig.rd.headlights = Some(true);
+        let on = rig.t + 10;
+        assert_eq!(rig.frame().as_slice(), &[]);
+        rig.frame_at(on + HEADLIGHTS_SETTLE_MS - 1);
+        assert_eq!(rig.app.panel_pct(), 62, "not settled yet");
+        assert_eq!(rig.frame_at(on + HEADLIGHTS_SETTLE_MS).as_slice(), &[]);
+        assert_eq!(rig.app.panel_pct(), 34); // 30% of the way from 5 to 100
+        // Losing the reading leaves it dimmed.
+        rig.rd.headlights = None;
+        rig.frame_at(on + 60_000);
+        assert_eq!(rig.app.panel_pct(), 34);
+        rig.headlights(false);
+        assert_eq!(rig.app.panel_pct(), 62);
+    }
+
+    /// Powered up with the headlights already on, it dims with the first reading.
+    #[test]
+    fn a_display_powered_up_at_night_dims_at_the_first_reading() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.rd.headlights = None;
+        rig.frame();
+        assert_eq!(rig.app.panel_pct(), 62);
+        rig.rd.headlights = Some(true);
+        rig.frame();
+        assert_eq!(rig.app.panel_pct(), 34);
+    }
+
+    /// AUTO DIM opens a page like BRIGHTNESS's on the dimmed level, which the
+    /// display shows at once, headlights or not. It goes no higher than the
+    /// standard level.
+    #[test]
+    fn auto_dim_sets_the_dimmed_level_up_to_the_standard_one() {
+        for on in [false, true] {
+            let mut rig = Rig::new(OilTemp, None);
+            rig.headlights(on);
+            rig.open();
+            rig.bring(AutoDim);
+            assert_eq!(rig.tap(Target::Value), None);
+            assert_eq!((rig.app.trying(Level::Dimmed), rig.app.trying(Level::Standard)), (Some(THIRTY), None));
+            assert_eq!((rig.app.menu_page(), rig.app.panel_pct()), (None, 34), "headlights {on}");
+            let dirty = rig.frame_exact("opening");
+            assert!(!dirty.is_empty() && dirty.bounds() != SCREEN, "{dirty:?}");
+            rig.press(bar(30));
+            for (at, pct, panel) in [(45, 45, 48), (60, 60, 62), (75, 60, 62), (100, 60, 62), (15, 15, 19)] {
+                rig.move_to(bar(at));
+                rig.frame_exact("a step of the slider");
+                assert_eq!((rig.trying(), rig.app.panel_pct()), (pct, panel));
+            }
+            rig.release();
+            assert_eq!(rig.tap_part(Part::More), None);
+            assert_eq!(rig.tap_part(Part::Save), Some(Setting::Dimmed(level(16))));
+            assert_eq!((rig.app.brightness(), rig.app.dimmed()), (SIXTY, level(16)));
+            assert_eq!((rig.app.menu_page(), rig.app.menu_selected()), (Some(&menu::MAIN), Some(AutoDim)));
+            rig.frame_exact("SAVE");
+            assert_eq!(rig.app.panel_pct(), if on { 20 } else { 62 }, "back to what the headlights call for");
+            // Saving it again writes nothing.
+            rig.tap(Target::Value);
+            assert_eq!((rig.trying(), rig.tap_part(Part::Save)), (16, None));
+        }
+    }
+
+    /// BACK and the timeout drop a new dimmed level, as they do a standard one.
+    #[test]
+    fn back_and_the_timeout_cancel_a_new_dimmed_level() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.open_level(Level::Dimmed);
+        rig.press(bar(10));
+        rig.release();
+        assert_eq!((rig.app.panel_pct(), rig.tap_part(Part::Header)), (15, None));
+        assert_eq!((rig.app.dimmed(), rig.app.panel_pct()), (THIRTY, 62));
+        rig.frame_exact("BACK");
+        rig.tap(Target::Value);
+        rig.press(bar(10));
+        rig.release();
+        rig.t += MENU_TIMEOUT_MS;
+        rig.frame();
+        assert!(!rig.app.menu_open());
+        assert_eq!((rig.app.dimmed(), rig.app.panel_pct()), (THIRTY, 62));
+    }
+
+    /// The BRIGHTNESS page shows the level it is trying even with the
+    /// headlights on, then the display dims again.
+    #[test]
+    fn brightness_shows_its_level_with_the_headlights_on() {
+        let mut rig = Rig::new(OilTemp, None);
+        rig.headlights(true);
+        rig.open_brightness();
+        assert_eq!(rig.app.panel_pct(), 62);
+        rig.press(bar(80));
+        assert_eq!(rig.app.panel_pct(), 81);
+        rig.release();
+        assert_eq!(rig.tap_part(Part::Save), Some(Setting::Brightness(level(80))));
+        assert_eq!(rig.app.panel_pct(), 34);
+    }
+
+    /// Lowering the standard level below the dimmed one brings the dimmed one
+    /// down to it, and saves both. Raising it again, or lowering it no further
+    /// than the dimmed one, leaves the dimmed one alone.
+    #[test]
+    fn the_dimmed_level_follows_the_standard_one_down_but_not_up() {
+        let (standard, dimmed) = (|pct| Some(Setting::Brightness(level(pct))), |pct| Some(Setting::Dimmed(level(pct))));
+        let mut rig = Rig::new(OilTemp, None);
+        for (pct, changed, after) in [
+            (90, [standard(90), None], 30),
+            (40, [standard(40), None], 30),
+            (30, [standard(30), None], 30),
+            (20, [standard(20), dimmed(20)], 20),
+            (85, [standard(85), None], 20),
+            (20, [standard(20), None], 20),
+            (0, [standard(0), dimmed(0)], 0),
+            (100, [standard(100), None], 0),
+        ] {
+            assert_eq!(rig.set_level(Level::Standard, pct), changed, "{pct}%");
+            assert_eq!((rig.app.brightness(), rig.app.dimmed()), (level(pct), level(after)), "{pct}%");
+        }
+        // Only SAVE does it: trying a lower level on the page doesn't.
+        assert_eq!(rig.set_level(Level::Dimmed, 50), [None, dimmed(50)]);
+        rig.open_brightness();
+        rig.press(bar(10));
+        rig.release();
+        rig.tap_part(Part::Header);
+        assert_eq!((rig.app.brightness(), rig.app.dimmed()), (level(100), level(50)));
+    }
+
+    /// What was saved comes back after a power cycle, from the records the taps
+    /// gave. The board's own dimmed level gives way to a lower standard one.
+    #[test]
+    fn the_levels_survive_a_power_cycle() {
+        let mut rig = Rig::new(OilTemp, None);
+        let mut saved = Saved::default();
+        let restarted = |saved: Saved| {
+            let app = App::new(saved, AMOLED, leak_pixels());
+            (app.brightness().pct(), app.dimmed().pct())
+        };
+        assert_eq!(restarted(saved), (60, 30));
+        assert_eq!(restarted(Saved { brightness: Some(level(20)), ..saved }), (20, 20));
+        for (sets, pct, after) in [(Level::Dimmed, 45, (60, 45)), (Level::Standard, 25, (25, 25)), (Level::Standard, 70, (70, 25))] {
+            for setting in rig.set_level(sets, pct).into_iter().flatten() {
+                saved.apply(setting);
+            }
+            assert_eq!(restarted(saved), after);
+            assert_eq!((rig.app.brightness().pct(), rig.app.dimmed().pct()), after);
+        }
     }
 
     /// Sideways moves reach the app for the slider's sake. On a list they do

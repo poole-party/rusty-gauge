@@ -78,15 +78,17 @@ never be plugged into the car.
     gauges.
   - `BRIGHTNESS` shows the display's brightness, e.g. `60%`; its value opens the
     [brightness page](#brightness).
+  - `AUTO DIM` shows the brightness while the headlights are on, e.g. `30%`; its value opens the
+    [auto dim page](#auto-dim).
   - `SHIFT SHOW` shows `ALL GAUGES`, `TACH ONLY` or `OFF`; its value steps to the next one and
     saves it.
   - `DEMO` shows `ON` or `OFF`; its value turns demo mode on or off.
 
-  The main page shows three of its five options at once, so `SHIFT SHOW` and `DEMO`, the least
-  used, need a drag. `BRIGHTNESS` makes the main page's selector longer, so `COOLANT TEMP` and
-  `TACHOMETER` don't fit there as values. They fade out at both ends of their space (gone 10 px
-  short of the screen's edge) and scroll back and forth to show their ends, holding 1.5 s at
-  each end.
+  The main page shows three of its six options at once, so `AUTO DIM`, `SHIFT SHOW` and `DEMO`,
+  the least used, need a drag. `BRIGHTNESS` makes the main page's selector longer, so
+  `COOLANT TEMP` and `TACHOMETER` don't fit there as values. They fade out at both ends of their
+  space (gone 10 px short of the screen's edge) and scroll back and forth to show their ends,
+  holding 1.5 s at each end.
 
   A gauge page opens with the current choice in the selector and shows `SELECT` beside it.
   Only `SELECT` changes the gauge: it saves the choice and returns to the main menu, which
@@ -108,6 +110,22 @@ never be plugged into the car.
     LEVEL` shows under `SAVE` while the level is above 60%. The 2.1" is an LCD, which doesn't
     burn in, so it never shows the warning.
   - Until a level is saved, the 1.75" runs at 60% and the 2.1" at 85%.
+- <a id="auto-dim"></a>**The auto dim page** sets the level the display dims to while the
+  headlights are on. It works like the brightness page, with these differences:
+  - It goes no higher than the standard level, the one on the brightness page. A level sits at
+    the same place on both pages, so here the grey track ends where the standard level is.
+    Setting the two the same turns dimming off.
+  - The display shows the level being set even with the headlights off, just as the brightness
+    page shows its own with them on.
+  - Saving a standard level below the dimmed one brings the dimmed one down to it. Raising the
+    standard level again leaves the dimmed one where it is.
+  - Until a level is saved it is 30%, or the standard level if that is lower.
+- **The headlights** are on with the low or the high beams, switched by hand or by `AUTO`; the
+  parking lamps alone don't count. The display follows once they have been on, or off, for 1 s,
+  so flashing the high beams by day doesn't dim it. If the car's lights frame stops, the display
+  stays as it was, rather than turn up at night. It starts at the standard level and dims with the
+  first frame, so it is briefly bright when started at night: behind the hub, until the display
+  bus comes up.
 - **Double-tap the gauge** (two taps within 0.5 s) to switch between the active gauge and the
   hot swap gauge, and again to switch back. It does nothing while no hot swap gauge is chosen,
   or when it is the active gauge. A single tap does nothing.
@@ -116,8 +134,8 @@ never be plugged into the car.
   gauge's name while it is on. On the mixture gauge the lean warning shows for 2 s at the lean
   end of each sweep (14 s to 16 s into it), whatever the readings. Demo always starts off at
   power-up, and a display in demo mode never asks the hub for the mixture.
-- The active gauge, the hot swap choice, `SHIFT SHOW` and the brightness are remembered across
-  power cycles; power-up always shows the active gauge. A double-tap switch isn't saved.
+- The active gauge, the hot swap choice, `SHIFT SHOW` and both brightness levels are remembered
+  across power cycles; power-up always shows the active gauge. A double-tap switch isn't saved.
 - With no reading the readout shows `- -` and the segments go dark: no valid frame on the CAN
   bus for 500 ms for RPM or MAP, 1 s for intake air temperature, or 2 s for coolant or
   barometric pressure; for the oil temperature and the mixture, no hub, or no value from it
@@ -142,7 +160,7 @@ never be plugged into the car.
 ![The car's bus to the hub, and the hub's display bus to the displays, terminated at the hub and at its far end](docs/system-wiring.svg)
 
 - **The car's bus** (high-speed CAN at the OBD-II port, pins 6 and 14, 500 kbit/s) reaches only
-  the hub's car port. The hub listens to it and forwards the five frames the gauges decode
+  the hub's car port. The hub listens to it and forwards the six frames the displays decode
   onto the display bus unchanged (same IDs, same bytes). While a display shows the mixture
   gauge it also asks the engine computer for the mixture: the only frames this project puts on
   the car's bus (see [Who transmits, and when](#who-transmits-and-when)).
@@ -314,7 +332,7 @@ its GND and its 6.8 µF CT capacitor on the header's GND, and its output on the 
     path, so short drives don't all wear the same few offsets. The schedule is in
     `gauge-core/src/pixel_shift.rs`.
   - **Brightness**: 60% until another level is saved from the menu, which warns above that.
-    Wear rises with brightness, so use the lowest that reads well in daylight. The default and
+    Wear rises with brightness, so use the lowest that reads well in daylight. The defaults and
     the panel's level at 0% are in `DISPLAY` in `firmware/boards/amoled-1-75/src/main.rs`.
 - **Touch**: the CST9217's axes run opposite to the panel's, so the board mirrors both. If the
   controller stops answering (for example after a brown-out while the engine cranks), it is
@@ -433,13 +451,14 @@ and `hub.rs`); the drivers are `firmware/common/src/can.rs` for the displays and
 ### The car's frames
 
 The tach, coolant, intake air and boost gauges read these frames from the MX-5 ND's
-high-speed CAN bus, straight from the car or forwarded by the hub. A display's hardware filter
-passes them and the hub's frames. Its two halves each match a group of them under a mask (RPM,
-coolant, barometric pressure and the hub's 0x600 and 0x602 in one; MAP and intake air
-temperature in the other), so they also pass other IDs that differ from a group only where the
-group differs (144 of the 2048 IDs in all, some of them busy); the decoders drop those. The
-hub's car-side filter passes the same five and 0x7E8 (128 IDs per half). The mixture isn't
-broadcast: the hub polls for it ([below](#the-mixture-obd-ii-pid-0x34)).
+high-speed CAN bus, straight from the car or forwarded by the hub, and `AUTO DIM` the lights
+frame. A display's hardware filter passes them and the hub's frames. Its two halves each match a
+group of them under a mask (RPM, coolant, barometric pressure and the hub's 0x600 and 0x602 in
+one; MAP, intake air temperature and the lights in the other), so they also pass other IDs that
+differ from a group only where the group differs (192 of the 2048 IDs in all, some of them
+busy); the decoders drop those. The hub's car-side filter passes the same six and 0x7E8 (128 IDs
+in one half, 512 in the other). The mixture isn't broadcast: the hub polls for it
+([below](#the-mixture-obd-ii-pid-0x34)).
 
 | Signal | Frame | Bytes | Encoding |
 |---|---|---|---|
@@ -448,6 +467,7 @@ broadcast: the hub polls for it ([below](#the-mixture-obd-ii-pid-0x34)).
 | Intake air temperature | **0x4FA** | 4 | °C + 40, unsigned; 0xFF is invalid. Sensor No. 1, in the MAF housing (after the intercooler on this car) |
 | Manifold absolute pressure | **0x0FD** | 6 | kPa − 2, unsigned; 0xFF is invalid |
 | Barometric pressure | **0x166** | low nibble of 4, then 5 (12 bits) | (kPa + 267) × 10, unsigned; outside 50–110 kPa counts as invalid |
+| Headlights | **0x09A** | high nibble of 0 | 0 off, 2 parking lamps, 3 low beams, 12 high beams; on with bit 4, 6 or 7 of the byte |
 | Air-fuel ratio (polled by the hub) | **0x7E8**, the reply to `02 01 34` on 0x7E0 | 3–4 (A, B) | λ = (A·256 + B)·2/65536; AFR = λ × 14.7 |
 
 **Boost** is manifold pressure less barometric pressure: `psi = (MAP − baro) × 0.145038`.
@@ -472,7 +492,11 @@ byte on 2020–2021 ND2s; barometric pressure has no second source. Intake air t
 the same DBC, checked on the bench against intake air temperature sensor No. 1
 ([#1](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/1)), and the ND2 repo found it
 tracks the OBD-II reading within 1 °C. Sensor No. 2, in the manifold after the throttle, isn't
-broadcast ([#9](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/9)). The decoding is in
+broadcast ([#9](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/9)). The headlights' codes
+were seen on a 2015 ND1, a Japanese 1.5 L
+([takakka/CAN_DBC_MAZDA_MX-5_2015](https://github.com/takakka/CAN_DBC_MAZDA_MX-5_2015)); the ND
+DBC lists the same four, and opendbc has the same bits as its low and high beam fields. No source
+is a US car, so [check it on yours](#checks-on-the-car). The decoding is in
 `gauge-core/src/can.rs`.
 
 ### The display bus
@@ -483,7 +507,7 @@ broadcast ([#9](https://github.com/berumiya/CAN_DBC_6thGenMazda/issues/9)). The 
 | **0x602** | hub | engine readings | every 50 ms |
 | 0x604, 0x606 | hub | reserved: tire pressures | — |
 | **0x620** | display | mixture request | every 100 ms while asking |
-| 0x202, 0x420, 0x0FD, 0x166, 0x4FA | the car, through the hub | the gauges' frames, as the car sent them | as the car sends them |
+| 0x202, 0x420, 0x0FD, 0x166, 0x4FA, 0x09A | the car, through the hub | the displays' frames, as the car sent them | as the car sends them |
 
 None of the hub's IDs appears among the 247 IDs in any Mazda source collected (takakka's and
 berumiya's ND DBCs, berumiya's MS-CAN DBC, gitgc's ND2 notes, opendbc's 2017, 2019 and RX-8
@@ -520,8 +544,8 @@ isn't, and drops each 500 ms after its last valid value.
 (0x601, 0x603 and 0x605 included), or any extended (29-bit) or remote frame, is on the car's
 bus: it never transmits again until power-off, whatever the heartbeat says, and logs `CAN: car
 frames seen (0x…); not transmitting` once, with the real identifier (and `extended` or
-`remote` for those frames). On an ND1 the display's filter passes five such IDs (0x200, 0x240,
-0x340, 0x342, 0x4FE), so this is a second lock, independent of the hub's own check. The allowed set comes from the same gauge-core constants as
+`remote` for those frames). On an ND1 the display's filter passes 14 such IDs (0x09B, 0x09D–0x09F,
+0x200, 0x240, 0x340, 0x342, 0x49C, 0x4D9–0x4DC, 0x4FE), so this is a second lock, independent of the hub's own check. The allowed set comes from the same gauge-core constants as
 the hub's list of car IDs to forward (`link::FORWARDED_IDS`).
 
 ### The mixture (OBD-II PID 0x34)
@@ -739,6 +763,20 @@ on its own USB-C port.
 4. **If it never appears, or sits at one value,** check the MAF connector: sensor No. 1 is in
    the MAF housing. What the engine computer broadcasts with the sensor unplugged hasn't been
    checked.
+
+**Checks on the car (headlights):**
+
+1. **The serial log at startup** shows `CAN: receiving headlights (0x09a)`, and its 10 s line
+   shows `headlights Some(false)` with them off.
+2. **Low beams on.** The display dims about 1 s later and the 10 s line shows
+   `headlights Some(true)`. Off again, it returns to the standard level about 1 s later.
+3. **High beams, held on over the low ones:** it stays dimmed. **Parking lamps alone:** it
+   doesn't dim. **A quick flash of the high beams** with the headlights off: no change.
+4. **If it doesn't follow the lights,** log 0x09A with the adapter listen-only at the OBD-II port
+   ([setup 4](#bench-testing)) and compare the high nibble of byte 0 in each position of the
+   stalk with the table [above](#the-cars-frames) (`HEADLIGHT_BITS` in `gauge-core/src/can.rs`).
+   If 0x09A never shows on a display behind the hub, the hub has older firmware, which doesn't
+   forward it: the hub and the displays need flashing together.
 
 **Checks on the car (hub):**
 
@@ -971,7 +1009,8 @@ multimeter is enough for the Rs levels; no logic analyzer is needed.
   frame (0x200) after 5 s, which latches the display's car lock.
 - `car.py` plays the car for the hub's car port: the five gauge frames at about the car's rates
   (0x202 every 10 ms, 0x0FD every 20 ms, 0x166 every 50 ms, 0x420 and 0x4FA every 100 ms) with
-  values sweeping over 30 s, and an answer to each mixture request on 0x7E0 with OBDb's replies
+  values sweeping over 30 s, the lights frame (0x09A every 100 ms) with the headlights on for the
+  second half of each sweep, and an answer to each mixture request on 0x7E0 with OBDb's replies
   in turn. It prints every frame it receives and flags anything but a mixture request to 0x7E0.
   `--engine-silent` sends no frames and no replies; `--no-mixture` never answers PID 0x34;
   `--scan-tool` adds a non-mixture 0x7E8 reply every 2 s, for the hub's 10 s back-off.
@@ -997,7 +1036,7 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
 | Setup | Adapter's 120 Ω | What it checks |
 |---|---|---|
 | 1. A display alone, the adapter as the hub (`hub.py`) | on | The heartbeat gate (found, lost, wrong magic or version); oil temperature and AFR shown; requests every 100 ms only while the mixture gauge is on screen (none in demo mode); the car lock; with D unwired, the transmit-failure log; readings appear during the power-up hold |
-| 2. Hub and displays, the adapter as the car on the hub's car port (`car.py`); the display bus terminated at both ends | on (the hub's car-side module has none) | The hub's listen-first start; forwarded gauges; oil temperature (the probe, or a 4.7 kΩ resistor in its place); polling only while the mixture gauge is on screen, with Rs low only then (multimeter); the hub's self-test mode still acknowledging display requests; the back-off with `--scan-tool`; no polling with `--engine-silent`; nothing from the hub but mixture requests |
+| 2. Hub and displays, the adapter as the car on the hub's car port (`car.py`); the display bus terminated at both ends | on (the hub's car-side module has none) | The hub's listen-first start; forwarded gauges; the displays dimming and coming back every 15 s with `car.py`'s headlights; oil temperature (the probe, or a 4.7 kΩ resistor in its place); polling only while the mixture gauge is on screen, with Rs low only then (multimeter); the hub's self-test mode still acknowledging display requests; the back-off with `--scan-tool`; no polling with `--engine-silent`; nothing from the hub but mixture requests |
 | 3. The miswired hub: its car and display ports and the adapter (`car.py`) joined on one bus | on (with the display-side module's, 60 Ω) | The hub refuses to transmit on its display port and logs the wiring warning |
 | 4. The car: the adapter at the OBD-II port, listen-only, logging with can-utils' `candump` | off (the car's bus is terminated) | The car's own frames and replies; later, the hub's requests in the car starting and stopping with the mixture gauge |
 
@@ -1098,10 +1137,11 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
   restores from the same snapshot, redrawing only where the old and new page's labels, value,
   header and selector were and are. A new gauge chosen while the menu stays open retakes the
   snapshot, as does a `SHIFT SHOW` step that puts the dots on the gauge or takes them off.
-- **Brightness page**: drawn over the same snapshot as the menu's other pages. A step redraws
-  only the slider between its old and new ends, the level, and whichever of the warning, `−` and
-  `+` changed. The level it shows is only on trial until `SAVE`: `App::panel_pct` picks between
-  it and the saved one, and the frame loop sends the panel whatever that gives whenever it
+- **Brightness and auto dim pages**: one slider, drawn over the same snapshot as the menu's other
+  pages. A step redraws only the slider between its old and new ends, the level, and whichever of
+  the warning, `−` and `+` changed. The level it shows is only on trial until `SAVE`:
+  `App::panel_pct` picks it while a page is open, otherwise the saved dimmed or standard level
+  as the headlights call for, and the frame loop sends the panel whatever that gives whenever it
   changes. The menu's percentages run from the board's `min_panel_pct` (0%) to all the panel can
   do (100%), so below 100% the panel runs a little above the menu's figure: with a minimum of
   5%, at 62% when the menu says 60%.
@@ -1115,8 +1155,8 @@ python3 tools/bench/car.py --channel can0        # setups 2 and 3
 3. In `main.rs`, set the pins and the power-up order: PSRAM, settings, buses, panel, first
    frame, brightness, then the touch and CAN tasks and the shared frame loop
    (`gauge_firmware::gauge_loop::run`, given the settings as loaded, and what the display needs
-   from the brightness: its default level, the panel's level at 0%, and whether it can burn
-   in). The CAN task takes
+   from the brightness: its default standard and dimmed levels, the panel's level at 0%, and
+   whether it can burn in). The CAN task takes
    `can::CanPins`: the receive pin, the transmit pin and its name for the log. Wire them as
    under [Transceivers](#transceivers), with the pull-up on D and, for the car's bus, the
    power-up hold on Rs, so no boot text or pin glitch reaches the car's bus. A build whose

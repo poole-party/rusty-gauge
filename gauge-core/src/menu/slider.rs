@@ -1,19 +1,23 @@
-//! The menu's BRIGHTNESS page. Its selector is a slider: the red bar comes in
-//! from the screen's left edge as on any page, but ends at the level, and a
-//! finger drags that end across in steps of [`DRAG_STEP`]. Under it, − and +
-//! change the level by one percent, repeating while held, and SAVE between them
-//! keeps it. BACK leaves without keeping it. On a display that can burn in, a
-//! warning shows under SAVE while the level risks it.
+//! The menu's BRIGHTNESS and AUTO DIM pages, one for each of the display's
+//! levels. The selector is a slider: the red bar comes in from the screen's left
+//! edge as on any page, but ends at the level, and a finger drags that end
+//! across in steps of [`DRAG_STEP`]. Under it, − and + change the level by one
+//! percent, repeating while held, and SAVE between them keeps it. BACK leaves
+//! without keeping it. On a display that can burn in, a warning shows under SAVE
+//! while the level risks it.
+//!
+//! AUTO DIM's level goes no higher than the standard one. Both pages have a
+//! level at the same place, so there the bar's track stops short, where the
+//! standard level's bar would end.
 //!
 //! [`DRAG_STEP`]: crate::brightness::DRAG_STEP
 
 use super::{CX, CY, HEADER_Y, Header, Heading, Labels, PITCH, Selector, SELECTOR, SELECTOR_HALF_H, VIEW_TOP, baseline};
-use crate::brightness::Brightness;
+use crate::brightness::{Brightness, Level};
 use crate::canvas::Canvas;
 use crate::color;
 use crate::font::{self, Align};
 use crate::geom::{Rect, Rects};
-use crate::raster::coverage;
 use crate::{px, px_i};
 
 /// Where a finger on the bar picks 0% and 100%: short of the panel's edges,
@@ -52,7 +56,11 @@ pub enum Part {
 /// The page as shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Slider {
+    /// Which of the display's levels it sets.
+    sets: Level,
     level: Brightness,
+    /// The highest level it goes to.
+    max: Brightness,
     /// The display can burn in.
     burns_in: bool,
     /// What the finger on the screen has hold of: the bar, − or +.
@@ -104,9 +112,15 @@ impl Part {
 }
 
 impl Slider {
-    /// The page opened at `level`, on a display that can burn in or can't.
-    pub fn new(level: Brightness, burns_in: bool) -> Self {
-        Self { level, burns_in, held: None, next_ms: 0 }
+    /// The page that sets `sets`, opened at `level` and going no higher than
+    /// `max`, on a display that can burn in or can't.
+    pub fn new(sets: Level, level: Brightness, max: Brightness, burns_in: bool) -> Self {
+        Self { sets, level: level.min(max), max, burns_in, held: None, next_ms: 0 }
+    }
+
+    /// Which of the display's levels it sets.
+    pub fn sets(&self) -> Level {
+        self.sets
     }
 
     /// The level it shows.
@@ -134,28 +148,33 @@ impl Slider {
         }
     }
 
-    /// The level a finger at `x` on the bar picks.
-    fn dragged_from(x: i32) -> Brightness {
-        Brightness::dragged_to((x as f32 + 0.5 - FINGER_X0) / (FINGER_X1 - FINGER_X0))
+    /// The level a finger at `x` on the bar picks: past `max`, that.
+    fn dragged_from(&self, x: i32) -> Brightness {
+        Brightness::dragged_to((x as f32 + 0.5 - FINGER_X0) / (FINGER_X1 - FINGER_X0)).min(self.max)
     }
 
     /// Changes the level as `part`, − or +, does.
     fn step(&mut self, part: Part) {
-        self.level = self.level.nudged(if part == Part::Less { -1 } else { 1 });
+        self.level = self.level.nudged(if part == Part::Less { -1 } else { 1 }).min(self.max);
     }
 
-    /// Where the bar's slanted end crosses its middle. At 0% all of that end
-    /// is off the screen's left edge, so the bar is empty, and at 100% off its
-    /// right edge, so it is full.
-    fn bar_end(&self) -> f32 {
+    /// Where the slanted end of a bar at `level` crosses its middle. At 0% all
+    /// of that end is off the screen's left edge, so the bar is empty, and at
+    /// 100% off its right edge, so it is full.
+    fn bar_end(level: Brightness) -> f32 {
         let end = Selector::ending(0.0);
         let (empty, full) = (-end.x1, crate::WIDTH as f32 - end.straight_to());
-        empty + (full - empty) * self.level.pct() as f32 / 100.0
+        empty + (full - empty) * level.pct() as f32 / 100.0
     }
 
     /// The bar: the selector, ending at the level.
     fn bar(&self) -> Selector {
-        Selector::ending(self.bar_end())
+        Selector::ending(Self::bar_end(self.level))
+    }
+
+    /// The track the bar runs along, the shape of the longest bar.
+    fn track(&self) -> Selector {
+        Selector::ending(Self::bar_end(self.max))
     }
 
     /// A finger touched down at `(x, y)`: the bar's end jumps to it, or − or +
@@ -163,7 +182,7 @@ impl Slider {
     pub fn press(&mut self, x: i32, y: i32, now_ms: u64) {
         self.held = Self::hit_test(x, y).filter(|p| !matches!(p, Part::Header | Part::Save));
         match self.held {
-            Some(Part::Bar) => self.level = Self::dragged_from(x),
+            Some(Part::Bar) => self.level = self.dragged_from(x),
             Some(part) => {
                 self.step(part);
                 self.next_ms = now_ms + REPEAT_AFTER_MS;
@@ -176,7 +195,7 @@ impl Slider {
     /// − or + stops once it slides off.
     pub fn drag(&mut self, x: i32, y: i32) {
         match self.held {
-            Some(Part::Bar) => self.level = Self::dragged_from(x),
+            Some(Part::Bar) => self.level = self.dragged_from(x),
             Some(part) if Self::hit_test(x, y) != Some(part) => self.held = None,
             _ => {}
         }
@@ -216,7 +235,7 @@ impl Slider {
         rects
     }
 
-    /// What to redraw to turn `old`, on screen, into this.
+    /// What to redraw to turn `old`, the same page on screen, into this.
     pub fn changes(&self, old: &Slider) -> Rects {
         let mut rects = Rects::EMPTY;
         if old.level != self.level {
@@ -243,10 +262,16 @@ impl Slider {
         let bar = self.bar();
         let number = font::MENU.mask(self.level.label(), CX as i32, baseline(CY), Align::Center);
         // The track starts where the bar's end does, or its grey would show
-        // through along the bar's soft top and bottom edges.
-        let track = Rect { x0: libm::floorf(bar.straight_to()) as i32, ..band() };
+        // through along the bar's soft top and bottom edges. A bar as long as
+        // the track hides it, so there it isn't drawn at all, or its grey would
+        // show along the slanted end they share.
+        let track = self.track();
+        let past_bar = if self.level < self.max { Rect { x0: libm::floorf(bar.straight_to()) as i32, ..band() } } else { Rect::EMPTY };
         for &clip in clips {
-            cv.shade(track, clip, |_, y| Some((color::TRACK_GREY, coverage((y - CY).abs() - SELECTOR_HALF_H))));
+            cv.shade(past_bar, clip, |x, y| {
+                let a = track.covers(x, y);
+                (a != 0).then_some((color::TRACK_GREY, a))
+            });
             bar.draw(cv, clip);
             // The level: white, but black where the bar is under it.
             cv.shade(number.rect, clip, |x, y| {
@@ -272,6 +297,7 @@ mod tests {
     use super::*;
     use crate::brightness::level;
     use crate::canvas::first_diff;
+    use crate::raster::coverage;
     use crate::color::Color;
     use crate::geom::SCREEN;
     use crate::{HEIGHT, WIDTH};
@@ -279,7 +305,12 @@ mod tests {
     use alloc::vec::Vec;
 
     fn at(pct: u8) -> Slider {
-        Slider::new(level(pct), true)
+        Slider::new(Level::Standard, level(pct), Brightness::FULL, true)
+    }
+
+    /// The AUTO DIM page at `pct`, under a standard level of `max`.
+    fn dim_at(pct: u8, max: u8) -> Slider {
+        Slider::new(Level::Dimmed, level(pct), level(max), true)
     }
 
     /// `s` drawn in one go, over a plain backdrop.
@@ -413,9 +444,9 @@ mod tests {
         }
         // A finger needn't reach the panel's edge for either, yet the bar's
         // end, as far as it shows, is never further from it than a fingertip.
-        assert_eq!([30.0, 450.0].map(|x| Slider::dragged_from(px_i(x))), [level(0), level(100)]);
+        assert_eq!([30.0, 450.0].map(|x| at(50).dragged_from(px_i(x))), [level(0), level(100)]);
         for pct in 0..=100 {
-            let end = at(pct).bar_end().clamp(0.0, WIDTH as f32);
+            let end = Slider::bar_end(level(pct)).clamp(0.0, WIDTH as f32);
             assert!((Slider::bar_at(level(pct)).0 as f32 - end).abs() <= px(50.0), "{pct}%: ends at {end}");
         }
         let number = Rect::new(px_i(200.0), CY as i32 - px_i(12.0), px_i(280.0), CY as i32 + px_i(12.0));
@@ -426,6 +457,65 @@ mod tests {
         }
     }
 
+    /// Under a standard level of 62%, AUTO DIM stops there, whether dragged
+    /// (on past the last step of 5%), stepped or opened above it.
+    #[test]
+    fn auto_dim_goes_no_higher_than_the_standard_level() {
+        let mut s = dim_at(30, 62);
+        let (x, y) = Slider::bar_at(level(55));
+        s.press(x, y, 0);
+        let mut seen = vec![];
+        for x in x..WIDTH as i32 {
+            s.drag(x, y);
+            seen.push(s.level().pct());
+        }
+        seen.dedup();
+        assert_eq!(seen, [55, 60, 62]);
+        s.drag(Slider::bar_at(level(60)).0, y);
+        s.release();
+        let (x, y) = Part::More.center();
+        s.press(x, y, 0);
+        s.tick(5_000);
+        assert_eq!(s.level(), level(62));
+        assert_eq!(dim_at(80, 62).level(), level(62));
+        // With the standard level at 0% there is only 0%.
+        let mut s = dim_at(0, 0);
+        s.press(x, y, 0);
+        s.press(WIDTH as i32 - 1, CY as i32, 0);
+        assert_eq!(s.level(), level(0));
+    }
+
+    /// AUTO DIM's track ends where the standard level's bar does, with the
+    /// backdrop past it, so a bar at that level fills it exactly.
+    #[test]
+    fn auto_dims_track_ends_at_the_standard_level() {
+        for max in [1, 35, 62, 99] {
+            // As the standard level's own page has it, with nothing left of
+            // its track: the same bar, and no grey anywhere.
+            let (full, own) = (drawn(&dim_at(max, max)), drawn(&at(max)));
+            let end = Selector::ending(Slider::bar_end(level(max)));
+            let number = number_rect(level(max));
+            for y in band().y0..band().y1 {
+                for x in 0..WIDTH as i32 {
+                    let i = y as usize * WIDTH + x as usize;
+                    let a = end.covers(x as f32 + 0.5, y as f32 + 0.5);
+                    if a == 0 && !number.contains(x, y) {
+                        assert_eq!(full[i], BACK, "{max}%: ({x}, {y})");
+                    } else if a == 255 {
+                        assert_eq!(full[i], own[i], "{max}%: ({x}, {y})");
+                    }
+                }
+            }
+            assert_eq!(count(&full, band(), color::TRACK_GREY), 0, "{max}%");
+        }
+        // Below it, the track runs on from the bar to that end and stops.
+        let fb = drawn(&dim_at(30, 62));
+        let (bar, track) = (dim_at(30, 62).bar(), dim_at(30, 62).track());
+        let row = band().y0 + px_i(6.0);
+        let at = |x: f32| fb[row as usize * WIDTH + x as usize];
+        assert_eq!([at(bar.straight_to() - 2.0), at(bar.x1 + 2.0), at(track.straight_to() - 2.0), at(track.x1 + 2.0)], [SELECTOR, color::TRACK_GREY, color::TRACK_GREY, BACK]);
+    }
+
     /// Only on a display that can burn in, above 60%.
     #[test]
     fn the_burn_in_warning_shows_where_it_applies() {
@@ -433,7 +523,7 @@ mod tests {
         for pct in [0, 60, 61, 100] {
             let fb = drawn(&at(pct));
             assert_eq!(count(&fb, below_save, color::WHITE) > 100, pct > 60, "{pct}%");
-            let lcd = drawn(&Slider::new(level(pct), false));
+            let lcd = drawn(&Slider { burns_in: false, ..at(pct) });
             assert_eq!(count(&lcd, below_save, BACK) as i32, below_save.width() * below_save.height(), "{pct}% on an LCD");
         }
         // Round letters reach a pixel past the capitals' height.
@@ -477,6 +567,20 @@ mod tests {
     fn changes_redraw_exactly() {
         let back = vec![BACK; WIDTH * HEIGHT];
         let mut labels = Labels::new();
+        // AUTO DIM too: up to its limit, where its track goes, and back.
+        let mut fb = drawn(&dim_at(30, 62));
+        let mut old = dim_at(30, 62);
+        for (pct, held) in [(31, Part::More), (60, Part::Bar), (62, Part::Bar), (61, Part::Less), (62, Part::More), (0, Part::Bar)] {
+            let new = Slider { held: Some(held), ..dim_at(pct, 62) };
+            let dirty = new.changes(&old);
+            let mut cv = Canvas::new(&mut fb, WIDTH, HEIGHT);
+            for &r in dirty.as_slice() {
+                cv.copy_rect_from(&back, r);
+            }
+            new.draw(&mut cv, &mut labels, dirty.as_slice());
+            assert_eq!(first_diff(&fb, &drawn(&new)), None, "AUTO DIM at {pct}%");
+            old = new;
+        }
         let mut fb = drawn(&at(60));
         let mut old = at(60);
         for (pct, held) in [(61, Part::More), (62, Part::More), (65, Part::Bar), (80, Part::Bar), (85, Part::Bar), (84, Part::Less), (0, Part::Bar), (100, Part::Bar), (99, Part::Less), (60, Part::Bar), (9, Part::Bar), (10, Part::Bar)] {
@@ -493,7 +597,7 @@ mod tests {
         }
         assert_eq!(old.changes(&old), Rects::EMPTY);
         // `drawn` covers all of it.
-        for s in [at(0), at(70), at(100)] {
+        for s in [at(0), at(70), at(100), dim_at(30, 62), dim_at(62, 62)] {
             let fb = drawn(&s);
             for (i, p) in fb.iter().enumerate() {
                 let (x, y) = ((i % WIDTH) as i32, (i / WIDTH) as i32);

@@ -6,10 +6,10 @@
 //! lifts, snap into it; tapping an option's row slides it in. Once an option
 //! has settled in the selector, its value shows to the right, and tapping the
 //! value acts: on the main page it opens the gauge page for ACTIVE or HOT SWAP,
-//! or the BRIGHTNESS page, steps SHIFT SHOW to its next choice, or turns DEMO
-//! on or off; on a gauge page, SELECT makes the option in the selector that
-//! gauge and goes back. The BRIGHTNESS page isn't a list: there the selector is
-//! a slider (see [`slider`]).
+//! or the BRIGHTNESS or AUTO DIM page, steps SHIFT SHOW to its next choice, or
+//! turns DEMO on or off; on a gauge page, SELECT makes the option in the
+//! selector that gauge and goes back. The BRIGHTNESS and AUTO DIM pages aren't
+//! lists: there the selector is a slider (see [`slider`]).
 //!
 //! Every page has a fixed header at the top: EXIT on the page the menu opens
 //! on, which closes it, and BACK on a page opened from another, above a thin
@@ -41,6 +41,9 @@ pub enum MenuItem {
     HotSwap,
     /// The display's brightness. Its value opens the BRIGHTNESS page.
     Brightness,
+    /// Its brightness while the headlights are on. Its value opens the AUTO
+    /// DIM page.
+    AutoDim,
     /// Which gauges show the shift light. Its value steps to the next choice.
     ShiftShow,
     /// Demo mode. Its value turns it on or off.
@@ -82,7 +85,7 @@ impl core::fmt::Debug for Page {
 }
 
 /// The page the menu opens on.
-pub static MAIN: Page = Page { rows: &[MenuItem::Active, MenuItem::HotSwap, MenuItem::Brightness, MenuItem::ShiftShow, MenuItem::Demo] };
+pub static MAIN: Page = Page { rows: &[MenuItem::Active, MenuItem::HotSwap, MenuItem::Brightness, MenuItem::AutoDim, MenuItem::ShiftShow, MenuItem::Demo] };
 
 /// The choices for the active gauge.
 pub static ACTIVE_GAUGES: Page = Page {
@@ -140,6 +143,8 @@ pub struct State {
     /// Which gauges show the shift light.
     pub shift_show: ShiftShow,
     pub brightness: Brightness,
+    /// The brightness while the headlights are on.
+    pub dimmed: Brightness,
 }
 
 // Sizes at the 480 px design size, scaled to the panel.
@@ -479,6 +484,7 @@ fn label(item: MenuItem) -> &'static str {
         MenuItem::Active => "ACTIVE",
         MenuItem::HotSwap => "HOT SWAP",
         MenuItem::Brightness => "BRIGHTNESS",
+        MenuItem::AutoDim => "AUTO DIM",
         MenuItem::ShiftShow => "SHIFT SHOW",
         MenuItem::Demo => "DEMO",
         MenuItem::PickActive(kind) | MenuItem::PickHotSwap(Some(kind)) => gauge_name(kind),
@@ -500,6 +506,7 @@ fn value(item: MenuItem, state: &State) -> &'static str {
         MenuItem::Active => gauge_name(state.active),
         MenuItem::HotSwap => state.hot_swap.map_or("NONE", gauge_name),
         MenuItem::Brightness => state.brightness.label(),
+        MenuItem::AutoDim => state.dimmed.label(),
         MenuItem::ShiftShow => match state.shift_show {
             ShiftShow::AllGauges => "ALL GAUGES",
             ShiftShow::TachOnly => "TACH ONLY",
@@ -517,7 +524,7 @@ fn current(item: MenuItem, state: &State) -> bool {
     match item {
         MenuItem::PickActive(kind) => kind == state.active,
         MenuItem::PickHotSwap(kind) => kind == state.hot_swap,
-        MenuItem::Active | MenuItem::HotSwap | MenuItem::Brightness | MenuItem::ShiftShow | MenuItem::Demo => false,
+        MenuItem::Active | MenuItem::HotSwap | MenuItem::Brightness | MenuItem::AutoDim | MenuItem::ShiftShow | MenuItem::Demo => false,
     }
 }
 
@@ -904,6 +911,7 @@ mod tests {
     use MenuItem::*;
 
     const SIXTY: Brightness = level(60);
+    const THIRTY: Brightness = level(30);
 
     /// More options than fit, to exercise scrolling.
     static LONG: Page = Page {
@@ -920,7 +928,7 @@ mod tests {
     };
 
     fn st(active: GaugeKind) -> State {
-        State { active, hot_swap: None, demo: false, shift_show: ShiftShow::default(), brightness: SIXTY }
+        State { active, hot_swap: None, demo: false, shift_show: ShiftShow::default(), brightness: SIXTY, dimmed: THIRTY }
     }
 
     /// `page` under BACK with option `i` settled in the selector.
@@ -950,7 +958,7 @@ mod tests {
             for hot_swap in core::iter::once(None).chain(GaugeKind::ALL.map(Some)) {
                 for demo in [false, true] {
                     for shift_show in ShiftShow::ALL {
-                        let state = State { active, hot_swap, demo, shift_show, brightness: SIXTY };
+                        let state = State { active, hot_swap, demo, shift_show, brightness: SIXTY, dimmed: THIRTY };
                         for &item in page.rows {
                             let text = value(item, &state);
                             if !values.contains(&text) {
@@ -966,10 +974,10 @@ mod tests {
 
     #[test]
     fn the_pages() {
-        assert_eq!(MAIN.rows, [Active, HotSwap, MenuItem::Brightness, MenuItem::ShiftShow, Demo]);
+        assert_eq!(MAIN.rows, [Active, HotSwap, MenuItem::Brightness, AutoDim, MenuItem::ShiftShow, Demo]);
         assert_eq!(ACTIVE_GAUGES.rows, [PickActive(Boost), PickActive(OilTemp), PickActive(Coolant), PickActive(IntakeTemp), PickActive(Mixture), PickActive(Tach)]);
         assert_eq!(HOT_SWAP_GAUGES.rows, [PickHotSwap(None), PickHotSwap(Some(Boost)), PickHotSwap(Some(OilTemp)), PickHotSwap(Some(Coolant)), PickHotSwap(Some(IntakeTemp)), PickHotSwap(Some(Mixture)), PickHotSwap(Some(Tach))]);
-        assert_eq!(MAIN.rows.iter().map(|&it| label(it)).collect::<Vec<_>>(), ["ACTIVE", "HOT SWAP", "BRIGHTNESS", "SHIFT SHOW", "DEMO"]);
+        assert_eq!(MAIN.rows.iter().map(|&it| label(it)).collect::<Vec<_>>(), ["ACTIVE", "HOT SWAP", "BRIGHTNESS", "AUTO DIM", "SHIFT SHOW", "DEMO"]);
         assert_eq!([label(PickActive(Coolant)), label(PickHotSwap(None)), label(PickHotSwap(Some(Tach)))], ["COOLANT TEMP", "NONE", "TACHOMETER"]);
         assert_eq!([word(Header::Exit), word(Header::Back)], ["EXIT", "BACK"]);
         for kind in GaugeKind::ALL {
@@ -979,13 +987,13 @@ mod tests {
 
     #[test]
     fn the_values() {
-        let s = State { active: OilTemp, hot_swap: None, demo: false, shift_show: ShiftShow::AllGauges, brightness: SIXTY };
+        let s = State { active: OilTemp, hot_swap: None, demo: false, shift_show: ShiftShow::AllGauges, brightness: SIXTY, dimmed: THIRTY };
         assert_eq!([value(Active, &s), value(HotSwap, &s), value(MenuItem::ShiftShow, &s), value(Demo, &s)], ["OIL TEMP", "NONE", "ALL GAUGES", "OFF"]);
-        let s = State { active: Tach, hot_swap: Some(Coolant), demo: true, shift_show: ShiftShow::TachOnly, brightness: SIXTY };
+        let s = State { active: Tach, hot_swap: Some(Coolant), demo: true, shift_show: ShiftShow::TachOnly, brightness: SIXTY, dimmed: THIRTY };
         assert_eq!([value(Active, &s), value(HotSwap, &s), value(MenuItem::ShiftShow, &s), value(Demo, &s)], ["TACHOMETER", "COOLANT TEMP", "TACH ONLY", "ON"]);
         let s = State { shift_show: ShiftShow::Off, ..s };
         assert_eq!(value(MenuItem::ShiftShow, &s), "OFF");
-        assert_eq!(value(MenuItem::Brightness, &s), "60%");
+        assert_eq!([value(MenuItem::Brightness, &s), value(AutoDim, &s)], ["60%", "30%"]);
         assert_eq!([value(PickActive(Boost), &s), value(PickHotSwap(None), &s)], ["SELECT", "SELECT"]);
     }
 

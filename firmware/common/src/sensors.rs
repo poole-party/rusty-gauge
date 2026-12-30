@@ -10,7 +10,7 @@ use gauge_core::app::Readings;
 
 /// The latest readings, for the UI loop. The CAN task fills in every field.
 pub static READINGS: Mutex<Cell<Readings>> =
-    Mutex::new(Cell::new(Readings { oil_temp_f: None, map_kpa: None, baro_kpa: None, rpm: None, coolant_f: None, intake_f: None, afr: None }));
+    Mutex::new(Cell::new(Readings { oil_temp_f: None, map_kpa: None, baro_kpa: None, rpm: None, coolant_f: None, intake_f: None, afr: None, headlights: None }));
 
 pub fn latest() -> Readings {
     critical_section::with(|cs| READINGS.borrow(cs).get())

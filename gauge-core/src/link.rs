@@ -58,7 +58,7 @@ pub const STATUS_POLLING: u8 = 0x02;
 pub const REQUEST: [u8; 8] = [MAGIC[0], MAGIC[1], VERSION, 0x01, 0, 0, 0, 0];
 
 /// The car's frames the hub forwards to the displays: those the displays decode.
-pub const FORWARDED_IDS: [u16; 5] = [can::RPM_ID, can::COOLANT_ID, can::MAP_ID, can::BARO_ID, can::INTAKE_ID];
+pub const FORWARDED_IDS: [u16; 6] = [can::RPM_ID, can::COOLANT_ID, can::MAP_ID, can::BARO_ID, can::INTAKE_ID, can::LIGHTS_ID];
 
 /// Whether `id` can appear on the display bus. Any other ID means the display is on the car's bus.
 pub fn allowed_on_display_bus(id: u16) -> bool {
@@ -354,7 +354,7 @@ mod tests {
     fn the_request_and_the_ids_that_lock() {
         assert_eq!(REQUEST, [0x52, 0x47, 0x01, 0x01, 0, 0, 0, 0]);
         // The other IDs an ND1's filter lets through.
-        for id in [0x200, 0x240, 0x340, 0x342, 0x4FE, 0x7E8] {
+        for id in can::ND1_PASSED.into_iter().chain([0x7E8]) {
             assert!(!allowed_on_display_bus(id), "0x{id:03x}");
         }
         // The odd IDs between the hub's latch the car lock too.

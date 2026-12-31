@@ -885,11 +885,17 @@ GND ───────────────┴─────────�
 
 ```sh
 cargo install espup espflash --locked
-espup install --targets esp32s3   # Xtensa Rust toolchain ("esp" channel)
+espup install --targets esp32s3 --toolchain-version 1.97.0.0   # Xtensa Rust toolchain ("esp" channel)
 ```
 
 - Run these outside `firmware/`. Its `rust-toolchain.toml` selects the `esp` toolchain, which
   doesn't exist until `espup install` has run.
+- **Use toolchain 1.97, not the newest**, and don't run `espup update`, which installs the newest.
+  From Rust 1.99 on, the compiler cuts the ESP32-S3 startup code of esp-hal 1.2 short: a
+  display's firmware builds and flashes but never reaches `main`, and the watchdog restarts the
+  board about every 8.5 s. If you have a newer toolchain, the `espup install` line above replaces
+  it; `rustc +esp --version` shows which one you have. Updating to esp-hal 1.3 will lift this
+  ([#1](https://github.com/poole-party/rusty-gauge/issues/1)).
 - The hub (an ESP32-C6, RISC-V) builds with the same `esp` toolchain, which already has its
   target, `riscv32imac-unknown-none-elf`; nothing more to install.
 - On Linux, espflash needs the libudev headers and pkg-config to build

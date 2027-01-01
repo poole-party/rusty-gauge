@@ -1,0 +1,4 @@
+(sym_lib_table
+	(version 7)
+	(lib (name "hub-board")(type "KiCad")(uri "${KIPRJMOD}/hub-board.kicad_sym")(options "")(descr "The hub board's own symbols"))
+)

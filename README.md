@@ -155,7 +155,8 @@ never be plugged into the car.
     CAN-H and CAN-L in the last connector or a plug. Never inside a display: the car's bus is
     already terminated too.
   - The cable carries CAN-H and CAN-L (twisted together) and GND, and can carry the displays'
-    5 V from their own converter. The hub has no 5 V output.
+    5 V from their own converter. The hub module has no 5 V output; the
+    [hub board](hardware/hub-board/README.md) adds one.
   - Use different connectors for the hub's car and display ports, so they can't be swapped.
     The hub also checks: its display port transmits nothing until it has listened and heard
     none of the car's frames.
@@ -181,6 +182,7 @@ never be plugged into the car.
 | `firmware/boards/lcd-2-1/` | The 2.1" board: its pins, power-up order, panel size and build settings. |
 | `firmware/boards/amoled-1-75/` | The 1.75" AMOLED board, likewise. |
 | `firmware/hub/` | The hub (ESP32-C6): its car side, display side and oil temperature probe. It uses gauge-core, not `firmware/common/`. |
+| `hardware/hub-board/` | A circuit board for the hub, with connectors that carry 5 V and CAN to the displays: KiCad project, fabrication files and parts list. |
 | `tools/bench/` | Python scripts that play the car or the hub on a USB-CAN adapter, for [bench testing](#bench-testing). |
 | `assets/fonts/` | Science Gothic and its license (SIL OFL 1.1). |
 
@@ -329,6 +331,10 @@ straight off the car's switched 12 V. Everything here comes from
 [Waveshare's schematic](https://files.waveshare.com/wiki/ESP32-C6-Zero-B/ESP32-C6-Zero-B.pdf)
 for that board, and the KLAYERS board is a clone: before wiring, check its silkscreen against
 the table below, and the pins the hub uses (GPIO0, 3, 16, 17, 21 and 22) by continuity.
+
+This section wires the hub by hand. The [hub board](hardware/hub-board/README.md) puts the same
+circuit on one circuit board, with a 5 V converter and three display connectors; its README lists
+what differs. It hasn't been built yet.
 
 The edge headers run, in order: HV_VCC, GND, 3V3, IO0–IO5, IO22, IO21, IO20, IO19, IO18, IO15,
 IO14, RX (IO17), TX (IO16, through a 499 Ω series resistor). Pads on the back: IO6, IO23, and

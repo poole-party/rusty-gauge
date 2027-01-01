@@ -1,0 +1,7 @@
+Qty,For,Description,Manufacturer,MPN,LCSC,Notes
+1,J1,"Housing, Micro-Fit 3.0 2x2",Molex,43025-0400,C122417,
+1,J2,"Housing, Micro-Fit 3.0 1x2",Molex,43645-0200,C114089,
+6,J1 J2,"Crimp terminal, Micro-Fit 3.0, 20-24 AWG, tin",Molex,43030-0001,C259786,Buy a few spare
+3,J3 J4 J5,"Housing, JST GH 4-pin",JST,GHR-04V-S,C160418,One per display cable; ready-crimped 4-pin GH leads are the easy way
+12,J3 J4 J5,"Crimp contact, JST GH, 26-30 AWG",JST,SSHL-002T-P0.2,C189897,Use 26 AWG: the 1 A rating is for that size
+1,12 V feed,Inline fuse holder and 3 A fuse,any,,,At the tap on switched 12 V

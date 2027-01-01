@@ -1,0 +1,4 @@
+(fp_lib_table
+	(version 7)
+	(lib (name "hub-board")(type "KiCad")(uri "${KIPRJMOD}/hub-board.pretty")(options "")(descr "The hub board's own footprints"))
+)

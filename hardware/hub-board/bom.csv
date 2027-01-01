@@ -1,0 +1,23 @@
+Qty,References,Value,Description,Manufacturer,MPN,LCSC,Footprint,Notes
+2,C1 C2,2.2uF 100V,"Capacitor, 2.2 uF 100 V X7R 1210",Murata,GRM32ER72A225KA35L,C86054,C_1210_3225Metric,
+6,C3 C4 C5 C9 C10 C11,100nF 100V,"Capacitor, 100 nF 100 V X7R 0603",YAGEO,CC0603KRX7R0BB104,C113803,C_0603_1608Metric,
+3,C6 C7 C8,22uF 25V,"Capacitor, 22 uF 25 V X7R 1210",Samsung,CL32B226KAJNNNE,C309062,C_1210_3225Metric,
+2,D1 D3,SS510B,"Schottky diode, 100 V 5 A, SMB",MDD,SS510B,C65011,D_SMB,
+1,D2,SMBJ33CA,"TVS diode, 33 V standoff, bidirectional, 600 W, SMB",Littelfuse,SMBJ33CA,C83325,D_SMB,Keep the 33 V standoff: a lower one would conduct in a load dump
+2,D4 D5,NUP2105L,"CAN bus ESD and surge protection, 24 V, SOT-23",onsemi,NUP2105LT1G,C14486,SOT-23,
+3,F1 F2 F3,1.1A hold,"Resettable fuse, 1.1 A hold 2.2 A trip 16 V, 1206",BHFUSE,BSMD1206-110-16V,C2803346,Fuse_1206_3216Metric,"Any 1206 PTC, 1.1 A hold, 6 V or more"
+1,F4,0.2A hold,"Resettable fuse, 0.2 A hold 0.46 A trip 30 V, 1206",TECHFUSE,nSMD020-30V,C69680,Fuse_1206_3216Metric,"Any 1206 PTC, 0.2 A hold"
+1,J1,43045-0409,"Connector, Micro-Fit 3.0 2x2, locking, side entry, SMD",Molex,43045-0409,C587569,Molex_Micro-Fit_3.0_43045-0410_2x02-1MP_P3.00mm_Horizontal,43045-0410 is the same header packed differently
+1,J2,43650-0212,"Connector, Micro-Fit 3.0 1x2, locking, side entry, SMD",Molex,43650-0212,C240839,Molex_Micro-Fit_3.0_43650-0212_1x02-1MP_P3.00mm_Horizontal,
+3,J3 J4 J5,SM04B-GHS-TB,"Connector, JST GH 4-pin 1.25 mm, locking, side entry, SMD",JST,SM04B-GHS-TB(LF)(SN),C189895,JST_GH_SM04B-GHS-TB_1x04-1MP_P1.25mm_Horizontal,
+1,L1,10uH,"Inductor, 10 uH, 4.5 A, 5.5 A saturation, 7 x 6.6 mm",APV,APH0630T100M,C5349698,L_APV_APH0630,
+1,R1,100k,"Resistor, 100 k 1% 0603",UNI-ROYAL,0603WAF1003T5E,C25803,R_0603_1608Metric,
+1,R2,16.9k,"Resistor, 16.9 k 1% 0603",UNI-ROYAL,0603WAF1692T5E,C25954,R_0603_1608Metric,
+1,R3,49.9k,"Resistor, 49.9 k 1% 0603",UNI-ROYAL,0603WAF4992T5E,C23184,R_0603_1608Metric,
+2,R4 R10,1k,"Resistor, 1 k 1% 0603",UNI-ROYAL,0603WAF1001T5E,C21190,R_0603_1608Metric,
+2,R5 R9,4.7k,"Resistor, 4.7 k 1% 0603",UNI-ROYAL,0603WAF4701T5E,C23162,R_0603_1608Metric,R9 sets the oil temperature scale: 1% or better
+1,R6,10k,"Resistor, 10 k 1% 0603",UNI-ROYAL,0603WAF1002T5E,C25804,R_0603_1608Metric,
+2,R7 R8,120,"Resistor, 120 ohm 1% 1/4 W 1206",YAGEO,RC1206FR-07120RL,C114928,R_1206_3216Metric,
+1,U1,ESP32-C6-Zero-B,"ESP32-C6 module, castellated, soldered by hand",Waveshare (or the KLAYERS ZL-ESP32-C6-Zero B clone),ESP32-C6-Zero-B,,ESP32-C6-Zero-B_Castellated,"The hub module you already have. Soldered by hand, last; not placed by an assembler"
+1,U2,LMR16030SDDAR,"Buck regulator, 60 V 3 A, SO-8 PowerPAD",Texas Instruments,LMR16030SDDAR,C136648,TI_SO-PowerPAD-8_ThermalVias,
+2,U3 U4,SN65HVD230DR,"CAN transceiver, 3.3 V, SOIC-8",Texas Instruments,SN65HVD230DR,C12084,SOIC-8_3.9x4.9mm_P1.27mm,Don't substitute: the firmware needs a receiver that works in standby (Rs high)
